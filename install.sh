@@ -25,7 +25,11 @@ case "${TARGET}" in
     ;;
   codex)
     BASE_DIR="${CONFIG_ROOT:-${HOME}/.codex}"
-    SKILLS_DIR="${HOME}/.agents/skills"
+    if [[ -n "${CONFIG_ROOT}" ]]; then
+      SKILLS_DIR="${CONFIG_ROOT}/skills"
+    else
+      SKILLS_DIR="${HOME}/.agents/skills"
+    fi
     ;;
   claude)
     BASE_DIR="${CONFIG_ROOT:-${HOME}/.claude}"

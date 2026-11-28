@@ -12,21 +12,33 @@ $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement")
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
+if ($IsWindows -or ($env:OS -eq 'Windows_NT')) {
+    if (-not [string]::IsNullOrWhiteSpace($env:HOME) -and ($env:HOME -match '^[A-Za-z]:[\\/]')) {
+        $EffectiveHome = $env:HOME
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $EffectiveHome = $env:USERPROFILE
+    } else {
+        $EffectiveHome = $HOME
+    }
+} else {
+    $EffectiveHome = if (-not [string]::IsNullOrWhiteSpace($env:HOME)) { $env:HOME } else { $HOME }
+}
+
 switch ($Target) {
     { $_ -in @("antigravity", "agy") } {
-        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".gemini\config" }
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $EffectiveHome ".gemini\config" }
         $SkillsDir = Join-Path $BaseDir "skills"
     }
     "codex" {
-        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".codex" }
-        $SkillsDir = Join-Path $HOME ".agents\skills"
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $EffectiveHome ".codex" }
+        $SkillsDir = if ($ConfigRoot) { Join-Path $ConfigRoot "skills" } else { Join-Path $EffectiveHome ".agents\skills" }
     }
     "claude" {
-        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".claude" }
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $EffectiveHome ".claude" }
         $SkillsDir = Join-Path $BaseDir "skills"
     }
     "cursor" {
-        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".cursor" }
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $EffectiveHome ".cursor" }
         $SkillsDir = Join-Path $BaseDir "skills"
     }
     "workspace" {
