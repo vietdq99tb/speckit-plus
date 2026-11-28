@@ -1,5 +1,7 @@
 # SpecKit Plus
 
+> 🌐 **Language / Ngôn ngữ:** **English** | [Tiếng Việt](./README.vi.md)
+
 **Spec-Driven Development (SDD) + Multi-Agent Teamwork Suite** built on top of [github/spec-kit](https://github.com/github/spec-kit) for **Google Antigravity (AGY)** and skills-compatible AI coding agents.
 
 **SpecKit Plus** preserves **100% byte-for-byte compatibility** with all 9 official Spec Kit skills while resolving the two biggest bottlenecks of standard SDD:
