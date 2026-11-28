@@ -1,7 +1,7 @@
 ---
 name: "speckit-constitution"
 description: "Create or update the project constitution from interactive or provided principle inputs."
-compatibility: "Requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/constitution.md"
@@ -37,9 +37,16 @@ and commands read the constitution at runtime and are not modified here.
 
 ## Pre-Execution Checks
 
-**Check for .specify/ project structure (Auto-Bootstrap)**:
-- If .specify/ does not exist in the project root, automatically initialize it first by running:
-  powershell -Command "$env:PATH = "$HOME\.local\bin;" + $env:PATH; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps"
+**Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell)**:
+    ```powershell
+    $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
+    ```
+  - **macOS / Linux (Bash / zsh)**:
+    ```bash
+    export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
 
 **Check for extension hooks (before constitution update)**:
 - Check if `.specify/extensions.yml` exists in the project root.
@@ -83,7 +90,15 @@ preset/template resolution stack.
 
 Follow this execution flow:
 
-1. Run `.specify/scripts/powershell/resolve-template.ps1 constitution-template -Json` from the repository root and parse `TEMPLATE_CONTENT` as the active template.
+1. Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run from the repository root and parse `TEMPLATE_CONTENT` as the active template:
+   - **PowerShell projects**:
+     ```powershell
+     .specify/scripts/powershell/resolve-template.ps1 constitution-template -Json
+     ```
+   - **Bash / POSIX projects**:
+     ```bash
+     .specify/scripts/bash/resolve-template.sh constitution-template --json
+     ```
    - The shared resolver applies project overrides, composing preset layers, and extension layers
      before the core template fallback. It MUST succeed before continuing.
    - If it fails, stop and report the resolution error; do not continue with only one contributing

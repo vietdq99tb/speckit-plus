@@ -62,8 +62,12 @@ if ($Target -in @("antigravity", "agy")) {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.2.0",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, and dual implementation recommender for SpecKit Plus.",
+  "version": "1.3.0",
+  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and dual implementation recommender for SpecKit Plus.",
+  "author": {
+    "name": "vietdq99tb",
+    "url": "https://github.com/vietdq99tb"
+  },
   "repository": "https://github.com/vietdq99tb/speckit-plus",
   "license": "MIT"
 }
@@ -91,12 +95,14 @@ else {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AgentsFile) | Out-Null
     $StartTag = "<!-- SPECKIT-PLUS-BRIDGE:START -->"
     $EndTag = "<!-- SPECKIT-PLUS-BRIDGE:END -->"
-    $ManagedBlock = "$StartTag`n$BridgeSource`n$EndTag`n"
+    $ManagedBlock = "$StartTag`n$($BridgeSource.Trim())`n$EndTag`n"
     if (Test-Path -LiteralPath $AgentsFile) {
         $Existing = [System.IO.File]::ReadAllText($AgentsFile, $Utf8NoBom)
         $Pattern = "(?s)" + [regex]::Escape($StartTag) + ".*?" + [regex]::Escape($EndTag) + "\r?\n?"
         if ($Existing -match $Pattern) {
-            $Updated = [regex]::Replace($Existing, $Pattern, $ManagedBlock)
+            $Updated = [regex]::Replace($Existing, $Pattern, { param($m) $ManagedBlock })
+        } elseif ([string]::IsNullOrWhiteSpace($Existing)) {
+            $Updated = $ManagedBlock
         } else {
             $Updated = $Existing.TrimEnd() + "`n`n" + $ManagedBlock
         }
@@ -107,4 +113,4 @@ else {
     Write-Host "[OK] Installed bridge rules block -> $AgentsFile"
 }
 
-Write-Host "`nSpecKit Plus v1.2.0 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.3.0 installation complete for target '$Target'!"

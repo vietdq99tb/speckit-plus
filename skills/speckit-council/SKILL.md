@@ -5,7 +5,7 @@ compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 ## User Input
@@ -126,11 +126,12 @@ When the user confirms their choice (or asks to save the council report immediat
        export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
        ```
 2. **Save Brief & Update Feature Index**:
-   - Write the completed Council Decision Brief following [council-brief-template.md](./references/council-brief-template.md) to:
+   - Generate a 2–4 word slug (e.g., `realtime-order-sync`) and timestamp `YYYYMMDD-HHMMSS`.
+   - Read [council-brief-template.md](./references/council-brief-template.md), replace the Section 7 archive path placeholder with the exact concrete archive path `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (never `latest.md`), and write the completed Council Decision Brief to:
      - `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (permanent historical archive)
      - `.specify/discussions/latest.md` (convenience pointer)
    - **If debating architecture/scope for an ALREADY EXISTING feature directory** `<FEATURE_DIR>` (e.g. `specs/002-checkout` before `/speckit-plan`):
-     - Also write the brief to `<FEATURE_DIR>/discussion.md` and set `"discussion_brief": "<FEATURE_DIR>/discussion.md"` in `.specify/feature.json`!
+     - Also write the brief to `<FEATURE_DIR>/discussion.md` and set `"feature_directory": "<FEATURE_DIR>"` in this brief's `.specify/discussions/index.json` entry (store only `"feature_directory"` in `.specify/feature.json`; never write brief paths into `.specify/feature.json`).
    - **Update `.specify/discussions/index.json`** (create if absent, preserving prior entries):
      ```json
      {
@@ -182,7 +183,7 @@ Check if `.specify/extensions.yml` exists in the project root:
 ## Handoff & Next Actions
 
 Link the saved brief files (`.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and provide exact **Next Actions**:
-- `/speckit-specify` (output the ready-to-run prompt from Section 7 of `council-brief-template.md`; with `speckit-bridge` enabled, `/speckit-specify` automatically copies the brief into `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`)
+- `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` path; with `speckit-bridge` enabled, `/speckit-specify` automatically copies the brief into `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`)
 - `/speckit-plan` (automatically loads `<FEATURE_DIR>/discussion.md` Section 6 & `Council Debate Summary` when `spec.md` already exists)
 - `/speckit-constitution` (if project-wide governance principles were decided)
 

@@ -5,7 +5,7 @@ compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 ## User Input
@@ -115,11 +115,11 @@ Once aligned:
    - Ensure `.specify/discussions/` directory exists.
 2. **Write the Decision Brief & Update Feature Binding**:
    - Generate a 2–4 word slug (e.g., `realtime-order-sync`) and timestamp `YYYYMMDD-HHMMSS`.
-   - Read [brief-template.md](./references/brief-template.md) and write the completed brief to:
+   - Read [brief-template.md](./references/brief-template.md), replace the Section 7 archive path placeholder with the exact concrete archive path `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` (never `latest.md`), and write the completed brief to:
      - `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` (permanent historical archive)
      - `.specify/discussions/latest.md` (latest brief convenience pointer)
    - **If this discussion refines an ALREADY EXISTING feature directory** `<FEATURE_DIR>` (e.g. `specs/002-checkout` before `/speckit-plan`):
-     - Also write the brief to `<FEATURE_DIR>/discussion.md` and set `"discussion_brief": "<FEATURE_DIR>/discussion.md"` in `.specify/feature.json`!
+     - Also write the brief to `<FEATURE_DIR>/discussion.md` and set `"feature_directory": "<FEATURE_DIR>"` in this brief's `.specify/discussions/index.json` entry (store only `"feature_directory"` in `.specify/feature.json`; never write brief paths into `.specify/feature.json`).
    - **Update `.specify/discussions/index.json`** (create if absent, preserving prior entries):
      ```json
      {
@@ -171,7 +171,7 @@ Check if `.specify/extensions.yml` exists in the project root:
 ## Handoff & Next Actions
 
 Link the saved brief files (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and recommend the exact next Spec Kit command:
-- **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt from Section 7 of `brief-template.md`, noting that with `speckit-bridge` enabled, even running `/speckit-specify` directly in a new chat will automatically bind `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`).
+- **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` path, noting that with `speckit-bridge` enabled, even running `/speckit-specify` directly in a new chat will automatically bind `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`).
 - **Technical architecture for an existing `spec.md`** -> `/speckit-plan` (which automatically reads `<FEATURE_DIR>/discussion.md` Section 6).
 - **Project-wide rules / engineering principles** -> `/speckit-constitution`
 

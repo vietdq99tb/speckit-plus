@@ -1,7 +1,7 @@
 ---
 name: "speckit-specify"
 description: "Create or update the feature specification from a natural language feature description."
-compatibility: "Requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/specify.md"
@@ -18,9 +18,16 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
-**Check for .specify/ project structure (Auto-Bootstrap)**:
-- If .specify/ does not exist in the project root, automatically initialize it first by running:
-  powershell -Command "$env:PATH = "$HOME\.local\bin;" + $env:PATH; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps"
+**Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell)**:
+    ```powershell
+    $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
+    ```
+  - **macOS / Linux (Bash / zsh)**:
+    ```bash
+    export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
 
 **Check for extension hooks (before specification)**:
 - Check if `.specify/extensions.yml` exists in the project root.
@@ -95,8 +102,19 @@ Given that feature description, do this:
       - If `branch_numbering` was used (and `feature_numbering` was absent), emit a one-line warning: "⚠️ `branch_numbering` in init-options.json is deprecated. Rename to `feature_numbering`."
 
    **Create the directory and spec file**:
-   - Run `.specify/scripts/powershell/resolve-template.ps1 spec-template -Json` from the repository root and parse `TEMPLATE_CONTENT` as the active `spec-template`. The shared resolver composes project overrides, preset layers, and extension layers over the core template, including `append`, `prepend`, and `wrap` strategies. If it fails, stop and report the resolution error; do not continue with only one contributing template layer.
-   - `mkdir -p SPECIFY_FEATURE_DIRECTORY`
+   - Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run from the repository root and parse `TEMPLATE_CONTENT` as the active `spec-template`:
+     - **PowerShell projects**:
+       ```powershell
+       .specify/scripts/powershell/resolve-template.ps1 spec-template -Json
+       ```
+     - **Bash / POSIX projects**:
+       ```bash
+       .specify/scripts/bash/resolve-template.sh spec-template --json
+       ```
+     The shared resolver composes project overrides, preset layers, and extension layers over the core template, including `append`, `prepend`, and `wrap` strategies. If it fails, stop and report the resolution error; do not continue with only one contributing template layer.
+   - Create `SPECIFY_FEATURE_DIRECTORY`:
+     - **Bash / POSIX**: `mkdir -p SPECIFY_FEATURE_DIRECTORY`
+     - **Windows (PowerShell)**: `New-Item -ItemType Directory -Force -Path SPECIFY_FEATURE_DIRECTORY`
    - Write `TEMPLATE_CONTENT` to `SPECIFY_FEATURE_DIRECTORY/spec.md` as the starting point. Do not copy a template file from disk instead: when a preset composes `spec-template`, no single file holds the full template.
    - Set `SPEC_FILE` to `SPECIFY_FEATURE_DIRECTORY/spec.md`
    - Persist the resolved path to `.specify/feature.json`:

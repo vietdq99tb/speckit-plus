@@ -1,7 +1,7 @@
 ---
 name: "speckit-checklist"
 description: "Generate a custom checklist for the current feature based on user requirements."
-compatibility: "Requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/checklist.md"
@@ -48,9 +48,16 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
-**Check for .specify/ project structure (Auto-Bootstrap)**:
-- If .specify/ does not exist in the project root, automatically initialize it first by running:
-  powershell -Command "$env:PATH = "$HOME\.local\bin;" + $env:PATH; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps"
+**Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell)**:
+    ```powershell
+    $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
+    ```
+  - **macOS / Linux (Bash / zsh)**:
+    ```bash
+    export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
 
 **Check for extension hooks (before checklist generation)**:
 - Check if `.specify/extensions.yml` exists in the project root.
@@ -88,9 +95,17 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Execution Steps
 
-1. **Setup**: Run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -Template checklist-template` from repo root and parse JSON for FEATURE_DIR, AVAILABLE_DOCS list, and TEMPLATE_CONTENT.
+1. **Setup**: Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run once from repo root and parse JSON for `FEATURE_DIR`, `AVAILABLE_DOCS` list, and `TEMPLATE_CONTENT`:
+   - **PowerShell projects**:
+     ```powershell
+     .specify/scripts/powershell/check-prerequisites.ps1 -Json -Template checklist-template
+     ```
+   - **Bash / POSIX projects**:
+     ```bash
+     .specify/scripts/bash/check-prerequisites.sh --json --template checklist-template
+     ```
    - All file paths must be absolute.
-   - For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+   - For single quotes in Bash/POSIX args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 
 2. **IF EXISTS**: Load `.specify/memory/constitution.md` for project principles and governance constraints.
 

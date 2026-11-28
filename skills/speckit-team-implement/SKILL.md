@@ -6,7 +6,7 @@ metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
   source_base: "templates/commands/implement.md"
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 ## User Input
@@ -20,9 +20,9 @@ You **MUST** consider the user input before proceeding (if not empty). Communica
 ## Goal
 
 Execute `tasks.md` with **100% Spec Kit compliance** (`checklists/` gates, `constitution.md` authority, `.gitignore`/ignore verification, `.specify/extensions.yml` pre/post hooks, and `[X]` task tracking) powered by an autonomous **Multi-Agent Teamwork Architecture**:
-- **Orchestrator (You)**: Plans collision-free execution waves, dispatches workers, integrates isolated branches/worktrees when used, verifies reviewer non-mutation, owns `tasks.md` `[X]` updates, and reports live progress.
+- **Orchestrator (You)**: Plans collision-free execution waves, persists resumable wave state (`.specify/.team-implement-state.json`), captures `WAVE_BASE_SHA`, dispatches workers, integrates isolated branches/worktrees when used, verifies reviewer non-mutation via SHA-256 snapshots, owns `tasks.md` `[X]` updates, and reports live progress.
 - **Parallel Workers (`speckit-worker`)**: Execute scoped task batches with strict file ownership (or isolated Git branch/worktree) and TDD discipline.
-- **Independent Verifier (`speckit-reviewer`)**: Audits integrated diffs, runs tests, and challenges compliance against `spec.md`, `plan.md`, `data-model.md`, `contracts/`, and `constitution.md` before any wave is accepted.
+- **Independent Verifier (`speckit-reviewer`)**: Audits integrated diffs (`git diff <WAVE_BASE_SHA> HEAD` and `inherit` working-tree/untracked changes), runs tests, and challenges compliance against `spec.md`, `plan.md`, `data-model.md`, `contracts/`, and `constitution.md` before any wave is accepted.
 
 ## Pre-Execution Checks (100% Parity with `speckit-implement`)
 
@@ -112,18 +112,24 @@ Read from `FEATURE_DIR` and `.specify/`:
 
 ### 4. Project Setup & Ignore-File Verification
 
-Verify or create ignore files matching the detected stack in `plan.md` and repo root (`.gitignore` if inside a git repo, `.dockerignore`, `.eslintignore` / `eslint.config.*`, `.prettierignore`, `.npmignore`, `.terraformignore`, `.helmignore`)—preserving existing entries and appending missing critical technology patterns (`node_modules/`, `dist/`, `.env*`, `__pycache__/`, `.venv/`, `target/`, `bin/`, `obj/`, `.DS_Store`, `Thumbs.db`, etc., exactly as required by `speckit-implement`).
+1. Verify or create ignore files matching the detected stack in `plan.md` and repo root (`.gitignore` if inside a git repo, `.dockerignore`, `.eslintignore` / `eslint.config.*`, `.prettierignore`, `.npmignore`, `.terraformignore`, `.helmignore`)—preserving existing entries and appending missing critical technology and test-runner cache patterns (`node_modules/`, `dist/`, `.env*`, `__pycache__/`, `.pytest_cache/`, `.venv/`, `target/`, `bin/`, `obj/`, `coverage/`, `.DS_Store`, `Thumbs.db`, etc., exactly as required by `speckit-implement`) so test execution during review does not generate unignored untracked artifacts.
+2. **Team Implementation `.gitignore` Preflight (Mandatory in Git Repos)**:
+   - When `git rev-parse --is-inside-work-tree` is `true`, first untrack `.specify/.team-implement-state.json` and `.specify/.worktrees/` if previously tracked (`git ls-files --error-unmatch` / `git rm -r --cached --ignore-unmatch`), check `git check-ignore -q -- .specify/.team-implement-state.json` and `git check-ignore -q -- .specify/.worktrees/` **before** editing `.gitignore` (so repos already ignoring `.specify/` via a broader rule do not get redundant lines appended), append any still-unignored entries (inserting a leading `\n` if `.gitignore` lacks a trailing newline), and verify both pass `git check-ignore -q` so runtime state/worktree files are never committed or surfaced by `git ls-files --others --exclude-standard`. See [teamwork-orchestration.md § 4.1](./references/teamwork-orchestration.md) for cross-OS PowerShell and Bash preflight commands.
 
 ### 5. Build the Collision-Free Wave Plan & Select Workspace Isolation
 
-Read [teamwork-orchestration.md](./references/teamwork-orchestration.md) for multi-provider subagent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`), workspace isolation tiers, and merge-before-review rules.
+Read [teamwork-orchestration.md](./references/teamwork-orchestration.md) for multi-provider subagent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`), SHA-256 snapshot verification, workspace isolation tiers, merge-before-review rules, and crash-safe state resume.
 
-1. Filter `tasks.md` to **unchecked** `- [ ]` tasks (supporting clean resume on partially completed `tasks.md` and `## Phase N: Convergence` tasks appended by `/speckit-converge`).
+1. **Reconcile Persisted State & Filter Unchecked Tasks**:
+   - Check if `.specify/.team-implement-state.json` exists. If present:
+     - Verify its normalized `feature_dir` / `tasks_file` matches the active `FEATURE_DIR` (if incomplete waves belong to a different feature, stop/warn before switching; if all prior waves are `"completed"`, initialize fresh state for the active feature).
+     - Reconcile existing wave records (`"dispatched"`, `"integrated"`, `"verified"`, `"completed"`) against `tasks.md` using the resume router in Step 7.0 and [teamwork-orchestration.md § 4.3](./references/teamwork-orchestration.md).
+   - Filter remaining unchecked `- [ ]` tasks in `tasks.md` not already covered by an active wave in state (supporting clean resume on partially completed `tasks.md` and `## Phase N: Convergence` tasks appended by `/speckit-converge`).
 2. Group unchecked tasks into ordered **Execution Waves**:
    - **Wave 1 — Setup & Foundational Phases**: Sequential execution via **1 Lead Worker** so shared configs (`package.json`, build files, DB schema base, shared utilities) settle cleanly before fan-out.
    - **Waves 2..K — Parallel `[P]` Tasks & Independent `[USx]` Story Slices**:
-     - **Default Mode — Disjoint-File Same-Workspace (`inherit`)**: Works across ALL AI providers and both Git & non-Git projects. Two concurrent workers in the same working directory MUST NEVER create or edit the same file path; sequence any shared wiring file (`router`, `index`) into an **Integration Sub-Wave**.
-     - **Isolated Branch / Worktree Mode (`branch` / `git worktree`)**: When parallel story workers genuinely need isolated working trees (e.g., overlapping files or concurrent build/test artifacts) AND the project is a committed Git repo (`git rev-parse --verify HEAD`), spawn workers in isolated branches/worktrees (`Workspace: "branch"` in Antigravity, `isolation: "worktree"` in Claude Code, or `git worktree add` in CLI agents — see [teamwork-orchestration.md](./references/teamwork-orchestration.md) for exact details on `"branch"` vs Antigravity's `"share"`).
+     - **Default Mode — Disjoint-File Same-Workspace (`inherit`)**: Works across ALL AI providers and both Git & non-Git projects (including unborn Git repos with 0 commits). Two concurrent workers in the same working directory MUST NEVER create or edit the same file path; sequence any shared wiring file (`router`, `index`) into an **Integration Sub-Wave**. If `git status --porcelain` is non-empty before Wave 1, warn the user and record pre-existing dirty files in the Reviewer brief.
+     - **Isolated Branch / Worktree Mode (`branch` / `git worktree`)**: When parallel story workers genuinely need isolated working trees (e.g., overlapping files or concurrent build/test artifacts) AND the project is a committed Git repo (`git rev-parse --verify HEAD` succeeds) with a **clean baseline** (`git status --porcelain` empty after `.gitignore` preflight), spawn workers in isolated branches/worktrees (`Workspace: "branch"` in Antigravity, `isolation: "worktree"` in Claude Code, or `git worktree add` in CLI agents — see [teamwork-orchestration.md](./references/teamwork-orchestration.md) for exact details on `"branch"` vs Antigravity's `"share"`).
      - Preserve **TDD Ordering**: Within any story/wave, test tasks run before or alongside their paired implementation in the same worker brief.
 3. When live progress UI tools (`update_steps` / `update_focus` or `TodoWrite`) exist in your runtime, use them to display wave progress; omit gracefully otherwise.
 
@@ -134,33 +140,56 @@ Use your host AI platform's subagent delegation tools as mapped in [teamwork-orc
 1. Establish two distinct roles:
    - `speckit-worker`: Focused implementation engineer with write/test permissions scoped strictly to its owned files (or isolated branch/worktree).
    - `speckit-reviewer`: Independent code & spec auditor + adversarial challenger (permitted to run build/lint/test commands, strictly forbidden from editing source files, tests, or `tasks.md`).
-2. **Single-Writer & Non-Mutation Invariants (CRITICAL)**:
+2. **Single-Writer & SHA-256 Non-Mutation Invariants (CRITICAL)**:
    - **Workers and Reviewers MUST NEVER modify `tasks.md` or `checklists/*.md`**.
-   - Before and after `speckit-reviewer` runs, the Orchestrator verifies non-mutation (`git status --porcelain` / `git diff`, or file mtimes/hashes in non-git folders) to guarantee Reviewer never altered product files or `tasks.md`.
+   - Before and immediately after `speckit-reviewer` runs, the Orchestrator captures and compares cryptographic **SHA-256 content hashes** (never summary-only status/diff-stat counters or file timestamps) across:
+     1. `FEATURE_DIR/tasks.md` and `FEATURE_DIR/checklists/*.md` (if present),
+     2. `HEAD` SHA (`git rev-parse --verify HEAD`, or `UNBORN` / `GIT|NONE`),
+     3. Serialized diff streams (`git diff --no-color <WAVE_BASE_SHA> HEAD`, working-tree `git diff --no-color`, and `git diff --cached --no-color`), and
+     4. Raw file bytes of every wave-touched, committed (`<WAVE_BASE_SHA>..HEAD`), staged, untracked (`git ls-files --others --exclude-standard`), or wave-scoped file (using a `MISSING` sentinel for absent/deleted files, plus full untracked enumeration — and directory listing comparison in non-Git folders).
+   - Any SHA-256 mismatch (including same-length in-place edits, edits to already-dirty files, deletions, or new unignored files) **fails non-mutation verification immediately**. See [teamwork-orchestration.md § 2.B](./references/teamwork-orchestration.md) for verified PowerShell 5.1+ and Bash snapshot commands.
    - **ONLY the Orchestrator** marks `- [X] T###` in `tasks.md` after verification passes.
 
-### 7. Execute Wave Loop (`Workers -> Integrate (if branched) -> Reviewer Gate -> Fix Loop -> Checkpoint`)
+### 7. Execute Wave Loop (`Anchor -> Workers -> Integrate -> Reviewer Gate -> Fix Loop -> Checkpoint`)
 
-For each Wave:
+For each Wave (recorded in `.specify/.team-implement-state.json` with `wave_id`, `task_ids`, `base_sha`, `integrated_sha`, and `status`):
 
+0. **Resume Check & Pre-Wave Anchor (`WAVE_BASE_SHA` + `"dispatched"`)**:
+   - **If wave already exists in `.specify/.team-implement-state.json`**:
+     - `status == "completed"`: Skip this wave.
+     - `status == "verified"`: Skip worker dispatch and `speckit-reviewer`; jump directly to Step 7.5 (mark remaining `- [ ]` in `wave.task_ids` as `- [X]`, clean up worktrees/branches, set `"completed"`).
+     - `status == "integrated"`: **DO NOT** re-dispatch workers or recreate worker branches/worktrees. Restore `WAVE_BASE_SHA = wave.base_sha` (if non-null, verify `git cat-file -e "<base_sha>^{commit}"`) and jump directly to Step 7.3 (`speckit-reviewer` on `<base_sha>..HEAD` + working-tree/untracked diffs if `inherit`/dirty).
+     - `status == "dispatched"`: Reconcile `tasks.md` (`- [ ]`), working tree, and existing worker branches (`git log <base_sha>..<branch>`); integrate completed worker branches or re-run only unfinished tasks cleanly without branch-name collisions.
+   - **If starting a new wave**: Capture `WAVE_BASE_SHA` (`git rev-parse --verify HEAD`, or `null` if unborn `HEAD` or non-Git folder) BEFORE dispatching any worker, and persist the wave entry to `.specify/.team-implement-state.json` with `base_sha: WAVE_BASE_SHA`, `integrated_sha: null`, `status: "dispatched"`, and `fix_round: 0`.
 1. **Dispatch Workers in Parallel**:
    - Launch all `speckit-worker` instances for the current wave in parallel.
    - Every Worker Brief MUST be 100% self-contained (Task IDs, owned vs off-limits files, `plan.md` stack patterns, `spec.md` acceptance criteria, `data-model.md` constraints, `contracts/` schemas, `constitution.md` MUST rules, and local test command).
-2. **Mandatory Integration Step (ONLY when isolated branches/worktrees were used)**:
-   - Before running wave review, the Orchestrator MUST merge/cherry-pick each worker's isolated branch/worktree changes into the active integration workspace (resolving any shared barrel/router imports cleanly) so `speckit-reviewer` audits the **integrated wave state**, never disconnected branches!
-3. **Independent Reviewer & Challenger Audit**:
-   - Capture pre-review workspace snapshot, invoke `speckit-reviewer` to inspect the integrated `git diff` / changed files, run unit/integration tests and static analysis, and check strict adherence to `spec.md`, `data-model.md`, `contracts/`, and `constitution.md`, then confirm Reviewer left working files untouched.
-4. **Self-Healing Remediation (Up to 3 Rounds)**:
-   - If `speckit-reviewer` reports `[FAIL]` on any task: route the exact defect list back to the responsible `speckit-worker` to fix (and re-integrate if branched), then re-verify with `speckit-reviewer`.
-   - If a non-parallel blocking task still fails after 3 fix attempts, halt cleanly, mark passed parallel tasks `[X]`, and report exact diagnostics + options to the user.
-5. **Update `tasks.md` Checkpoint**:
-   - Once `speckit-reviewer` returns `[PASS]`, edit `tasks.md` in the Orchestrator to mark every verified task in the wave as `- [X]` (and clean up any temporary worker worktrees/branches).
+2. **Mandatory Integration & `"integrated"` Checkpoint**:
+   - In `branch` / `git worktree` mode: the Orchestrator MUST merge/cherry-pick each worker's isolated branch/worktree changes into the active integration workspace FIRST (resolving any shared barrel/router imports cleanly), capture `INTEGRATED_SHA=$(git rev-parse HEAD)`, and update `.specify/.team-implement-state.json` (`integrated_sha: INTEGRATED_SHA`, `status: "integrated"`).
+   - In `inherit` mode: once workers finish, update `.specify/.team-implement-state.json` (`integrated_sha: null` or current `HEAD` if a sub-wave committed, `status: "integrated"`).
+3. **Independent Reviewer & Challenger Audit (with Complete Diff Inputs & SHA-256 Guard)**:
+   - Assemble and pass the exact review inputs to `speckit-reviewer`:
+     - Committed Git repo with `WAVE_BASE_SHA`: pass `git diff <WAVE_BASE_SHA> HEAD`.
+     - `inherit` mode (or whenever uncommitted edits or unborn `HEAD` exist): ALSO pass working-tree `git diff` (plus `git diff --cached` if staged) AND all untracked file paths and contents from `git -c core.quotepath=false ls-files --others --exclude-standard`.
+     - Non-Git folder: pass the full scoped list of wave-created/modified file paths and contents.
+     - *(Empty-wave guard in `branch` mode)*: if `git diff <WAVE_BASE_SHA> HEAD`, working-tree `git diff`, and `git ls-files --others --exclude-standard` are all empty, flag an empty wave rather than marking `[PASS]`.
+   - Capture the pre-review **SHA-256 snapshot** (`Get-WaveReviewSnapshot` / `wave_review_snapshot`), invoke `speckit-reviewer` to audit the diffs/files, run unit/integration tests and static analysis, and check strict adherence to `spec.md`, `data-model.md`, `contracts/`, and `constitution.md`.
+   - Capture the post-review **SHA-256 snapshot** and verify 100% match against pre-review (halt immediately on any mismatch).
+   - Once `speckit-reviewer` returns `[PASS]` and SHA-256 non-mutation passes, transition wave `status` to `"verified"` in `.specify/.team-implement-state.json`.
+4. **Self-Healing Remediation (Up to 3 Rounds — Pinned `WAVE_BASE_SHA`)**:
+   - **Keep `WAVE_BASE_SHA` (`wave.base_sha`) pinned** across all fix rounds — NEVER overwrite `base_sha` during remediation.
+   - If `speckit-reviewer` reports `[FAIL]` on any task: keep `status: "integrated"` (increment `fix_round`), route the exact defect list back to the responsible `speckit-worker` to fix (and re-integrate if branched, updating `integrated_sha`), then re-run Step 7.3.
+   - If a non-parallel blocking task still fails after 3 fix attempts, halt cleanly, mark separately verified parallel tasks `[X]` if applicable, preserve `.specify/.team-implement-state.json` for resume, and report exact diagnostics + options to the user.
+5. **Update `tasks.md` Checkpoint & `"completed"` Transition**:
+   - Mark every verified task in `wave.task_ids` as `- [X]` in `tasks.md`.
+   - Ensure the Orchestrator shell cwd is outside `.specify/.worktrees/` (preventing Windows folder locks) before removing temporary worker worktrees/branches (`git worktree remove` / `git branch -d` or `-D`).
+   - Transition wave `status` to `"completed"` in `.specify/.team-implement-state.json`.
 
 ### 8. Final End-to-End Verification
 
 After all waves complete:
 1. Run a final end-to-end project build, linter, and full test suite check (directly or via `speckit-reviewer`).
-2. Confirm every task in `tasks.md` is marked `[X]` and no unintended changes leaked outside planned scope.
+2. Confirm every task in `tasks.md` is marked `[X]`, every wave in `.specify/.team-implement-state.json` has `status: "completed"`, `.specify/.team-implement-state.json` and `.specify/.worktrees/` remain ignored (not untracked/staged in `git status --porcelain`), and no unintended changes leaked outside planned scope.
 
 ## Mandatory Post-Execution Hooks
 
@@ -201,7 +230,7 @@ Report final Teamwork status to the user:
 
 ## Done When
 
-- [ ] Pre-execution gates (`checklists/`, `.specify/extensions.yml`, ignore files) verified
-- [ ] All tasks in `tasks.md` executed across collision-free waves, integrated (when branched), independently reviewed by `speckit-reviewer` (with non-mutation verified), and marked `[X]` by the Orchestrator
+- [ ] Pre-execution gates (`checklists/`, `.specify/extensions.yml`, stack ignore files, `.gitignore` protection for `.specify/.team-implement-state.json` & `.specify/.worktrees/`) verified
+- [ ] All tasks in `tasks.md` executed across collision-free waves, integrated (when branched), independently reviewed by `speckit-reviewer` against `WAVE_BASE_SHA..HEAD` / `inherit` working-tree & untracked diffs (with SHA-256 non-mutation verified), persisted to `"completed"` in `.specify/.team-implement-state.json`, and marked `[X]` by the Orchestrator
 - [ ] End-to-end build and tests validated against `spec.md`, `plan.md`, and `constitution.md`
 - [ ] Mandatory post-execution hooks (`after_implement` / `after_team_implement`) dispatched or skipped cleanly

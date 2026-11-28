@@ -50,7 +50,7 @@
 
 - **For Feature Specification (`/speckit-specify`)**:
   ```text
-  /speckit-specify Read .specify/discussions/latest.md (Sections 1-5) and create the feature specification for: [1-2 sentence summary of agreed feature scope, actors, and outcomes].
+  /speckit-specify Read .specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md (Sections 1-5) and create the feature specification for: [1-2 sentence summary of agreed feature scope, actors, and outcomes].
   ```
 
 - **For Technical Planning (`/speckit-plan`, once `spec.md` exists)**:

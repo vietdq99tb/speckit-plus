@@ -59,7 +59,7 @@
 
 - **For Feature Specification (`/speckit-specify` — uses Sections 1–5 only)**:
   ```text
-  /speckit-specify Read .specify/discussions/latest.md (Sections 1-5) and create the feature specification for: [1-2 sentence summary of agreed feature scope, actors, and outcomes].
+  /speckit-specify Read .specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md (Sections 1-5) and create the feature specification for: [1-2 sentence summary of agreed feature scope, actors, and outcomes].
   ```
 
 - **For Technical Planning (`/speckit-plan` — uses `<FEATURE_DIR>/discussion.md` Section 6 & Council Debate Summary)**:

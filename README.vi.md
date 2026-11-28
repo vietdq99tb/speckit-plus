@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.2.0`)
+# SpecKit Plus (`v1.3.0`)
 
 > 🌐 **Ngôn ngữ / Language:** [English](./README.md) | **Tiếng Việt**
 
@@ -6,17 +6,20 @@
 
 ---
 
-## Điểm nhấn cốt lõi ở bản `v1.2.0`
+## Điểm nhấn cốt lõi ở bản `v1.3.0`
 
 1. **Thảo luận Socratic & Hội đồng Phản biện Đa Agent ở đầu phễu (`/speckit-discuss` & `/speckit-council`):**
    - Khảo sát mã nguồn thực tế, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `spec.md` hay `plan.md`.
+   - Mục 7 của mọi biên bản ghi rõ đường dẫn lưu trữ cụ thể theo dấu thời gian (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` hoặc `council-<YYYYMMDD-HHMMSS>-<slug>.md`) thay vì trỏ gián tiếp qua `latest.md`.
 2. **Gắn Biên bản Thảo luận riêng theo từng Tính năng (`<FEATURE_DIR>/discussion.md` + `index.json`):**
-   - Mỗi biên bản được lưu lịch sử tại `.specify/discussions/`, đánh chỉ mục trong `.specify/discussions/index.json` và **tự động gắn cố định vào thư mục tính năng tại `specs/<NNN-feature>/discussion.md`** (cùng khóa `"discussion_brief"` trong `.specify/feature.json`).
-   - Dù bạn bàn Tính năng A ➔ chuyển sang bàn Tính năng B (`latest.md` đổi thành B) ➔ mở cửa sổ chat mới chạy `/speckit-plan` cho Tính năng A, hệ thống vẫn đọc chính xác `specs/<NNN-feature-a>/discussion.md` (Mục 6 + Tóm tắt Hội đồng) mà không bao giờ bị trộn lẫn.
-   - Hỗ trợ gọi `/speckit-specify` không tham số khi vừa chốt `latest.md`: cầu nối tự rút mục tiêu từ Mục 1 & Mục 4 của biên bản để tạo `spec.md`.
-3. **Thực thi Đa Agent Chuẩn hóa Đa Nhà Cung Cấp (`/speckit-team-implement`):**
+   - Mỗi biên bản được lưu lịch sử tại `.specify/discussions/`, đánh chỉ mục trong `.specify/discussions/index.json` và **tự động gắn cố định vào thư mục tính năng tại `specs/<NNN-feature>/discussion.md`** (không phụ thuộc khóa trong `.specify/feature.json`).
+   - `/speckit-specify` phân giải thống nhất biến `CANDIDATE_BRIEF` (đường dẫn chỉ định trong `$ARGUMENTS` → mục mới nhất có `feature_directory: null` trong `index.json` → `latest.md`) xuyên suốt cả nhánh rỗng, kiểm tra trùng gắn kết, chèn Mục 1–5 (loại Mục 6 & `Council Debate Summary`), sao chép sang `<FEATURE_DIR>/discussion.md` và cập nhật `index.json`.
+   - Dù bạn bàn Tính năng A ➔ chuyển sang bàn Tính năng B ➔ mở cửa sổ chat mới chạy `/speckit-plan` cho Tính năng A, hệ thống vẫn nạp chính xác biên bản của Tính năng A theo 3 tầng ưu tiên (`<FEATURE_DIR>/discussion.md` → khớp `feature_directory` chuẩn hóa trong `index.json` → `latest.md` chưa gắn tính năng và khớp chủ đề `spec.md`) mà không bị trộn lẫn.
+3. **Thực thi Đa Agent Bền vững & Kiểm chứng Toàn vẹn (`/speckit-team-implement`):**
    - Tương thích đa agent (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`) và tự động nhận diện cả script `.ps1` (Windows) lẫn `.sh` (macOS/Linux).
    - Phân tách rõ 2 tầng cô lập không gian làm việc: **Chế độ mặc định khác file (`inherit`)** và **Chế độ tách nhánh/worktree cô lập (`branch` / `git worktree`)** kèm quy tắc bắt buộc **Orchestrator phải tích hợp (merge) thay đổi về nhánh chính trước khi `speckit-reviewer` kiểm định tổng thể**.
+   - Ghi nhận `WAVE_BASE_SHA` (`git rev-parse HEAD`) trước mỗi wave, truyền `git diff <WAVE_BASE_SHA> HEAD` (kèm `git diff` working tree và file untracked qua `git ls-files --others --exclude-standard` ở chế độ `inherit`) cho `speckit-reviewer`, đồng thời đối chiếu **mã băm SHA-256** nội dung file, diff và `tasks.md` trước/sau bước Reviewer để chống chỉnh sửa ngầm.
+   - Lưu trạng thái từng đợt (`dispatched | integrated | verified | completed`) vào `.specify/.team-implement-state.json` (có kiểm tra `.gitignore`) để khôi phục trực tiếp từ bước `speckit-reviewer` trên `<base_sha>..HEAD` mà không tạo lại nhánh trùng tên; kết hợp quy tắc `/speckit-converge` đối chiếu các task `- [ ]` đang mở nhằm chống nối trùng task.
 
 ---
 
@@ -46,16 +49,16 @@ flowchart TD
 
 ## Danh sách Thành phần
 
-### 1. Bộ mở rộng SpecKit Plus (`v1.2.0`)
-| Thành phần | Vai trò & Nâng cấp trong `v1.2.0` |
+### 1. Bộ mở rộng SpecKit Plus (`v1.3.0`)
+| Thành phần | Vai trò & Nâng cấp trong `v1.3.0` |
 | :--- | :--- |
-| **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo & `constitution.md`; lưu chỉ mục `index.json` và gắn `<FEATURE_DIR>/discussion.md`. |
-| **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` khảo sát song song và phản biện chéo; tương thích đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor). |
-| **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`, hỗ trợ tách nhánh cô lập `branch`/`git worktree` kèm bước **tích hợp trước khi review**, khóa ghi tập trung `[X]` trên `tasks.md` và kiểm định độc lập bởi `speckit-reviewer`. |
-| **`rules/AGENTS.md`** | Cầu nối tự động: tra cứu `<FEATURE_DIR>/discussion.md` theo từng tính năng cho `/speckit-specify` & `/speckit-plan`, hỗ trợ gọi `/speckit-specify` rỗng từ `latest.md`, và gợi ý song song `/speckit-implement` + `/speckit-team-implement`. |
+| **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo & `constitution.md`; lưu chỉ mục `index.json`, ghi đường dẫn lưu cụ thể ở Mục 7 và gắn `<FEATURE_DIR>/discussion.md`. |
+| **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor), ghi đường dẫn cụ thể ở Mục 7. |
+| **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`, chụp `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD`, kiểm tra toàn vẹn bằng **SHA-256**, lưu/khôi phục trạng thái `.specify/.team-implement-state.json` (kèm kiểm tra `.gitignore`) và kiểm định độc lập bởi `speckit-reviewer`. |
+| **`rules/AGENTS.md`** | Cầu nối tự động: phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge` và gợi ý song song `/speckit-implement` + `/speckit-team-implement`. |
 
-### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 chuẩn không BOM)
-Đóng gói kèm bản chuẩn UTF-8 **không BOM** của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge`) để tương thích 100% với cả `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
+### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh`)
+Đóng gói kèm bản chuẩn UTF-8 **không BOM** của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge`), hỗ trợ **song song `.ps1` (Windows PowerShell) và `.sh` (macOS/Linux/Git Bash)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
 > **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.4.5+`) và muốn `specify init` tự quản lý 9 skill lõi theo bản mới nhất của GitHub, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 3 skill Plus + Cầu nối!
 
 ---
@@ -89,7 +92,9 @@ cd speckit-plus
 .\install.ps1 -Target workspace -WorkspacePath "D:\DuAnCuaToi"
 ```
 
-### Trên macOS / Linux (Bash)
+### Trên macOS / Linux / Windows Git Bash (Bash)
+
+Hoạt động trên macOS, Linux và Windows Git Bash (tự động dự phòng sang `node` nếu hệ thống chưa có `python3` khi dùng `--target codex` hoặc `--target workspace`).
 
 ```bash
 git clone https://github.com/vietdq99tb/speckit-plus.git

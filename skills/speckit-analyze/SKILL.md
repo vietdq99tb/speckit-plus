@@ -1,7 +1,7 @@
 ---
 name: "speckit-analyze"
 description: "Perform a non-destructive cross-artifact consistency and quality analysis across spec.md, plan.md, and tasks.md after task generation."
-compatibility: "Requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/analyze.md"
@@ -18,9 +18,16 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
-**Check for .specify/ project structure (Auto-Bootstrap)**:
-- If .specify/ does not exist in the project root, automatically initialize it first by running:
-  powershell -Command "$env:PATH = "$HOME\.local\bin;" + $env:PATH; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps"
+**Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell)**:
+    ```powershell
+    $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
+    ```
+  - **macOS / Linux (Bash / zsh)**:
+    ```bash
+    export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
 
 **Check for extension hooks (before analysis)**:
 - Check if `.specify/extensions.yml` exists in the project root.
@@ -70,14 +77,23 @@ Identify inconsistencies, duplications, ambiguities, and underspecified items ac
 
 ### 1. Initialize Analysis Context
 
-Run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks` once from repo root and parse JSON for FEATURE_DIR and AVAILABLE_DOCS. Derive absolute paths:
+Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run once from repo root and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS`:
+- **PowerShell projects**:
+  ```powershell
+  .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks
+  ```
+- **Bash / POSIX projects**:
+  ```bash
+  .specify/scripts/bash/check-prerequisites.sh --json --require-spec --require-tasks --include-tasks
+  ```
+Derive absolute paths:
 
 - SPEC = FEATURE_DIR/spec.md
 - PLAN = FEATURE_DIR/plan.md
 - TASKS = FEATURE_DIR/tasks.md
 
 Abort with an error message if any required file is missing (instruct the user to run missing prerequisite command).
-For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+For single quotes in Bash/POSIX args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 
 ### 2. Load Artifacts (Progressive Disclosure)
 

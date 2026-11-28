@@ -1,7 +1,7 @@
 ---
 name: "speckit-converge"
 description: "Assess the current codebase against the feature's spec, plan, and tasks, then append any remaining unbuilt work as new tasks to tasks.md so implement can complete it."
-compatibility: "Requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/converge.md"
@@ -18,9 +18,16 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
-**Check for .specify/ project structure (Auto-Bootstrap)**:
-- If .specify/ does not exist in the project root, automatically initialize it first by running:
-  powershell -Command "$env:PATH = "$HOME\.local\bin;" + $env:PATH; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps"
+**Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell)**:
+    ```powershell
+    $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
+    ```
+  - **macOS / Linux (Bash / zsh)**:
+    ```bash
+    export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
 
 **Check for extension hooks (before convergence)**:
 
@@ -98,7 +105,16 @@ skip constitution checks gracefully rather than failing.
 
 ### 1. Initialize Convergence Context
 
-Run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks` once from repo root and parse JSON for FEATURE_DIR and AVAILABLE_DOCS. Derive absolute paths:
+Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run once from repo root and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS`:
+- **PowerShell projects**:
+  ```powershell
+  .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks
+  ```
+- **Bash / POSIX projects**:
+  ```bash
+  .specify/scripts/bash/check-prerequisites.sh --json --require-spec --require-tasks --include-tasks
+  ```
+Derive absolute paths:
 
 - SPEC = FEATURE_DIR/spec.md
 - PLAN = FEATURE_DIR/plan.md
@@ -107,7 +123,7 @@ Run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -Req
 If `spec.md`, `plan.md`, or `tasks.md` is missing, STOP with a clear, actionable message naming the
 prerequisite command to run (`/speckit-specify` for a missing spec, `/speckit-plan` for a missing plan,
 `/speckit-tasks` for missing tasks). Do not produce partial output.
-For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+For single quotes in Bash/POSIX args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 
 ### 2. Load Artifacts (Progressive Disclosure)
 

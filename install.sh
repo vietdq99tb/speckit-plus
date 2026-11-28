@@ -40,7 +40,7 @@ case "${TARGET}" in
     SKILLS_DIR="${BASE_DIR}/skills"
     ;;
   *)
-    echo "Unsupported --target '${TARGET}'. Choose: antigravity, codex, claude, cursor, workspace." >&2
+    echo "Unsupported --target '${TARGET}'. Choose: antigravity, agy, codex, claude, cursor, workspace." >&2
     exit 1
     ;;
 esac
@@ -68,8 +68,12 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.2.0",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, and dual implementation recommender for SpecKit Plus.",
+  "version": "1.3.0",
+  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and dual implementation recommender for SpecKit Plus.",
+  "author": {
+    "name": "vietdq99tb",
+    "url": "https://github.com/vietdq99tb"
+  },
   "repository": "https://github.com/vietdq99tb/speckit-plus",
   "license": "MIT"
 }
@@ -94,7 +98,14 @@ else
     AGENTS_FILE="${WORKSPACE_PATH}/AGENTS.md"
   fi
   mkdir -p "$(dirname "${AGENTS_FILE}")"
-  python3 - "${REPO_ROOT}/rules/AGENTS.md" "${AGENTS_FILE}" <<'PY'
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+    BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
+    AGENTS_TARGET_PATH="${AGENTS_FILE}"
+    if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform == "win32" else 1)' >/dev/null 2>&1; then
+      BRIDGE_SRC_PATH="$(cygpath -w "${BRIDGE_SRC_PATH}")"
+      AGENTS_TARGET_PATH="$(cygpath -w "${AGENTS_TARGET_PATH}")"
+    fi
+    python3 - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'PY'
 import pathlib, re, sys
 bridge = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
 target = pathlib.Path(sys.argv[2])
@@ -102,13 +113,54 @@ start, end = "<!-- SPECKIT-PLUS-BRIDGE:START -->", "<!-- SPECKIT-PLUS-BRIDGE:END
 block = f"{start}\n{bridge}\n{end}\n"
 if target.exists():
     existing = target.read_text(encoding="utf-8")
-    pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\n?", re.S)
-    updated = pat.sub(block, existing) if pat.search(existing) else existing.rstrip() + "\n\n" + block
+    pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\r?\n?", re.S)
+    if pat.search(existing):
+        updated = pat.sub(lambda _: block, existing)
+    elif not existing.strip():
+        updated = block
+    else:
+        updated = existing.rstrip() + "\n\n" + block
 else:
     updated = block
-target.write_text(updated, encoding="utf-8")
+with target.open("w", encoding="utf-8", newline="\n") as fh:
+    fh.write(updated)
 PY
+  elif command -v node >/dev/null 2>&1; then
+    BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
+    AGENTS_TARGET_PATH="${AGENTS_FILE}"
+    if command -v cygpath >/dev/null 2>&1; then
+      BRIDGE_SRC_PATH="$(cygpath -w "${BRIDGE_SRC_PATH}")"
+      AGENTS_TARGET_PATH="$(cygpath -w "${AGENTS_TARGET_PATH}")"
+    fi
+    node - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'JS'
+const fs = require("fs");
+const bridge = fs.readFileSync(process.argv[2], "utf8").trim();
+const targetPath = process.argv[3];
+const start = "<!-- SPECKIT-PLUS-BRIDGE:START -->";
+const end = "<!-- SPECKIT-PLUS-BRIDGE:END -->";
+const block = `${start}\n${bridge}\n${end}\n`;
+let updated;
+if (fs.existsSync(targetPath)) {
+  const existing = fs.readFileSync(targetPath, "utf8");
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pat = new RegExp(`${esc(start)}[\\s\\S]*?${esc(end)}\\r?\\n?`);
+  if (pat.test(existing)) {
+    updated = existing.replace(pat, () => block);
+  } else if (existing.trim() === "") {
+    updated = block;
+  } else {
+    updated = existing.replace(/\s+$/, "") + "\n\n" + block;
+  }
+} else {
+  updated = block;
+}
+fs.writeFileSync(targetPath, updated, "utf8");
+JS
+  else
+    echo "Error: python3 or node is required to update ${AGENTS_FILE} for target '${TARGET}'." >&2
+    exit 1
+  fi
   echo "[OK] Installed bridge rules block -> ${AGENTS_FILE}"
 fi
 
-echo "SpecKit Plus v1.2.0 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.3.0 installation complete for target '${TARGET}'!"
