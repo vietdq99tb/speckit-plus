@@ -1,16 +1,24 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-plus",
   "displayName": "SpecKit Plus",
-  "version": "1.1.0",
-  "description": "Spec-Driven Development (SDD) + Multi-Agent Teamwork suite for AI coding agents: includes all 9 core GitHub Spec Kit skills plus interactive Socratic discovery (speckit-discuss), multi-agent debate council (speckit-council), wave-based teamwork implementation (speckit-team-implement), and automatic cross-session workflow bridge rules.",
+  "version": "1.2.0",
+  "description": "Cross-platform, multi-agent Spec-Driven Development (SDD) + Teamwork suite: interactive Socratic discovery (speckit-discuss), multi-agent debate council (speckit-council), wave-based teamwork implementation (speckit-team-implement), per-feature discussion binding, and core Spec Kit skills.",
+  "logo": "assets/logo.svg",
   "author": {
     "name": "vietdq99tb",
     "url": "https://github.com/vietdq99tb"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/vietdq99tb/speckit-plus.git"
-  },
+  "homepage": "https://github.com/vietdq99tb/speckit-plus",
+  "repository": "https://github.com/vietdq99tb/speckit-plus",
+  "license": "MIT",
+  "keywords": [
+    "spec-kit",
+    "sdd",
+    "spec-driven-development",
+    "teamwork",
+    "multi-agent"
+  ],
   "suggestedPrompts": [
     "/speckit-discuss Help me explore requirements and trade-offs for a new feature",
     "/speckit-council Convene Explorer, Architect, and Challenger agents to debate this architecture",

@@ -1,17 +1,41 @@
 [CmdletBinding()]
 param(
     [switch]$AddonOnly,
-    [string]$ConfigRoot = "$HOME\.gemini\config"
+    [ValidateSet("antigravity", "agy", "codex", "claude", "cursor", "workspace")]
+    [string]$Target = "antigravity",
+    [string]$ConfigRoot = "",
+    [string]$WorkspacePath = (Get-Location).Path
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-
 $PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement")
-$SkillsDir = Join-Path $ConfigRoot "skills"
-$BridgePluginDir = Join-Path $ConfigRoot "plugins\speckit-bridge"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-New-Item -ItemType Directory -Force -Path $SkillsDir, (Join-Path $BridgePluginDir "rules") | Out-Null
+switch ($Target) {
+    { $_ -in @("antigravity", "agy") } {
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".gemini\config" }
+        $SkillsDir = Join-Path $BaseDir "skills"
+    }
+    "codex" {
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".codex" }
+        $SkillsDir = Join-Path $HOME ".agents\skills"
+    }
+    "claude" {
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".claude" }
+        $SkillsDir = Join-Path $BaseDir "skills"
+    }
+    "cursor" {
+        $BaseDir = if ($ConfigRoot) { $ConfigRoot } else { Join-Path $HOME ".cursor" }
+        $SkillsDir = Join-Path $BaseDir "skills"
+    }
+    "workspace" {
+        $BaseDir = Join-Path $WorkspacePath ".agents"
+        $SkillsDir = Join-Path $BaseDir "skills"
+    }
+}
+
+New-Item -ItemType Directory -Force -Path $SkillsDir | Out-Null
 
 $SourceSkills = Get-ChildItem -Path (Join-Path $RepoRoot "skills") -Directory
 foreach ($skill in $SourceSkills) {
@@ -19,19 +43,68 @@ foreach ($skill in $SourceSkills) {
         Write-Host "[SKIP] Core skill preserved: $($skill.Name)"
         continue
     }
-    $target = Join-Path $SkillsDir $skill.Name
-    Copy-Item -LiteralPath $skill.FullName -Destination $target -Recurse -Force
-    Write-Host "[OK] Installed skill: $($skill.Name) -> $target"
+    $destSkillDir = Join-Path $SkillsDir $skill.Name
+    # Remove existing target directory first so Copy-Item never nests skills/<name>/<name>/ on reinstall
+    if (Test-Path -LiteralPath $destSkillDir) {
+        Remove-Item -LiteralPath $destSkillDir -Recurse -Force
+    }
+    Copy-Item -LiteralPath $skill.FullName -Destination $destSkillDir -Recurse -Force
+    Write-Host "[OK] Installed skill: $($skill.Name) -> $destSkillDir"
 }
 
-$BridgeManifest = @{
-    name        = "speckit-bridge"
-    displayName = "SpecKit Plus Workflow Bridge"
-    version     = "1.1.0"
-    description = "Automatic cross-session context bridge and dual implementation recommender for SpecKit Plus."
-} | ConvertTo-Json -Depth 4
+$BridgeSource = [System.IO.File]::ReadAllText((Join-Path $RepoRoot "rules\AGENTS.md"), $Utf8NoBom)
 
-Set-Content -LiteralPath (Join-Path $BridgePluginDir "plugin.json") -Value $BridgeManifest -Encoding UTF8
-Copy-Item -LiteralPath (Join-Path $RepoRoot "rules\AGENTS.md") -Destination (Join-Path $BridgePluginDir "rules\AGENTS.md") -Force
-Write-Host "[OK] Installed bridge rule plugin -> $BridgePluginDir"
-Write-Host "`nSpecKit Plus installation complete! Open a new Antigravity chat session (or check Customizations -> Plugins) to activate."
+if ($Target -in @("antigravity", "agy")) {
+    $BridgePluginDir = Join-Path $BaseDir "plugins\speckit-bridge"
+    New-Item -ItemType Directory -Force -Path (Join-Path $BridgePluginDir "rules") | Out-Null
+    $BridgeManifest = @'
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "speckit-bridge",
+  "displayName": "SpecKit Plus Workflow Bridge",
+  "version": "1.2.0",
+  "description": "Automatic cross-session context bridge, per-feature discussion binding, and dual implementation recommender for SpecKit Plus.",
+  "repository": "https://github.com/vietdq99tb/speckit-plus",
+  "license": "MIT"
+}
+'@
+    [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "plugin.json"), $BridgeManifest, $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "rules\AGENTS.md"), $BridgeSource, $Utf8NoBom)
+    Write-Host "[OK] Installed Antigravity bridge plugin -> $BridgePluginDir"
+}
+elseif ($Target -eq "claude") {
+    $RulesDir = Join-Path $BaseDir "rules"
+    New-Item -ItemType Directory -Force -Path $RulesDir | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $RulesDir "speckit-bridge.md"), $BridgeSource, $Utf8NoBom)
+    Write-Host "[OK] Installed Claude Code bridge rule -> $(Join-Path $RulesDir 'speckit-bridge.md')"
+}
+elseif ($Target -eq "cursor") {
+    $RulesDir = Join-Path $BaseDir "rules"
+    New-Item -ItemType Directory -Force -Path $RulesDir | Out-Null
+    $MdcContent = "---`ndescription: SpecKit Plus Workflow Bridge Rules`nalwaysApply: true`n---`n`n" + $BridgeSource
+    [System.IO.File]::WriteAllText((Join-Path $RulesDir "speckit-bridge.mdc"), $MdcContent, $Utf8NoBom)
+    Write-Host "[OK] Installed Cursor bridge rule -> $(Join-Path $RulesDir 'speckit-bridge.mdc')"
+}
+else {
+    # codex or workspace: upsert managed block in AGENTS.md
+    $AgentsFile = if ($Target -eq "codex") { Join-Path $BaseDir "AGENTS.md" } else { Join-Path $WorkspacePath "AGENTS.md" }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AgentsFile) | Out-Null
+    $StartTag = "<!-- SPECKIT-PLUS-BRIDGE:START -->"
+    $EndTag = "<!-- SPECKIT-PLUS-BRIDGE:END -->"
+    $ManagedBlock = "$StartTag`n$BridgeSource`n$EndTag`n"
+    if (Test-Path -LiteralPath $AgentsFile) {
+        $Existing = [System.IO.File]::ReadAllText($AgentsFile, $Utf8NoBom)
+        $Pattern = "(?s)" + [regex]::Escape($StartTag) + ".*?" + [regex]::Escape($EndTag) + "\r?\n?"
+        if ($Existing -match $Pattern) {
+            $Updated = [regex]::Replace($Existing, $Pattern, $ManagedBlock)
+        } else {
+            $Updated = $Existing.TrimEnd() + "`n`n" + $ManagedBlock
+        }
+        [System.IO.File]::WriteAllText($AgentsFile, $Updated, $Utf8NoBom)
+    } else {
+        [System.IO.File]::WriteAllText($AgentsFile, $ManagedBlock, $Utf8NoBom)
+    }
+    Write-Host "[OK] Installed bridge rules block -> $AgentsFile"
+}
+
+Write-Host "`nSpecKit Plus v1.2.0 installation complete for target '$Target'!"

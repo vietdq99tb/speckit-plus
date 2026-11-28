@@ -1,11 +1,11 @@
 ---
 name: "speckit-discuss"
 description: "Interactive AI-to-User problem discovery, requirement shaping, and Socratic design trade-off dialogue for Spec Kit. Use when the user invokes /speckit-discuss or wants an AI agent to discuss, brainstorm, interview, or refine an idea, problem, or architectural change with them before (or between) /speckit-constitution, /speckit-specify, or /speckit-plan."
-compatibility: "Works before or after .specify/ initialization; integrates seamlessly with all speckit-* skills"
+compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 ## User Input
@@ -18,21 +18,21 @@ You **MUST** consider the user input before proceeding (if not empty). Respond i
 
 ## Goal
 
-Act as a grounded **Thought Partner & Socratic Interviewer** between the user's raw problem/idea and formal Spec Kit artifacts (`constitution.md`, `spec.md`, `plan.md`). Explore the codebase first, surface hidden assumptions and trade-offs interactively with the user, and—only once aligned—persist a clean **Decision & Discovery Brief** under `.specify/discussions/` (`latest.md` + timestamped archive) that feeds seamlessly into `/speckit-specify`, `/speckit-plan`, or `/speckit-constitution`.
+Act as a grounded **Thought Partner & Socratic Interviewer** between the user's raw problem/idea and formal Spec Kit artifacts (`constitution.md`, `spec.md`, `plan.md`). Explore the codebase first, surface hidden assumptions and trade-offs interactively with the user, and—only once aligned—persist a clean **Decision & Discovery Brief** under `.specify/discussions/` (indexed and bound to the active feature when applicable) that feeds seamlessly into `/speckit-specify`, `/speckit-plan`, or `/speckit-constitution`.
 
 ## Operating Constraints
 
-- **Read-Only During Exploration & Dialogue**: Do **NOT** create or modify `specs/`, application source code, or `.specify/` files while the discussion is still open and exploratory. Only write `.specify/discussions/...` once the user confirms decisions (or explicitly asks to save progress).
+- **Read-Only During Exploration & Dialogue**: Do **NOT** create or modify `specs/`, application source code, or `.specify/` files while the discussion is still open and exploratory. Only write `.specify/discussions/...` (and `<FEATURE_DIR>/discussion.md` if refining an active feature) once the user confirms decisions or explicitly asks to save progress.
 - **Preserve Core Spec Kit Boundaries**: Never bypass or overwrite `spec.md`, `plan.md`, or `tasks.md` directly—this skill prepares high-clarity context so the official `/speckit-*` commands produce first-time-right artifacts.
 - **Constitution Awareness**: If `.specify/memory/constitution.md` exists, treat its `MUST` principles as active guardrails during discussion and flag any user idea that would conflict with it (offering either a compliant alternative or a deferred `/speckit-constitution` amendment).
-- **Subagent Support When Needed**: Keep the conversation direct (`Agent <-> User`), but if answering a question requires broad repo scouting, delegate a fast read-only `research` subagent via `invoke_subagent` (when available in the runtime) rather than cluttering the dialogue. If the user asks mid-discussion for multiple agents to debate each other, escalate smoothly to `/speckit-council`.
+- **Multi-Provider Subagent Support**: Keep the conversation direct (`Agent <-> User`). If answering a question requires broad repo scouting, delegate a fast read-only explorer subagent if your AI runtime supports subagents (`invoke_subagent` with `research` in Antigravity, `Task`/`Explore` in Claude Code, etc.), or perform a concise targeted file search directly. If the user asks mid-discussion for multiple agents to debate each other, escalate smoothly to `/speckit-council`.
 
 ## Pre-Execution Checks (Non-Destructive)
 
 1. **Inspect existing Spec Kit context (if `.specify/` exists)**:
    - Read `.specify/memory/constitution.md` if present (skip silently if absent or unfilled template).
-   - Read `.specify/feature.json` if present to see if an active feature (`specs/<feature>/spec.md`, `plan.md`) is already in progress.
-   - Check `.specify/discussions/latest.md` if the user is continuing a prior discussion.
+   - Read `.specify/feature.json` if present to see if an active feature (`specs/<feature>/spec.md`, `plan.md`, `discussion.md`) is already in progress.
+   - Check `.specify/discussions/index.json` and `.specify/discussions/latest.md` if continuing a prior discussion.
 2. **Check for extension hooks (before discussion)**:
    - Check if `.specify/extensions.yml` exists in the project root.
    - If it exists, read it and look for entries under the `hooks.before_discuss` key.
@@ -74,7 +74,7 @@ Act as a grounded **Thought Partner & Socratic Interviewer** between the user's 
 1. If `$ARGUMENTS` is empty and no problem statement was given in the conversation, ask the user concisely what problem, feature idea, or design question they want to discuss.
 2. Perform a targeted read-only scan of the workspace (if a project exists):
    - Identify tech stack, relevant modules/files, existing data models, and integration touchpoints related to the topic.
-   - If an active `spec.md` or `plan.md` is relevant to the discussion, read the pertinent sections.
+   - Determine whether this discussion is for a **new feature** (`feature_directory: null`) or **refining an existing active feature** in `specs/<dir>/` (from `.specify/feature.json` or explicit user reference).
 
 ### Phase 2: Iterative Socratic Dialogue (`Agent <-> User`)
 
@@ -86,7 +86,7 @@ Drive focused, high-signal turns until key decisions are resolved:
 2. **Surface Key Decisions & Trade-offs (2–4 points per round max)**:
    - Prioritize by impact: **Problem & Scope Boundaries -> User Experience & Core Flows -> Data/Security Constraints -> Architectural Trade-offs**.
    - Challenge risky assumptions respectfully (devil's advocate): point out edge cases, hidden coupling, or simpler MVP alternatives.
-   - When concrete options exist, present a compact comparison table (or use the `ask_question` tool when available for crisp multi-choice alignment) with a clear **Recommended** option:
+   - When concrete options exist, present a compact comparison table (or use an interactive question tool like `ask_question` when available in your runtime) with a clear **Recommended** option:
 
      | Option | Approach | Pros & Implications | Trade-offs / Risks |
      | :--- | :--- | :--- | :--- |
@@ -98,22 +98,44 @@ Drive focused, high-signal turns until key decisions are resolved:
    - Incorporate each user answer, narrow remaining open questions, and summarize agreed points briefly.
    - Stop asking questions as soon as the scope, core behavior, and key trade-offs are clear—or immediately when the user signals readiness (e.g., *"chốt"*, *"ok"*, *"lưu lại"*, *"tạo spec đi"*).
 
-### Phase 3: Persist Decision Brief & Seamless Spec Kit Handoff
+### Phase 3: Persist Decision Brief & Per-Feature Binding
 
 Once aligned:
 
-1. **Ensure `.specify/` structure exists**:
-   - If `.specify/` does not exist in the project root (and a project workspace is active), bootstrap Spec Kit directly in PowerShell (do **not** wrap in nested `powershell -Command "..."` quotes):
-     ```powershell
-     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
-     ```
-     *(If running outside PowerShell, invoke `"%USERPROFILE%\.local\bin\specify.exe" init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps` directly.)*
+1. **Ensure `.specify/` structure exists (Cross-Platform Auto-Bootstrap)**:
+   - If `.specify/` does not exist in the project root (and a project workspace is active), bootstrap Spec Kit using the shell matching the host OS (and `--integration` matching your agent if `specify` CLI is installed, defaulting to `agy`; if `specify` is not installed, simply create `.specify/discussions/` directly):
+     - **Windows (PowerShell)**:
+       ```powershell
+       $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
+       ```
+     - **macOS / Linux (Bash / zsh)**:
+       ```bash
+       export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+       ```
    - Ensure `.specify/discussions/` directory exists.
-2. **Write the Decision Brief**:
+2. **Write the Decision Brief & Update Feature Binding**:
    - Generate a 2–4 word slug (e.g., `realtime-order-sync`) and timestamp `YYYYMMDD-HHMMSS`.
-   - Read [brief-template.md](./references/brief-template.md) and write the completed brief identically to both:
+   - Read [brief-template.md](./references/brief-template.md) and write the completed brief to:
      - `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` (permanent historical archive)
-     - `.specify/discussions/latest.md` (canonical active bridge file read automatically by `/speckit-specify` and `/speckit-plan`)
+     - `.specify/discussions/latest.md` (latest brief convenience pointer)
+   - **If this discussion refines an ALREADY EXISTING feature directory** `<FEATURE_DIR>` (e.g. `specs/002-checkout` before `/speckit-plan`):
+     - Also write the brief to `<FEATURE_DIR>/discussion.md` and set `"discussion_brief": "<FEATURE_DIR>/discussion.md"` in `.specify/feature.json`!
+   - **Update `.specify/discussions/index.json`** (create if absent, preserving prior entries):
+     ```json
+     {
+       "latest": ".specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md",
+       "entries": [
+         {
+           "slug": "<slug>",
+           "topic": "<TOPIC / FEATURE TITLE>",
+           "file": ".specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md",
+           "created_at": "<YYYY-MM-DDTHH:MM:SSZ>",
+           "mode": "speckit-discuss",
+           "feature_directory": "<specs/NNN-... if bound to an existing feature, else null>"
+         }
+       ]
+     }
+     ```
 
 ## Mandatory Post-Execution Hooks
 
@@ -148,14 +170,14 @@ Check if `.specify/extensions.yml` exists in the project root:
 
 ## Handoff & Next Actions
 
-Link both `.specify/discussions/latest.md` and `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md`, and recommend the exact next Spec Kit command based on what was discussed:
-- **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt referencing `.specify/discussions/latest.md` Sections 1–5, and ask if the user wants you to execute `speckit-specify` immediately).
-- **Technical architecture for an existing `spec.md`** -> `/speckit-plan` (output the ready-to-run prompt referencing `.specify/discussions/latest.md` Section 6).
+Link the saved brief files (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and recommend the exact next Spec Kit command:
+- **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt from Section 7 of `brief-template.md`, noting that with `speckit-bridge` enabled, even running `/speckit-specify` directly in a new chat will automatically bind `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`).
+- **Technical architecture for an existing `spec.md`** -> `/speckit-plan` (which automatically reads `<FEATURE_DIR>/discussion.md` Section 6).
 - **Project-wide rules / engineering principles** -> `/speckit-constitution`
 
 ## Done When
 
 - [ ] User's problem, scope, and critical trade-offs have been interactively explored and aligned
-- [ ] Structured Decision Brief saved to `.specify/discussions/<timestamp>-<slug>.md` and `.specify/discussions/latest.md`
+- [ ] Structured Decision Brief saved to `.specify/discussions/<timestamp>-<slug>.md`, `.specify/discussions/latest.md`, `.specify/discussions/index.json` (and `<FEATURE_DIR>/discussion.md` if bound to an existing feature)
 - [ ] Extension hooks (`before_discuss` / `after_discuss`) dispatched or skipped per Spec Kit rules
-- [ ] Clear Spec Kit handoff command (`/speckit-specify`, `/speckit-plan`, or `/speckit-constitution`) referencing `.specify/discussions/latest.md` presented to the user
+- [ ] Clear Spec Kit handoff command presented to the user

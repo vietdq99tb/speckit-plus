@@ -3,13 +3,13 @@
 - **Created**: [YYYY-MM-DD HH:MM]
 - **Mode**: `speckit-council` (Multi-Agent Council: Explorer, Architect, Challenger[, Product])
 - **Status**: Aligned & Ready for Spec Kit Pipeline
-- **Related Feature**: [Path to active `specs/<dir>` if applicable, otherwise `New Feature`]
+- **Related Feature**: [Path to `specs/<dir>` if bound to an existing feature, otherwise `Unbound (New Feature)`]
 
 ---
 
 ## 1. Problem Statement & Core Goal
 
-[Concise description of WHAT problem is being solved, WHO it affects, and WHY it matters.]
+[Concise description of WHAT problem is being solved, WHO it affects, and WHY it matters. Used automatically as the feature description if `/speckit-specify` is invoked without inline arguments.]
 
 ## 2. Codebase & Constitution Context
 
@@ -42,7 +42,7 @@
 
 ## 6. Technical Notes (For `/speckit-plan` Only)
 
-> Keep implementation details separate from Sections 1–5 so `/speckit-specify` stays technology-agnostic while `/speckit-plan` automatically loads all architectural decisions below.
+> Keep implementation details separate from Sections 1–5 so `/speckit-specify` stays technology-agnostic while `/speckit-plan` automatically loads architectural decisions from `<FEATURE_DIR>/discussion.md`.
 
 - **Chosen Architecture & Stack Decisions**: [Concrete design, patterns, storage/API choices]
 - **Data Model & Contract Implications**: [Entities, invariants, concurrency/locking rules]
@@ -62,7 +62,7 @@
   /speckit-specify Read .specify/discussions/latest.md (Sections 1-5) and create the feature specification for: [1-2 sentence summary of agreed feature scope, actors, and outcomes].
   ```
 
-- **For Technical Planning (`/speckit-plan` — uses Section 6 & Council Debate Summary)**:
+- **For Technical Planning (`/speckit-plan` — uses `<FEATURE_DIR>/discussion.md` Section 6 & Council Debate Summary)**:
   ```text
-  /speckit-plan Incorporate the architectural decisions and mitigations in .specify/discussions/latest.md (Section 6: Technical Notes and Council Debate Summary).
+  /speckit-plan Incorporate the architectural decisions and mitigations in the feature's discussion.md (Section 6: Technical Notes and Council Debate Summary).
   ```

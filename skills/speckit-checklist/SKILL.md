@@ -1,4 +1,4 @@
-﻿---
+---
 name: "speckit-checklist"
 description: "Generate a custom checklist for the current feature based on user requirements."
 compatibility: "Requires spec-kit project structure with .specify/ directory"

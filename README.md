@@ -1,13 +1,21 @@
-# SpecKit Plus
+# SpecKit Plus (`v1.2.0`)
 
 > 🌐 **Language / Ngôn ngữ:** **English** | [Tiếng Việt](./README.vi.md)
 
-**Spec-Driven Development (SDD) + Multi-Agent Teamwork Suite** built on top of [github/spec-kit](https://github.com/github/spec-kit) for **Google Antigravity (AGY)** and skills-compatible AI coding agents.
+**Cross-Platform, Multi-Provider Spec-Driven Development (SDD) + Multi-Agent Teamwork Suite** built on top of [github/spec-kit](https://github.com/github/spec-kit) — compatible with **Google Antigravity (`agy`)**, **OpenAI Codex CLI**, **Claude Code**, **Cursor**, and **SKILL.md-compatible AI coding agents** on Windows, macOS, and Linux.
 
-**SpecKit Plus** preserves **100% byte-for-byte compatibility** with all 9 official Spec Kit skills while resolving the two biggest bottlenecks of standard SDD:
-1. **Top-of-Funnel Ideation & Adversarial Stress-Testing** (`/speckit-discuss` & `/speckit-council`) — explore requirements, codebase constraints, and architectural trade-offs *before* locking into `spec.md` and `plan.md`.
-2. **Bottom-of-Funnel Multi-Agent Execution** (`/speckit-team-implement`) — execute `tasks.md` using collision-free parallel **Worker** waves and an independent **Reviewer/Challenger** gate instead of a single sequential agent.
-3. **Cross-Session Workflow Bridge** (`rules/AGENTS.md`) — automatically injects `.specify/discussions/latest.md` into `/speckit-specify` (Sections 1–5) and `/speckit-plan` (Section 6 + Council Debate Summary) even in fresh chat windows, and recommends `/speckit-implement` alongside `/speckit-team-implement`.
+---
+
+## Key Capabilities
+
+1. **Top-of-Funnel Socratic Discovery & Adversarial Council** (`/speckit-discuss` & `/speckit-council`)
+   - Explore problem scope, real codebase constraints, and architectural trade-offs (recording both chosen and rejected options) *before* locking into `spec.md` and `plan.md`.
+2. **Per-Feature Discussion Binding Across Sessions** (`rules/AGENTS.md` + `<FEATURE_DIR>/discussion.md`)
+   - Briefs are archived in `.specify/discussions/`, indexed in `.specify/discussions/index.json`, and **automatically bound to each feature directory at `specs/<NNN-feature>/discussion.md`** (plus `"discussion_brief"` in `.specify/feature.json`).
+   - Switching from Feature A to Feature B and returning to `/speckit-plan` on Feature A in a brand-new chat window deterministically loads Feature A's own `discussion.md` (`Section 6: Technical Notes` + `Council Debate Summary`) without cross-feature contamination.
+   - Invoking `/speckit-specify` with no arguments automatically derives the initial feature goal from `.specify/discussions/latest.md` (Sections 1 & 4) when an unbound brief is waiting.
+3. **Bottom-of-Funnel Multi-Agent Teamwork Execution** (`/speckit-team-implement`)
+   - Drop-in upgrade for `/speckit-implement`: collision-free Wave Planner, parallel `speckit-worker` execution (disjoint-file `inherit` mode or isolated `branch` / `git worktree` mode with mandatory **merge-before-review**), single-writer `[X]` lock on `tasks.md`, and an independent `speckit-reviewer` gate.
 
 ---
 
@@ -17,17 +25,17 @@
 flowchart TD
     Idea["Raw Idea / Architectural Problem"] --> Discuss["/speckit-discuss<br/>(AI ↔ User Socratic Alignment)"]
     Idea --> Council["/speckit-council<br/>(Explorer + Architect + Challenger Debate)"]
-    Discuss --> Brief[".specify/discussions/latest.md<br/>(Sections 1–5 Business | Section 6 Technical)"]
+    Discuss --> Brief[".specify/discussions/index.json + latest.md"]
     Council --> Brief
-    Brief -->|"Auto-Bridge (Sections 1–5)"| Specify["/speckit-specify (spec.md)"]
+    Brief -->|"Sections 1–5 + Bind specs/NNN/discussion.md"| Specify["/speckit-specify (spec.md)"]
     Specify --> Clarify["/speckit-clarify"]
     Clarify --> Plan["/speckit-plan (plan.md)"]
-    Brief -->|"Auto-Bridge (Section 6 + Council)"| Plan
+    Specify -.->|"specs/NNN/discussion.md<br/>(Section 6 + Council)"| Plan
     Plan --> Checklist["/speckit-checklist"]
     Plan --> Tasks["/speckit-tasks (tasks.md)"]
     Tasks --> Analyze["/speckit-analyze"]
     Analyze --> Impl["/speckit-implement<br/>(Single Agent - Small Scope)"]
-    Analyze --> TeamImpl["/speckit-team-implement<br/>(Multi-Agent Waves + Reviewer Gate)"]
+    Analyze --> TeamImpl["/speckit-team-implement<br/>(Parallel Workers -> Merge -> Reviewer Gate)"]
     Impl --> Converge["/speckit-converge"]
     TeamImpl --> Converge
     Converge -->|"If tasks_appended"| TeamImpl
@@ -35,34 +43,23 @@ flowchart TD
 
 ---
 
-## Included Components (12 Skills + 1 Bridge Rule)
+## Included Components
 
-### Plus Extensions (`v1.1.0`)
-| Skill / Component | Purpose |
+### SpecKit Plus Extensions (`v1.2.0`)
+| Component | Purpose |
 | :--- | :--- |
-| **`speckit-discuss`** | Interactive `Agent <-> User` Socratic discovery grounded in the repo and `constitution.md`; outputs `.specify/discussions/latest.md`. |
-| **`speckit-council`** | Multi-agent `Explorer + Architect + Challenger` parallel investigation and cross-rebuttal council (supports subagents by default and `--swarm` board mode). |
-| **`speckit-team-implement`** | Drop-in Teamwork upgrade for `speckit-implement`: collision-free Wave Planner, parallel `speckit-worker` execution, single-writer lock on `tasks.md`, and independent `speckit-reviewer` verification. |
-| **`rules/AGENTS.md`** | Always-on bridge rule connecting `.specify/discussions/latest.md` to `/speckit-specify` & `/speckit-plan` across sessions, and surfacing both implementation modes. |
+| **`speckit-discuss`** | Interactive `Agent <-> User` Socratic discovery grounded in the repo and `constitution.md`; saves indexed briefs and binds `<FEATURE_DIR>/discussion.md`. |
+| **`speckit-council`** | Multi-agent `Explorer + Architect + Challenger` parallel investigation and cross-rebuttal council across Antigravity, Claude Code, Codex CLI, and Cursor. |
+| **`speckit-team-implement`** | Multi-agent Wave execution of `tasks.md` with cross-platform `.ps1`/`.sh` detection, multi-provider subagent mapping, mandatory merge-before-review for `branch`/`worktree` workers, and independent `speckit-reviewer` verification. |
+| **`rules/AGENTS.md`** | Workflow bridge rules: per-feature `discussion.md` resolution for `/speckit-specify` & `/speckit-plan`, empty-arg `/speckit-specify` fallback, and dual `/speckit-implement` + `/speckit-team-implement` recommendations. |
 
-### Core GitHub Spec Kit Skills (100% Upstream-Compatible)
-| Skill | Purpose |
-| :--- | :--- |
-| **`speckit-constitution`** | Create or update project governing principles (`.specify/memory/constitution.md`). |
-| **`speckit-specify`** | Generate technology-agnostic feature specifications (`spec.md`). |
-| **`speckit-clarify`** | Resolve underspecified areas in `spec.md` with up to 5 targeted questions. |
-| **`speckit-checklist`** | Generate domain requirements-quality checklists ("unit tests for English"). |
-| **`speckit-plan`** | Produce technical architecture, `research.md`, `data-model.md`, and `contracts/`. |
-| **`speckit-tasks`** | Break down `plan.md` and `spec.md` into dependency-ordered `[P]` / `[US#]` tasks (`tasks.md`). |
-| **`speckit-analyze`** | Run read-only cross-artifact consistency and coverage checks across `spec.md`, `plan.md`, and `tasks.md`. |
-| **`speckit-implement`** | Standard single-agent sequential implementation of `tasks.md`. |
-| **`speckit-converge`** | Audit live codebase against `spec.md`/`plan.md`/`tasks.md` and append missing gap tasks. |
+### Bundled Core Spec Kit Skills (UTF-8 without BOM)
+Includes BOM-free UTF-8 copies of the 9 core Spec Kit skills (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — baseline `specify-cli 1.4.x`).
+> **Tip:** If you prefer `specify-cli` to manage the 9 core skills per project/version (`v1.4.5+`), install with `-AddonOnly` / `--addon-only` so **SpecKit Plus** installs only the 3 Plus skills + Bridge Rule!
 
 ---
 
 ## Prerequisites
-
-Install the official [Specify CLI](https://github.com/github/spec-kit) via `uv`:
 
 ```bash
 uv tool install specify-cli --from git+https://github.com/github/spec-kit.git
@@ -70,41 +67,51 @@ uv tool install specify-cli --from git+https://github.com/github/spec-kit.git
 
 ---
 
-## Installation
+## Multi-Provider Installation
 
-### Option 1: PowerShell Installer (Windows — Antigravity)
+### Windows (PowerShell)
 
 ```powershell
 git clone https://github.com/vietdq99tb/speckit-plus.git
 cd speckit-plus
 
-# Install full 12-skill suite + speckit-bridge plugin rule:
+# Google Antigravity (default — full 12 skills + speckit-bridge plugin):
 .\install.ps1
 
-# Or install ONLY the 3 Plus skills + bridge rule (leaving existing core speckit-* untouched):
+# Recommended when Specify CLI manages core skills (3 Plus skills + bridge only):
 .\install.ps1 -AddonOnly
+
+# Install for other AI coding agents (antigravity | codex | claude | cursor | workspace):
+.\install.ps1 -Target codex -AddonOnly
+.\install.ps1 -Target claude -AddonOnly
+.\install.ps1 -Target cursor -AddonOnly
+.\install.ps1 -Target workspace -WorkspacePath "D:\MyProject"
 ```
 
-### Option 2: Bash Installer (macOS / Linux — Antigravity)
+### macOS / Linux (Bash)
 
 ```bash
 git clone https://github.com/vietdq99tb/speckit-plus.git
 cd speckit-plus
 
-# Install full 12-skill suite + speckit-bridge plugin rule:
+# Google Antigravity (full suite or addon-only):
 ./install.sh
-
-# Or install ONLY the 3 Plus skills + bridge rule:
 ./install.sh --addon-only
+
+# Other AI coding agents (antigravity | codex | claude | cursor | workspace):
+./install.sh --target codex --addon-only
+./install.sh --target claude --addon-only
+./install.sh --target cursor --addon-only
+./install.sh --target workspace --workspace-path /path/to/project
 ```
 
-### Option 3: Install directly as a single Antigravity Plugin Bundle
+### Native Antigravity Plugin Bundle
 
-Copy or clone this repository directly into `~/.gemini/config/plugins/speckit-plus` (or `.agents/plugins/speckit-plus` inside a workspace) and enable it from Antigravity's **Customizations -> Plugins** panel.
+Clone directly into `~/.gemini/config/plugins/speckit-plus` (or `.agents/plugins/speckit-plus`) — passes `agy plugin validate --strict` and the official `https://antigravity.google/schemas/v1/plugin.json` schema.
 
 ---
 
 ## Credits & License
 
-- Built upon [github/spec-kit](https://github.com/github/spec-kit) by GitHub, Inc. (MIT License).
-- SpecKit Plus extensions & Teamwork orchestration by [@vietdq99tb](https://github.com/vietdq99tb), released under the [MIT License](./LICENSE).
+- Built upon [github/spec-kit](https://github.com/github/spec-kit) by GitHub, Inc. (MIT License — see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)).
+- SpecKit Plus extensions & multi-agent orchestration by [@vietdq99tb](https://github.com/vietdq99tb), released under the [MIT License](./LICENSE).

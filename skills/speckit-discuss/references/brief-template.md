@@ -3,13 +3,13 @@
 - **Created**: [YYYY-MM-DD HH:MM]
 - **Mode**: `speckit-discuss` (AI-User Alignment)
 - **Status**: Aligned & Ready for Spec Kit Pipeline
-- **Related Feature**: [Path to active `specs/<dir>` if applicable, otherwise `New Feature`]
+- **Related Feature**: [Path to `specs/<dir>` if bound to an existing feature, otherwise `Unbound (New Feature)`]
 
 ---
 
 ## 1. Problem Statement & Core Goal
 
-[Concise description of WHAT problem is being solved, WHO it affects, and WHY it matters.]
+[Concise description of WHAT problem is being solved, WHO it affects, and WHY it matters. Used automatically as the feature description if `/speckit-specify` is invoked without inline arguments.]
 
 ## 2. Codebase & Constitution Context
 
@@ -42,7 +42,7 @@
 
 ## 6. Technical Notes (For `/speckit-plan` Only)
 
-> Keep implementation details separate from business requirements so `/speckit-specify` stays technology-agnostic while `/speckit-plan` retains architectural decisions.
+> Keep implementation details separate from business requirements so `/speckit-specify` stays technology-agnostic while `/speckit-plan` retains architectural decisions via `<FEATURE_DIR>/discussion.md`.
 
 - [Architectural choices, data model notes, performance/security constraints]
 
@@ -55,5 +55,5 @@
 
 - **For Technical Planning (`/speckit-plan`, once `spec.md` exists)**:
   ```text
-  /speckit-plan Incorporate the architectural decisions in .specify/discussions/latest.md (Section 6: Technical Notes).
+  /speckit-plan Incorporate the architectural decisions in the feature's discussion.md (Section 6: Technical Notes).
   ```

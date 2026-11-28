@@ -1,11 +1,11 @@
 ---
 name: "speckit-council"
 description: "Multi-agent Teamwork debate and architectural council for Spec Kit. Spawns specialized AI agents (Explorer, Architect, Challenger/Red-Team, Domain/UX) to independently investigate a problem, cross-examine competing solutions, and present a battle-tested synthesis to the user before /speckit-specify or /speckit-plan. Use when the user invokes /speckit-council or asks AI agents to discuss/debate a problem together."
-compatibility: "Works before or after .specify/ initialization; integrates seamlessly with all speckit-* skills"
+compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 ## User Input
@@ -18,22 +18,23 @@ You **MUST** consider the user input before proceeding (if not empty). Always co
 
 ## Goal
 
-Convene a **Multi-Agent Teamwork Council** where distinct specialist AI agents collaborate and debate a user-submitted problem from opposing perspectives—grounding ideas in the real codebase, proposing concrete solutions, and ruthlessly stress-testing assumptions—before synthesizing consensus, trade-offs, and high-impact decisions for the user and feeding into `/speckit-specify`, `/speckit-plan`, or `/speckit-constitution`.
+Convene a **Multi-Agent Teamwork Council** where distinct specialist AI agents collaborate and debate a user-submitted problem from opposing perspectives—grounding ideas in the real codebase, proposing concrete solutions, and ruthlessly stress-testing assumptions—before synthesizing consensus, trade-offs, and high-impact decisions for the user and binding the resulting brief into the Spec Kit pipeline (`/speckit-specify`, `/speckit-plan`, or `/speckit-constitution`).
 
 ## Operating Constraints
 
 - **Moderator Never Echoes Unchallenged Assumptions**: As Council Moderator, your job is to orchestrate genuine adversarial cross-examination among specialists, not single-perspective agreement.
-- **Read-Only Exploration During Debate**: Council subagents MUST NOT modify source code, `specs/`, or `tasks.md`. File writes are limited to saving the council synthesis under `.specify/discussions/` once ready.
+- **Read-Only Exploration During Debate**: Council subagents MUST NOT modify source code, `specs/`, or `tasks.md`. File writes are limited to saving the council synthesis under `.specify/discussions/` (and `<FEATURE_DIR>/discussion.md` when refining an active feature) once ready.
 - **Constitution Authority**: If `.specify/memory/constitution.md` exists, every specialist MUST treat its `MUST` principles as binding constraints; any proposal violating a `MUST` rule is flagged `CRITICAL` by the Challenger.
-- **Orchestration Engine Selection**:
-  - **Default Engine — Subagent Council (`define_subagent` + `invoke_subagent` + `send_message`)**: Fast, quota-efficient, keeps specialist conversations warm across rebuttal rounds. Use this by default.
-  - **Optional Engine — Native Swarm Board (`--swarm`)**: ONLY if `$ARGUMENTS` explicitly contains `--swarm` (or the user explicitly asks to run the debate on the Swarm Board), load `native_swarm` (`C:\Users\ViDQ\.gemini\antigravity\builtin\skills\native_swarm\SKILL.md`) and run the council members (`explorer`, `architect`, `challenger`) on the shared board. Never invoke `swarm` unprompted without `--swarm`.
+- **Multi-Provider Orchestration Engine Selection**:
+  - **Antigravity (Default Subagent Council)**: Use `define_subagent` + parallel `invoke_subagent` + `send_message` (keeps specialist conversations warm across rebuttal rounds). *Optional `--swarm` mode*: ONLY if `$ARGUMENTS` explicitly contains `--swarm` and the built-in `swarm` / `native_swarm` skill is available in your active skill list, load that skill and run the council on the shared Swarm Board.
+  - **Claude Code / Codex CLI / Cursor / Other Subagent-Capable Harnesses**: Spawn parallel read-only specialist subagents/tasks (`Explorer`, `Architect`, `Challenger`) using the host's native subagent delegation tool, then run a second cross-critique subagent wave passing Round 1 outputs.
+  - **Single-Agent Fallback (Runtimes without Subagent Spawning)**: Execute explicit, isolated perspective passes sequentially (Empirical Repo Scan -> Multi-Option Architecture Draft -> Adversarial Red-Team Critique -> Rebuttal Resolution) without skipping the Challenger critique.
 
 ## Pre-Execution Checks
 
 1. **Load Spec Kit Context (if `.specify/` exists)**:
    - Read `.specify/memory/constitution.md` (if present).
-   - Read `.specify/feature.json` and active `spec.md` / `plan.md` (if debating a problem on an active feature).
+   - Read `.specify/feature.json` and active `spec.md` / `plan.md` / `discussion.md` (if debating a problem on an active feature).
 2. **Check for extension hooks (before council)**:
    - Check if `.specify/extensions.yml` exists in the project root.
    - If it exists, read it and look for entries under the `hooks.before_council` key.
@@ -72,10 +73,10 @@ Convene a **Multi-Agent Teamwork Council** where distinct specialist AI agents c
 
 Read [agent-roles-and-briefs.md](./references/agent-roles-and-briefs.md) for specialist system prompts and [council-brief-template.md](./references/council-brief-template.md) for the output brief format.
 
-### Step 1: Frame the Charter & Define Specialists
+### Step 1: Frame the Charter & Prepare Specialists
 
 1. Extract the core problem, constraints, and decision goal from `$ARGUMENTS` (if empty, ask the user what topic the council should debate).
-2. Define custom read-only specialist subagents via `define_subagent` (`EnableWriteTools: false`):
+2. Prepare read-only specialist roles (`EnableWriteTools: false` where supported):
    - `council-explorer` (**Codebase & Spec Explorer**): Maps existing architecture, reusable modules, data constraints, technical debt, and `constitution.md` rules.
    - `council-architect` (**Solution Architect & Strategist**): Designs 2–3 distinct, concrete approaches (e.g., Pragmatic/Incremental, Scalable/Ideal, Lean MVP) with clear UX/system flows.
    - `council-challenger` (**Adversarial Challenger / Red-Team**): Hunts for failure modes, edge cases, security/performance bottlenecks, over-engineering, hidden coupling, and spec/constitution conflicts.
@@ -83,17 +84,17 @@ Read [agent-roles-and-briefs.md](./references/agent-roles-and-briefs.md) for spe
 
 ### Step 2: Round 1 — Parallel Investigation & Initial Positions
 
-Launch the specialists **in parallel in a single turn** via `invoke_subagent`:
+Launch the specialists **in parallel** using your runtime's subagent mechanism:
 - Give every agent the exact user problem, workspace path, and relevant `.specify/` paths (`constitution.md`, active `spec.md`/`plan.md` if any).
-- Wait for all Round 1 reports to return (reactive wakeup—do not poll).
+- Collect all Round 1 reports.
 
 ### Step 3: Round 2 — Cross-Examination & Rebuttal (`Agent <-> Agent`)
 
-Once Round 1 completes, run a focused cross-examination round in parallel via `send_message` to the warm subagent conversations:
-1. **Message `council-challenger`**: Pass `council-architect`'s proposed options + `council-explorer`'s codebase findings. Task: *"Attack each option against the real codebase findings. Identify fatal flaws, fixable weaknesses, and hidden costs."*
-2. **Message `council-architect`**: Pass `council-explorer`'s codebase constraints + `council-challenger`'s initial risk list. Task: *"Revise or defend your top options using actual codebase evidence; concede valid critiques and tighten the recommended design."*
+Run a focused cross-examination round (via `send_message` to warm subagents in Antigravity, or a Round 2 subagent wave in stateless subagent runtimes):
+1. **Challenge Pass (`council-challenger`)**: Pass `council-architect`'s proposed options + `council-explorer`'s codebase findings. Task: *"Attack each option against the real codebase findings. Identify fatal flaws, fixable weaknesses, and hidden costs."*
+2. **Rebuttal & Hardening Pass (`council-architect`)**: Pass `council-explorer`'s codebase constraints + `council-challenger`'s risk list. Task: *"Revise or defend your top options using actual codebase evidence; concede valid critiques and tighten the recommended design."*
 
-*(Keep rebuttal to 1 focused round—or 2 max if a major architectural contradiction surfaces—so the council converges sharply without wasting tokens.)*
+*(Keep rebuttal to 1 focused round—or 2 max if a major architectural contradiction surfaces—so the council converges sharply.)*
 
 ### Step 4: Moderator Synthesis & Interactive User Verdict
 
@@ -109,20 +110,43 @@ Synthesize the multi-agent debate into a clear, structured report for the user:
    | **Option B** | ... | ... | ... | Low/Med/High |
 
 4. **Open Decisions for the User (Max 3)**: Targeted trade-off choices where human business/product judgment is required.
-   - Note: Keep subagents idle (costing zero tokens) so if the user replies with a counter-argument or follow-up question, you can `send_message` back to `council-architect` / `council-challenger` for an instant follow-up round!
 
-### Step 5: Save Council Brief
+### Step 5: Save Council Brief & Per-Feature Binding
 
 When the user confirms their choice (or asks to save the council report immediately):
 
-1. If `.specify/` does not exist in an active workspace, auto-bootstrap it directly in PowerShell (do **not** wrap in nested `powershell -Command "..."` quotes):
-   ```powershell
-   $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
-   ```
-   *(If running outside PowerShell, invoke `"%USERPROFILE%\.local\bin\specify.exe" init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps` directly.)*
-2. Save the completed Council Decision Brief following [council-brief-template.md](./references/council-brief-template.md) (which keeps Sections 1–5 technology-agnostic for `/speckit-specify` and places `## 6. Technical Notes (For /speckit-plan Only)` and `## Council Debate Summary` in deterministic sections for `/speckit-plan`) identically to both:
-   - `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (permanent historical archive)
-   - `.specify/discussions/latest.md` (canonical active bridge file)
+1. **Ensure `.specify/` exists (Cross-Platform Auto-Bootstrap)**:
+   - If `.specify/` does not exist in an active workspace, initialize Spec Kit using the shell matching the host OS (if `specify` CLI is not installed, create `.specify/discussions/` directly):
+     - **Windows (PowerShell)**:
+       ```powershell
+       $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
+       ```
+     - **macOS / Linux (Bash / zsh)**:
+       ```bash
+       export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+       ```
+2. **Save Brief & Update Feature Index**:
+   - Write the completed Council Decision Brief following [council-brief-template.md](./references/council-brief-template.md) to:
+     - `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (permanent historical archive)
+     - `.specify/discussions/latest.md` (convenience pointer)
+   - **If debating architecture/scope for an ALREADY EXISTING feature directory** `<FEATURE_DIR>` (e.g. `specs/002-checkout` before `/speckit-plan`):
+     - Also write the brief to `<FEATURE_DIR>/discussion.md` and set `"discussion_brief": "<FEATURE_DIR>/discussion.md"` in `.specify/feature.json`!
+   - **Update `.specify/discussions/index.json`** (create if absent, preserving prior entries):
+     ```json
+     {
+       "latest": ".specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md",
+       "entries": [
+         {
+           "slug": "<slug>",
+           "topic": "<TOPIC / FEATURE TITLE>",
+           "file": ".specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md",
+           "created_at": "<YYYY-MM-DDTHH:MM:SSZ>",
+           "mode": "speckit-council",
+           "feature_directory": "<specs/NNN-... if bound to an existing feature, else null>"
+         }
+       ]
+     }
+     ```
 
 ## Mandatory Post-Execution Hooks
 
@@ -157,15 +181,15 @@ Check if `.specify/extensions.yml` exists in the project root:
 
 ## Handoff & Next Actions
 
-Link both `.specify/discussions/latest.md` and `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md`, and provide exact **Next Actions**:
-- `/speckit-specify` (output the ready-to-run prompt referencing `.specify/discussions/latest.md` Sections 1–5, and offer to execute it right away)
-- `/speckit-plan` (output the ready-to-run prompt referencing `.specify/discussions/latest.md` Section 6 & `Council Debate Summary` when `spec.md` already exists)
+Link the saved brief files (`.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and provide exact **Next Actions**:
+- `/speckit-specify` (output the ready-to-run prompt from Section 7 of `council-brief-template.md`; with `speckit-bridge` enabled, `/speckit-specify` automatically copies the brief into `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`)
+- `/speckit-plan` (automatically loads `<FEATURE_DIR>/discussion.md` Section 6 & `Council Debate Summary` when `spec.md` already exists)
 - `/speckit-constitution` (if project-wide governance principles were decided)
 
 ## Done When
 
-- [ ] At least 3 distinct specialist agents investigated and cross-examined the problem over Round 1 + Round 2 rebuttal
+- [ ] At least 3 distinct specialist perspectives investigated and cross-examined the problem over Round 1 + Round 2 rebuttal
 - [ ] User received a transparent synthesis of consensus, clashes, option matrix, and recommended verdict
-- [ ] Council Decision Brief persisted to `.specify/discussions/council-<timestamp>-<slug>.md` and `.specify/discussions/latest.md`
+- [ ] Council Decision Brief persisted to `.specify/discussions/council-<timestamp>-<slug>.md`, `.specify/discussions/latest.md`, `.specify/discussions/index.json` (and `<FEATURE_DIR>/discussion.md` if bound)
 - [ ] Extension hooks (`before_council` / `after_council`) dispatched or skipped per Spec Kit rules
-- [ ] Next Spec Kit pipeline command referencing `.specify/discussions/latest.md` clearly offered
+- [ ] Next Spec Kit pipeline command clearly offered
