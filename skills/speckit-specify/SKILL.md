@@ -14,7 +14,7 @@ metadata:
 $ARGUMENTS
 ```
 
-You **MUST** consider the user input before proceeding (if not empty).
+You **MUST** consider the user input before proceeding (if not empty). If `$ARGUMENTS` is empty but a discussion brief (`CANDIDATE_BRIEF` from `.specify/discussions/...` or `<feature_dir>/discussion.md`) was resolved, treat the feature description derived from that brief as valid input.
 
 ## Pre-Execution Checks
 
@@ -65,7 +65,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Outline
 
-The text the user typed after `/speckit-specify` in the triggering message **is** the feature description. Assume you always have it available in this conversation even if `$ARGUMENTS` appears literally below. Do not ask the user to repeat it unless they provided an empty command.
+The text the user typed after `/speckit-specify` in the triggering message **is** the feature description. Assume you always have it available in this conversation even if `$ARGUMENTS` appears literally below. Do not ask the user to repeat it unless both `$ARGUMENTS` is empty AND no discussion brief (`CANDIDATE_BRIEF` / `.specify/discussions/...` or `<feature_dir>/discussion.md`) was resolved.
 
 Given that feature description, do this:
 
@@ -136,8 +136,8 @@ Given that feature description, do this:
 5. **IF EXISTS**: Load `.specify/memory/constitution.md` for project principles and governance constraints.
 
 6. Follow this execution flow:
-    1. Parse user description from arguments
-       If empty: ERROR "No feature description provided"
+    1. Parse user description from arguments (or, when `$ARGUMENTS` is empty and a discussion brief `CANDIDATE_BRIEF` / `.specify/discussions/...` or `<feature_dir>/discussion.md` was resolved, derive the description from its Sections 1 & 4 as valid input)
+       If both arguments and resolved discussion brief are empty/absent: ERROR "No feature description provided"
     2. Extract key concepts from description
        Identify: actors, actions, data, constraints
     3. For unclear aspects:
@@ -160,7 +160,7 @@ Given that feature description, do this:
     7. Identify Key Entities (if data involved)
     8. Return: SUCCESS (spec ready for planning)
 
-7. Write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments) while preserving section order and headings.
+7. Write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments or resolved discussion brief) while preserving section order and headings.
 
 8. **Specification Quality Validation**: After writing the initial spec, validate it against quality criteria:
 

@@ -76,8 +76,8 @@ source of intent** (with the constitution as governing constraints), assess the 
 state of the code, determine which requirements, acceptance criteria, plan decisions, and
 existing tasks are unmet, incomplete, or only partially satisfied, and **append each piece
 of remaining work as a new, traceable task** at the bottom of `tasks.md` so that
-`/speckit-implement` can complete it. This command MUST run only after
-`/speckit-implement` has run on the current `tasks.md`, and after `/speckit-tasks` has produced a complete `tasks.md`.
+`/speckit-implement` or `/speckit-team-implement` can complete it. This command MUST run only after
+`/speckit-implement` (or `/speckit-team-implement`) has run on the current `tasks.md`, and after `/speckit-tasks` has produced a complete `tasks.md`.
 
 This is **not** a diff tool and does **not** track changes. It assesses the present state
 of the code relative to the feature's artifacts — no git, no branch comparison, no history.
@@ -91,10 +91,10 @@ of the code relative to the feature's artifacts — no git, no branch comparison
 - rewrite, renumber, reorder, or delete any existing task (including tasks from a prior
   Convergence phase);
 - modify, create, or delete any application code — completing the appended tasks is the
-  job of `/speckit-implement`.
+  job of `/speckit-implement` or `/speckit-team-implement`.
 
-When the codebase already satisfies everything, the command MUST leave `tasks.md`
-**byte-for-byte unchanged** (no empty Convergence header) and report a clean result.
+When the codebase already satisfies everything (`converged`) or when every remaining actionable finding is already covered by existing open `- [ ]` tasks (`open_tasks_pending`), the command MUST leave `tasks.md`
+**0-byte / byte-for-byte unchanged** (no empty Convergence header) — reporting `"✅ Converged"` only when zero actionable gaps remain, and listing the covering open `- [ ]` task IDs on `open_tasks_pending`.
 
 **Constitution Authority**: The project constitution (`.specify/memory/constitution.md`) is
 **non-negotiable**. Code that violates a MUST principle is the highest-severity finding and
@@ -192,7 +192,8 @@ severity, and a short human-readable description with the evidence (the file/are
 
 - **Little or no code yet**: treat the entire specified scope as `missing` remaining work
   rather than failing.
-- **Nothing remains**: produce zero findings and follow the converged branch in Step 7.
+- **Nothing remains**: produce zero findings and follow the `converged` branch in Step 7.
+- **Gaps remain that may already be tracked**: record every actionable finding here and deduplicate against open `- [ ]` tasks immediately before writing `tasks.md` in Step 7 (producing `tasks_appended` or `open_tasks_pending`, never `converged`).
 
 ### 5. Assign Severity
 
@@ -221,17 +222,26 @@ Before appending anything, output a compact, severity-graded summary (no file wr
 - Constitution principles checked (or "skipped — template")
 - Findings by gap type (missing / partial / contradicts / unrequested)
 - Findings by severity
+- Existing open `- [ ]` task IDs already covering findings (vs net-new findings to append)
 
-### 7. Append Convergence Tasks (or report converged)
+### 7. Deduplicate Open Tasks & Append Convergence Tasks (or report `open_tasks_pending` / `converged`)
 
-**If there are one or more actionable findings** (`tasks_appended` outcome):
+**Mandatory Pre-Write Open `- [ ]` Deduplication (run immediately BEFORE writing `tasks.md`)**:
+
+1. Scan all currently unchecked `- [ ]` tasks across **all** phases of `tasks.md` (both initial/original phases and any prior `Convergence` phases). Never treat `- [x]` / `- [X]` tasks as covering an active codebase gap (completion claims are not evidence, and `tasks.md` is append-only).
+2. For each actionable finding, check whether an existing open `- [ ]` task already covers the same `source-ref` (e.g., `FR-###`, `SC-###`, `US#/AC#`, `plan: ...`, `Constitution ...`) **and** the same underlying gap/remediation scope.
+3. If covered, exclude that finding from the net-new append list and record the covering open `- [ ]` task ID(s) for reporting.
+
+Then follow the matching mutually exclusive outcome branch:
+
+**1. If one or more net-new actionable findings remain after deduplication** (`tasks_appended` outcome):
 
 Append to the **end** of `tasks.md`, per the append contract:
 
 1. Scan all existing task IDs; let `M` be the maximum. Determine the next phase number `N`
    (highest existing phase + 1).
 2. Write a single new section header `## Phase N: Convergence`.
-3. Emit one checklist item per actionable finding, ordered CRITICAL/HIGH first, assigning
+3. Emit one checklist item per net-new actionable finding (never duplicate findings already covered by open `- [ ]` tasks), ordered CRITICAL/HIGH first, assigning
    zero-padded IDs `T{M+1:03d}, T{M+2:03d}, …`:
 
    ```markdown
@@ -248,7 +258,13 @@ Append to the **end** of `tasks.md`, per the append contract:
 4. Never reuse or renumber existing IDs. If a prior Convergence phase exists, add a new,
    separately-numbered one below it — do not touch the old one.
 
-**If there are no actionable findings** (`converged` outcome):
+**2. If actionable gaps remain in the codebase, AND all of them are already covered by existing open `- [ ]` tasks (zero net-new tasks to append)** (`open_tasks_pending` outcome):
+
+- Leave `tasks.md` **0-byte / byte-for-byte unchanged** — do **NOT** append an empty `## Phase N: Convergence` header or duplicate `- [ ]` tasks.
+- Explicitly list every covering open `- [ ]` task ID (e.g., `T014`, `T021`) alongside the pending findings they track.
+- **FORBIDDEN**: Do **NOT** report `converged` or `"✅ Converged"` — unimplemented gaps still exist until those open `- [ ]` tasks are completed.
+
+**3. If there are zero actionable findings across the codebase** (`converged` outcome):
 
 - Do **not** modify `tasks.md` at all — no empty phase header.
 - Report: **"✅ Converged — the implementation satisfies the spec, plan, and tasks."**
@@ -256,11 +272,9 @@ Append to the **end** of `tasks.md`, per the append contract:
 
 ### 8. Provide Next Actions (Handoff)
 
-- On `tasks_appended`: state how many tasks were appended under which phase, and recommend
-  running `/speckit-implement` to complete them; note that a follow-up converge
-  run will find fewer or no remaining items.
-- On `converged`: recommend proceeding to review / opening a PR. No further implement pass
-  is needed for this feature's specified scope.
+- On **`tasks_appended`**: state how many net-new tasks were appended under which phase, and recommend both `/speckit-implement` (sequential single-agent) and `/speckit-team-implement` (parallel workers + independent reviewer gate) side-by-side to complete them; note that a follow-up converge run will find fewer or no remaining items.
+- On **`open_tasks_pending`**: state that `tasks.md` remained byte-for-byte unchanged because all remaining actionable gaps are already tracked by existing open `- [ ]` tasks (explicitly listing those open task IDs), recommend running `/speckit-implement` or `/speckit-team-implement` side-by-side to complete them, and explicitly state that the feature is **not** `converged` yet.
+- On **`converged`**: recommend proceeding to review / opening a PR. No further implement pass is needed for this feature's specified scope.
 
 ### 9. Check for extension hooks
 
@@ -272,7 +286,7 @@ After producing the result, check if `.specify/extensions.yml` exists in the pro
 - For each remaining hook, do **not** attempt to interpret or evaluate hook `condition` expressions:
   - If the hook has no `condition` field, or it is null/empty, treat the hook as executable
   - If the hook defines a non-empty `condition`, skip the hook and leave condition evaluation to the HookExecutor implementation
-- Report the convergence outcome (`converged` or `tasks_appended`) in-session before listing
+- Report the convergence outcome (`tasks_appended`, `open_tasks_pending`, or `converged`) in-session before listing
   any hooks, so users can decide whether to run optional follow-up commands.
 - When constructing command invocations from hook command names, replace dots (`.`) with hyphens (`-`). For example, `speckit.git.commit` → `/speckit-git-commit`.
 - For each executable hook, output the following based on its `optional` flag:

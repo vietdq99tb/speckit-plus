@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.3.0`)
+# SpecKit Plus (`v1.3.1`)
 
 > 🌐 **Language / Ngôn ngữ:** **English** | [Tiếng Việt](./README.vi.md)
 
@@ -13,13 +13,13 @@
    - Section 7 of every generated brief outputs concrete timestamped archive paths (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` or `council-<YYYYMMDD-HHMMSS>-<slug>.md`) rather than mutable `latest.md` pointers.
 2. **Per-Feature Discussion Binding Across Sessions** (`rules/AGENTS.md` + `<FEATURE_DIR>/discussion.md`)
    - Briefs are archived in `.specify/discussions/`, indexed in `.specify/discussions/index.json`, and **automatically bound to each feature directory at `specs/<NNN-feature>/discussion.md`** (zero dependency on `.specify/feature.json`).
-   - `/speckit-specify` resolves a single unified `CANDIDATE_BRIEF` variable (explicit path in `$ARGUMENTS` → latest unbound entry in `index.json` → `latest.md`) across empty-arg derivation, duplicate-binding guards, Sections 1–5 injection (excluding Section 6 & `Council Debate Summary`), `<FEATURE_DIR>/discussion.md` binding, and `index.json` updates.
+   - `/speckit-specify` resolves a single unified `CANDIDATE_BRIEF` variable (explicit path in `$ARGUMENTS` → latest unbound entry in `index.json` → `latest.md`) across empty-arg derivation (accepting resolved brief input), generalized `<feature_dir>/discussion.md` and SHA-256/content/title+timestamp ownership detection, Sections 1–5 injection (excluding Section 6 & `Council Debate Summary`), `<FEATURE_DIR>/discussion.md` binding, and `index.json` updates.
    - Switching from Feature A to Feature B and returning to `/speckit-plan` on Feature A in a brand-new chat window deterministically resolves Feature A's brief using strict 3-tier priority (`<FEATURE_DIR>/discussion.md` → normalized `feature_directory` match in `index.json` → unbound `latest.md` matching `spec.md`) without cross-feature contamination.
 3. **Bottom-of-Funnel Multi-Agent Teamwork Execution** (`/speckit-team-implement`)
    - Drop-in upgrade for `/speckit-implement`: collision-free Wave Planner, parallel `speckit-worker` execution (disjoint-file `inherit` mode or isolated `branch` / `git worktree` mode with mandatory **merge-before-review**), single-writer `[X]` lock on `tasks.md`, and an independent `speckit-reviewer` gate.
-   - Captures `WAVE_BASE_SHA` (`git rev-parse HEAD`) before each wave, passes `git diff <WAVE_BASE_SHA> HEAD` (plus working-tree `git diff` and untracked files via `git ls-files --others --exclude-standard` in `inherit` mode) to `speckit-reviewer`, and enforces **SHA-256 content-hash non-mutation verification** of touched/untracked files, wave diff, and `tasks.md` around reviewer execution.
-   - Persists wave state (`dispatched | integrated | verified | completed`) in `.specify/.team-implement-state.json` (with `.gitignore` preflight check) so interrupted waves resume directly at `speckit-reviewer` on `<base_sha>..HEAD` without recreating duplicate branches.
-   - Paired with `/speckit-converge` open `- [ ]` task deduplication so convergence passes never append duplicate tasks for already-open gaps.
+   - Captures `WAVE_BASE_SHA` (`git rev-parse HEAD`) before each wave, passes `git diff <WAVE_BASE_SHA> HEAD` (plus working-tree `git diff` and untracked files via `git ls-files --others --exclude-standard` in `inherit` mode) to `speckit-reviewer` (with `PYTHONDONTWRITEBYTECODE=1` and temp cache redirection), and enforces **SHA-256 content-hash non-mutation verification** across touched/untracked files, wave diffs, `tasks.md`, and all non-excluded files in Non-Git folders (`GIT|NONE`, excluding `__pycache__/`, `*.pyc`, `.pytest_cache/`, etc.).
+   - Persists wave state (`dispatched | integrated | verified | completed`) in `.specify/.team-implement-state.json` (with `.gitignore` preflight check), tracks per-worker `worker_commits`/`integrated_workers` with `git merge-base --is-ancestor` + `git cherry -v` idempotent resume (zero `empty cherry-pick` errors), and validates `verified_fingerprint` + `verified_head_sha` + `verified_uncommitted` before marking `[X]`.
+   - Paired with `/speckit-converge` open `- [ ]` task deduplication and its explicit `open_tasks_pending` outcome (leaving `tasks.md` byte-for-byte unchanged without falsely reporting `Converged`).
 
 ---
 
@@ -49,7 +49,7 @@ flowchart TD
 
 ## Included Components
 
-### SpecKit Plus Extensions (`v1.3.0`)
+### SpecKit Plus Extensions (`v1.3.1`)
 | Component | Purpose |
 | :--- | :--- |
 | **`speckit-discuss`** | Interactive `Agent <-> User` Socratic discovery grounded in the repo and `constitution.md`; saves indexed briefs with concrete Section 7 archive paths and binds `<FEATURE_DIR>/discussion.md`. |
