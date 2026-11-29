@@ -1,4 +1,4 @@
-# Multi-Provider Teamwork Orchestration Protocol (`v1.3.1`)
+# Multi-Provider Teamwork Orchestration Protocol (`v1.3.2`)
 
 This reference defines specialist prompts, cross-OS SHA-256 non-mutation guards, cross-provider AI agent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`, `Copilot`), workspace isolation semantics (`inherit` vs `branch` vs `share` / `git worktree`), mandatory merge-before-review rules, and resumable wave state persistence.
 
@@ -661,12 +661,210 @@ function Resolve-WaveVerifiedResume {
         return [PSCustomObject]@{ valid = $true; reason = 'OK'; action = 'mark_completed'; status = $wave.status }
     }
 
+    function Invoke-ResProcessBytes {
+        param(
+            [string]$WorkDir,
+            [string]$FileName,
+            [string[]]$ArgList,
+            [byte[]]$StdinBytes = $null
+        )
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $FileName
+        $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '\s|"') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+        $psi.WorkingDirectory = $WorkDir
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardInput = ($null -ne $StdinBytes)
+        $psi.UseShellExecute = $false
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $ms = New-Object System.IO.MemoryStream
+        try {
+            $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+            $stderrTask = $p.StandardError.ReadToEndAsync()
+            if ($null -ne $StdinBytes) {
+                if ($StdinBytes.Length -gt 0) {
+                    $p.StandardInput.BaseStream.Write($StdinBytes, 0, $StdinBytes.Length)
+                }
+                $p.StandardInput.BaseStream.Close()
+            }
+            $stdoutTask.Wait()
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
+            $p.WaitForExit()
+            return [PSCustomObject]@{
+                ExitCode = $p.ExitCode
+                StdoutBytes = $ms.ToArray()
+                Stderr = $stderrText
+            }
+        } finally {
+            $ms.Dispose()
+            $p.Dispose()
+        }
+    }
+
+    function Get-ResVerbatimPatchId {
+        param([string]$WorkDir, [string]$CommitSha)
+        $dt = Invoke-ResProcessBytes -WorkDir $WorkDir -FileName 'git' -ArgList @('-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'core.quotepath=false', 'diff-tree', '--root', '-p', '--no-renames', '--no-ext-diff', '--no-color', '--binary', $CommitSha)
+        if ($dt.ExitCode -ne 0) { return [PSCustomObject]@{ Ok = $false; PatchId = '' } }
+        if ($dt.StdoutBytes.Length -eq 0) { return [PSCustomObject]@{ Ok = $true; PatchId = '' } }
+        $pi = Invoke-ResProcessBytes -WorkDir $WorkDir -FileName 'git' -ArgList @('patch-id', '--verbatim') -StdinBytes $dt.StdoutBytes
+        if ($pi.ExitCode -ne 0) { return [PSCustomObject]@{ Ok = $false; PatchId = '' } }
+        $txt = [System.Text.Encoding]::UTF8.GetString($pi.StdoutBytes).Trim()
+        if ([string]::IsNullOrWhiteSpace($txt)) { return [PSCustomObject]@{ Ok = $true; PatchId = '' } }
+        $firstLine = ($txt -split "`r?`n")[0].Trim()
+        $tok = ($firstLine -split '\s+')[0]
+        return [PSCustomObject]@{ Ok = $true; PatchId = $tok }
+    }
+
+    function Get-ResHeadVerbatimPatchIds {
+        param([string]$WorkDir, [string]$Branch)
+        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $rl = Invoke-ResProcessBytes -WorkDir $WorkDir -FileName 'git' -ArgList @('rev-list', '--no-merges', "$Branch..HEAD")
+        if ($rl.ExitCode -ne 0) { return [PSCustomObject]@{ Ok = $false; Set = $set } }
+        if ($rl.StdoutBytes.Length -eq 0) { return [PSCustomObject]@{ Ok = $true; Set = $set } }
+        $dt = Invoke-ResProcessBytes -WorkDir $WorkDir -FileName 'git' -ArgList @('-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'core.quotepath=false', 'diff-tree', '--stdin', '--root', '-p', '--no-renames', '--no-ext-diff', '--no-color', '--binary') -StdinBytes $rl.StdoutBytes
+        if ($dt.ExitCode -ne 0) { return [PSCustomObject]@{ Ok = $false; Set = $set } }
+        if ($dt.StdoutBytes.Length -eq 0) { return [PSCustomObject]@{ Ok = $true; Set = $set } }
+        $pi = Invoke-ResProcessBytes -WorkDir $WorkDir -FileName 'git' -ArgList @('patch-id', '--verbatim') -StdinBytes $dt.StdoutBytes
+        if ($pi.ExitCode -ne 0) { return [PSCustomObject]@{ Ok = $false; Set = $set } }
+        $txt = [System.Text.Encoding]::UTF8.GetString($pi.StdoutBytes)
+        foreach ($line in ($txt -split "`r?`n")) {
+            $t = $line.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($t)) {
+                $patchId = ($t -split '\s+')[0]
+                if (-not [string]::IsNullOrWhiteSpace($patchId)) { [void]$set.Add($patchId) }
+            }
+        }
+        return [PSCustomObject]@{ Ok = $true; Set = $set }
+    }
+
     $wave.verified_head_sha = $null
     $wave.verified_fingerprint = $null
     $wave.verified_uncommitted = $null
     $wave.status = $check.downgrade_status
     if ($check.downgrade_status -eq 'dispatched') {
         $wave.integrated_sha = $null
+        $keptWorkers = New-Object System.Collections.Generic.List[string]
+        $keptCommits = [ordered]@{}
+
+        $prevRecEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $recRoot = (git rev-parse --show-toplevel 2>$null)
+            $recIsGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($recRoot))
+            if ($recIsGit) {
+                $recRoot = $recRoot.Trim()
+                $recHead = (git -C $recRoot rev-parse --verify --quiet HEAD 2>$null)
+                $recHeadOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($recHead))
+            } else {
+                $recHeadOk = $false
+            }
+        } finally { $ErrorActionPreference = $prevRecEap }
+
+        if ($recIsGit -and $recHeadOk) {
+            $prevIntSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+            if ($null -ne $wave.integrated_workers) {
+                foreach ($iw in $wave.integrated_workers) {
+                    if (-not [string]::IsNullOrWhiteSpace($iw)) { [void]$prevIntSet.Add($iw) }
+                }
+            }
+            $baseSha = $wave.base_sha
+            $baseOk = $true
+            if (-not [string]::IsNullOrWhiteSpace($baseSha)) {
+                $prevBaseEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    git -C $recRoot rev-parse --verify --quiet ($baseSha + '^{commit}') 2>$null | Out-Null
+                    $baseOk = ($LASTEXITCODE -eq 0)
+                } finally { $ErrorActionPreference = $prevBaseEap }
+            }
+            if ($baseOk) {
+                $seenBranch = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+                foreach ($branch in @($wave.worker_branches)) {
+                    if ([string]::IsNullOrWhiteSpace($branch) -or -not $seenBranch.Add($branch)) { continue }
+                    if (-not $prevIntSet.Contains($branch)) { continue }
+
+                    $prevBrEap = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
+                    try {
+                        git -C $recRoot rev-parse --verify --quiet ($branch + '^{commit}') 2>$null | Out-Null
+                        $brExists = ($LASTEXITCODE -eq 0)
+                        if ($brExists) {
+                            [string[]]$brCommits = if ($baseSha) {
+                                @(git -C $recRoot rev-list --reverse "$baseSha..$branch" 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                            } else {
+                                @(git -C $recRoot rev-list --reverse $branch 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                            }
+                            $rlOk = ($LASTEXITCODE -eq 0)
+                        } else {
+                            $brCommits = @()
+                            $rlOk = $false
+                        }
+                    } finally { $ErrorActionPreference = $prevBrEap }
+                    if (-not $brExists -or -not $rlOk) { continue }
+
+                    $allApplied = $false
+                    $prevAncEap = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
+                    try {
+                        git -C $recRoot merge-base --is-ancestor $branch HEAD 2>$null | Out-Null
+                        $isAnc = ($LASTEXITCODE -eq 0)
+                    } finally { $ErrorActionPreference = $prevAncEap }
+
+                    if ($isAnc) {
+                        $allApplied = $true
+                    } else {
+                        $prevChEap = $ErrorActionPreference
+                        $ErrorActionPreference = 'Continue'
+                        try {
+                            $chArgs = if ($baseSha) { @('-C', $recRoot, 'cherry', '-v', 'HEAD', $branch, $baseSha) } else { @('-C', $recRoot, 'cherry', '-v', 'HEAD', $branch) }
+                            $chLines = @(& git @chArgs 2>$null)
+                            $chOk = ($LASTEXITCODE -eq 0)
+                        } finally { $ErrorActionPreference = $prevChEap }
+
+                        if ($chOk) {
+                            $hasPlus = $false
+                            $minusList = New-Object System.Collections.Generic.List[string]
+                            foreach ($cl in $chLines) {
+                                if ($cl -match '^\+\s+([0-9a-fA-F]+)\b') {
+                                    $pv = Get-ResVerbatimPatchId -WorkDir $recRoot -CommitSha $Matches[1]
+                                    if (-not $pv.Ok -or -not [string]::IsNullOrWhiteSpace($pv.PatchId)) {
+                                        $hasPlus = $true
+                                        break
+                                    }
+                                } elseif ($cl -match '^-\s+([0-9a-fA-F]+)\b') {
+                                    $minusList.Add($Matches[1])
+                                }
+                            }
+                            if (-not $hasPlus) {
+                                if ($minusList.Count -eq 0) {
+                                    $allApplied = $true
+                                } else {
+                                    $headV = Get-ResHeadVerbatimPatchIds -WorkDir $recRoot -Branch $branch
+                                    if ($headV.Ok) {
+                                        $allApplied = $true
+                                        foreach ($msha in $minusList) {
+                                            $mv = Get-ResVerbatimPatchId -WorkDir $recRoot -CommitSha $msha
+                                            if (-not $mv.Ok) { $allApplied = $false; break }
+                                            if (-not [string]::IsNullOrWhiteSpace($mv.PatchId) -and -not $headV.Set.Contains($mv.PatchId)) {
+                                                $allApplied = $false
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if ($allApplied) {
+                        $keptWorkers.Add($branch)
+                        $keptCommits[$branch] = @($brCommits)
+                    }
+                }
+            }
+        }
+        Add-Member -InputObject $wave -MemberType NoteProperty -Name integrated_workers -Value @($keptWorkers.ToArray()) -Force
+        Add-Member -InputObject $wave -MemberType NoteProperty -Name worker_commits -Value ([PSCustomObject]$keptCommits) -Force
     }
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $wave.updated_at = $nowUtc
@@ -701,7 +899,10 @@ capture_verified_trace() {
   local in_git=0 root=""
   if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
     in_git=1
-    root="$(git rev-parse --show-toplevel)"
+    if ! root="$(git rev-parse --show-toplevel)"; then
+      echo "Error: git rev-parse --show-toplevel failed." >&2
+      return 1
+    fi
   else
     root="$(pwd)"
   fi
@@ -722,7 +923,10 @@ capture_verified_trace() {
   fi
 
   local snap_excl fingerprint head_sha="" diff_wt_sha="" diff_idx_sha=""
-  snap_excl="$(wave_review_snapshot --exclude-tasks "$base_sha" "$tasks_path" ${wave_files[@]+"${wave_files[@]}"})"
+  if ! snap_excl="$(wave_review_snapshot --exclude-tasks "$base_sha" "$tasks_path" ${wave_files[@]+"${wave_files[@]}"})"; then
+    echo "Error: wave_review_snapshot failed." >&2
+    return 1
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     fingerprint="$(printf '%s' "$snap_excl" | sha256sum | sed 's/^\\//; s/ .*//')"
   else
@@ -731,7 +935,10 @@ capture_verified_trace() {
 
   if [ "$in_git" -eq 1 ]; then
     if git -C "$root" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
-      head_sha="$(git -C "$root" rev-parse HEAD)"
+      if ! head_sha="$(git -C "$root" rev-parse HEAD)"; then
+        echo "Error: git rev-parse HEAD failed." >&2
+        return 1
+      fi
     else
       head_sha="UNBORN"
     fi
@@ -739,28 +946,50 @@ capture_verified_trace() {
     if [ "$tasks_can_exclude" -eq 1 ]; then
       diff_args=(-- . ":(exclude)${tasks_rel}")
     fi
-    if command -v sha256sum >/dev/null 2>&1; then
-      diff_wt_sha="$(git -C "$root" diff --no-color ${diff_args[@]+"${diff_args[@]}"} | sha256sum | sed 's/^\\//; s/ .*//')"
-      diff_idx_sha="$(git -C "$root" diff --cached --no-color ${diff_args[@]+"${diff_args[@]}"} | sha256sum | sed 's/^\\//; s/ .*//')"
-    else
-      diff_wt_sha="$(git -C "$root" diff --no-color ${diff_args[@]+"${diff_args[@]}"} | shasum -a 256 | awk '{print $1}')"
-      diff_idx_sha="$(git -C "$root" diff --cached --no-color ${diff_args[@]+"${diff_args[@]}"} | shasum -a 256 | awk '{print $1}')"
+    local tmp_diff
+    if ! tmp_diff="$(mktemp)"; then
+      echo "Error: mktemp failed." >&2
+      return 1
     fi
+    if ! git -C "$root" diff --no-color ${diff_args[@]+"${diff_args[@]}"} > "$tmp_diff"; then
+      rm -f "$tmp_diff"
+      echo "Error: git diff failed." >&2
+      return 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+      diff_wt_sha="$(sha256sum < "$tmp_diff" | sed 's/^\\//; s/ .*//')"
+    else
+      diff_wt_sha="$(shasum -a 256 < "$tmp_diff" | awk '{print $1}')"
+    fi
+    if ! git -C "$root" diff --cached --no-color ${diff_args[@]+"${diff_args[@]}"} > "$tmp_diff"; then
+      rm -f "$tmp_diff"
+      echo "Error: git diff --cached failed." >&2
+      return 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+      diff_idx_sha="$(sha256sum < "$tmp_diff" | sed 's/^\\//; s/ .*//')"
+    else
+      diff_idx_sha="$(shasum -a 256 < "$tmp_diff" | awk '{print $1}')"
+    fi
+    rm -f "$tmp_diff"
   fi
 
   local files_blob=""
   if [ "$in_git" -eq 1 ]; then
-    files_blob="$(
-      cd "$root"
+    if ! files_blob="$(
+      cd "$root" || exit 1
       {
-        git -c core.quotepath=false diff --name-only -z
-        git -c core.quotepath=false diff --cached --name-only -z
-        git -c core.quotepath=false ls-files --others --exclude-standard -z
+        git -c core.quotepath=false diff --name-only -z || exit 1
+        git -c core.quotepath=false diff --cached --name-only -z || exit 1
+        git -c core.quotepath=false ls-files --others --exclude-standard -z || exit 1
         for wf in ${wave_files[@]+"${wave_files[@]}"}; do
           [ -n "$wf" ] && printf '%s\0' "$wf"
         done
       } | tr '\0' '\n' | sed 's|\\|/|g; s|^\./||' | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" 'NF && !(ex == 1 && tr != "" && $0 == tr) && !seen[$0]++' | LC_ALL=C sort
-    )"
+    )"; then
+      echo "Error: failed to enumerate files in git repo." >&2
+      return 1
+    fi
   else
     files_blob="$(
       {
@@ -773,11 +1002,13 @@ capture_verified_trace() {
   fi
 
   local rt
-  rt="$(_speckit_json_runtime)"
+  if ! rt="$(_speckit_json_runtime)"; then
+    return 1
+  fi
   if [ "$rt" = "node" ]; then
     local root_js="$root"
     command -v cygpath >/dev/null 2>&1 && root_js="$(cygpath -w "$root")"
-    node - "$root_js" "$in_git" "$head_sha" "$fingerprint" "$diff_wt_sha" "$diff_idx_sha" "$tasks_can_exclude" "$tasks_rel" "$files_blob" ${wave_files[@]+"${wave_files[@]}"} <<'JS'
+    if ! node - "$root_js" "$in_git" "$head_sha" "$fingerprint" "$diff_wt_sha" "$diff_idx_sha" "$tasks_can_exclude" "$tasks_rel" "$files_blob" ${wave_files[@]+"${wave_files[@]}"} <<'JS'
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -814,12 +1045,16 @@ console.log(JSON.stringify({
   }
 }, null, 2));
 JS
+    then
+      echo "Error: node failed in capture_verified_trace." >&2
+      return 1
+    fi
   else
     local root_py="$root"
     if command -v cygpath >/dev/null 2>&1 && "$rt" -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' 2>/dev/null; then
       root_py="$(cygpath -w "$root")"
     fi
-    "$rt" - "$root_py" "$in_git" "$head_sha" "$fingerprint" "$diff_wt_sha" "$diff_idx_sha" "$tasks_can_exclude" "$tasks_rel" "$files_blob" ${wave_files[@]+"${wave_files[@]}"} <<'PY'
+    if ! "$rt" - "$root_py" "$in_git" "$head_sha" "$fingerprint" "$diff_wt_sha" "$diff_idx_sha" "$tasks_can_exclude" "$tasks_rel" "$files_blob" ${wave_files[@]+"${wave_files[@]}"} <<'PY'
 import hashlib, json, os, sys
 root, in_git_s, head_sha, fp, d_wt, d_idx, ex_s, tasks_rel, files_blob, *raw_wf = sys.argv[1:]
 in_git = (in_git_s == "1")
@@ -851,6 +1086,10 @@ print(json.dumps({
     },
 }, indent=2))
 PY
+    then
+      echo "Error: python failed in capture_verified_trace." >&2
+      return 1
+    fi
   fi
 }
 
@@ -859,21 +1098,32 @@ verify_verified_trace() {
   local wave_id="$2"
   local tasks_path="$3"
 
+  if [ -z "$state_path" ] || [ ! -f "$state_path" ]; then
+    echo "Error: State file not found: $state_path" >&2
+    return 2
+  fi
+  if [ -z "$wave_id" ]; then
+    echo "Error: wave_id is required." >&2
+    return 2
+  fi
+
   local rt state_arg="$state_path"
-  rt="$(_speckit_json_runtime)"
+  if ! rt="$(_speckit_json_runtime)"; then
+    return 2
+  fi
   if [ "$rt" = "node" ]; then
     command -v cygpath >/dev/null 2>&1 && state_arg="$(cygpath -w "$state_path")"
   elif command -v cygpath >/dev/null 2>&1 && "$rt" -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' 2>/dev/null; then
     state_arg="$(cygpath -w "$state_path")"
   fi
 
-  local meta
+  local meta=""
   if [ "$rt" = "node" ]; then
-    meta="$(node - "$state_arg" "$wave_id" <<'JS'
+    if ! meta="$(node - "$state_arg" "$wave_id" <<'JS'
 const fs = require("fs");
 const st = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const w = (st.waves || []).find((x) => x.wave_id === process.argv[3]);
-if (!w) { process.exit(2); }
+if (!w) { console.error("Wave not found: " + process.argv[3]); process.exit(2); }
 const lines = [
   st.isolation_mode || "branch",
   w.base_sha || "",
@@ -887,13 +1137,17 @@ for (const wf of (w.wave_files || [])) {
 console.log(lines.join("\n"));
 JS
 )"
+    then
+      return 2
+    fi
   else
-    meta="$("$rt" - "$state_arg" "$wave_id" <<'PY'
+    if ! meta="$("$rt" - "$state_arg" "$wave_id" <<'PY'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     st = json.load(fh)
 w = next((x for x in st.get("waves", []) if x.get("wave_id") == sys.argv[2]), None)
 if w is None:
+    print(f"Wave not found: {sys.argv[2]}", file=sys.stderr)
     sys.exit(2)
 lines = [
     st.get("isolation_mode") or "branch",
@@ -905,6 +1159,9 @@ lines = [
 print("\n".join(lines))
 PY
 )"
+    then
+      return 2
+    fi
   fi
   meta="$(printf '%s\n' "$meta" | tr -d '\r')"
 
@@ -921,12 +1178,17 @@ PY
       5) exp_fp="$_line" ;;
       *) [ -n "$_line" ] && wave_files+=("$_line") ;;
     esac
-  done <<< "$meta"
+  done <<EOF
+$meta
+EOF
 
   local in_git=0 root=""
   if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
     in_git=1
-    root="$(git rev-parse --show-toplevel)"
+    if ! root="$(git rev-parse --show-toplevel)"; then
+      echo "Error: git rev-parse --show-toplevel failed." >&2
+      return 2
+    fi
   else
     root="$(pwd)"
   fi
@@ -950,8 +1212,8 @@ PY
       local root_chk="$root"
       if [ "$rt" = "node" ]; then
         command -v cygpath >/dev/null 2>&1 && root_chk="$(cygpath -w "$root")"
-        local cmp_res
-        cmp_res="$(node - "$state_arg" "$wave_id" "$root_chk" "$in_git" "$cur_trace" <<'JS'
+        local cmp_res=""
+        if ! cmp_res="$(node - "$state_arg" "$wave_id" "$root_chk" "$in_git" "$cur_trace" <<'JS'
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -985,6 +1247,9 @@ if (cur.verified_fingerprint !== w.verified_fingerprint) {
 console.log("1\tOK");
 JS
 )"
+        then
+          return 2
+        fi
         cmp_res="$(printf '%s\n' "$cmp_res" | tr -d '\r')"
         if [ -n "$cmp_res" ]; then
           valid="${cmp_res%%$'\t'*}"
@@ -997,8 +1262,8 @@ JS
         if command -v cygpath >/dev/null 2>&1 && "$rt" -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' 2>/dev/null; then
           root_chk="$(cygpath -w "$root")"
         fi
-        local cmp_res
-        cmp_res="$("$rt" - "$state_arg" "$wave_id" "$root_chk" "$in_git" "$cur_trace" <<'PY'
+        local cmp_res=""
+        if ! cmp_res="$("$rt" - "$state_arg" "$wave_id" "$root_chk" "$in_git" "$cur_trace" <<'PY'
 import hashlib, json, os, sys
 sp, wid, root, in_git_s, cur_json = sys.argv[1:]
 with open(sp, "r", encoding="utf-8") as fh:
@@ -1032,6 +1297,9 @@ if cur.get("verified_fingerprint") != w.get("verified_fingerprint"):
 print("1\tOK")
 PY
 )"
+        then
+          return 2
+        fi
         cmp_res="$(printf '%s\n' "$cmp_res" | tr -d '\r')"
         if [ -n "$cmp_res" ]; then
           valid="${cmp_res%%$'\t'*}"
@@ -1057,26 +1325,256 @@ resolve_verified_resume() {
   local wave_id="$2"
   local tasks_path="$3"
 
-  local chk_json=""
-  if chk_json="$(verify_verified_trace "$state_path" "$wave_id" "$tasks_path")"; then
+  local chk_json="" rc=0
+  chk_json="$(verify_verified_trace "$state_path" "$wave_id" "$tasks_path")" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     printf '%s\n' "$chk_json"
     return 0
   fi
+  if [ "$rc" -ne 1 ] || [ -z "$chk_json" ]; then
+    return 1
+  fi
 
   local rt state_arg="$state_path"
-  rt="$(_speckit_json_runtime)"
+  if ! rt="$(_speckit_json_runtime)"; then
+    return 1
+  fi
   if [ "$rt" = "node" ]; then
     command -v cygpath >/dev/null 2>&1 && state_arg="$(cygpath -w "$state_path")"
   elif command -v cygpath >/dev/null 2>&1 && "$rt" -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' 2>/dev/null; then
     state_arg="$(cygpath -w "$state_path")"
   fi
 
+  local rec_meta=""
+  if [ "$rt" = "node" ]; then
+    if ! rec_meta="$(node - "$state_arg" "$wave_id" "$chk_json" <<'JS'
+const fs = require("fs");
+const [sp, wid, chkStr] = process.argv.slice(2);
+const chk = JSON.parse(chkStr);
+const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const w = (st.waves || []).find((x) => x.wave_id === wid);
+if (!w) process.exit(2);
+console.log(chk.downgrade_status || "integrated");
+console.log(w.base_sha || "");
+const iw = new Set(w.integrated_workers || []);
+for (const b of (w.worker_branches || [])) {
+  if (b && iw.has(b)) console.log(b);
+}
+JS
+)"
+    then
+      echo "Error: failed to read wave metadata in resolve_verified_resume." >&2
+      return 1
+    fi
+  else
+    if ! rec_meta="$("$rt" - "$state_arg" "$wave_id" "$chk_json" <<'PY'
+import json, sys
+sp, wid, chk_str = sys.argv[1:]
+chk = json.loads(chk_str)
+with open(sp, "r", encoding="utf-8") as fh:
+    st = json.load(fh)
+w = next((x for x in st.get("waves", []) if x.get("wave_id") == wid), None)
+if w is None:
+    sys.exit(2)
+print(chk.get("downgrade_status") or "integrated")
+print(w.get("base_sha") or "")
+iw = set(w.get("integrated_workers") or [])
+for b in (w.get("worker_branches") or []):
+    if b and b in iw:
+        print(b)
+PY
+)"
+    then
+      echo "Error: failed to read wave metadata in resolve_verified_resume." >&2
+      return 1
+    fi
+  fi
+  rec_meta="$(printf '%s\n' "$rec_meta" | tr -d '\r')"
+
+  local downgrade_status="" base_sha=""
+  local idx=0 line=""
+  local cand_branches=()
+  while IFS= read -r line; do
+    idx=$((idx + 1))
+    if [ "$idx" -eq 1 ]; then
+      downgrade_status="$line"
+    elif [ "$idx" -eq 2 ]; then
+      base_sha="$line"
+    elif [ -n "$line" ]; then
+      cand_branches+=("$line")
+    fi
+  done <<EOF
+$rec_meta
+EOF
+
+  local is_dispatched=0 reconciled_records=""
+  if [ "$downgrade_status" = "dispatched" ]; then
+    is_dispatched=1
+    if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
+      local rec_root=""
+      if rec_root="$(git rev-parse --show-toplevel 2>/dev/null)" && git -C "$rec_root" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+        local base_ok=1
+        if [ -n "$base_sha" ]; then
+          if ! git -C "$rec_root" rev-parse --verify --quiet "${base_sha}^{commit}" >/dev/null 2>&1; then
+            base_ok=0
+          fi
+        fi
+        if [ "$base_ok" -eq 1 ]; then
+          local seen_branches=$'\n'
+          local branch=""
+          for branch in ${cand_branches[@]+"${cand_branches[@]}"}; do
+            case "$seen_branches" in
+              *$'\n'"$branch"$'\n'*) continue ;;
+            esac
+            seen_branches="${seen_branches}${branch}"$'\n'
+            if ! git -C "$rec_root" rev-parse --verify --quiet "${branch}^{commit}" >/dev/null 2>&1; then
+              continue
+            fi
+            local br_commits=""
+            if [ -n "$base_sha" ]; then
+              if ! br_commits="$(git -C "$rec_root" rev-list --reverse "${base_sha}..${branch}" 2>/dev/null)"; then
+                continue
+              fi
+            else
+              if ! br_commits="$(git -C "$rec_root" rev-list --reverse "${branch}" 2>/dev/null)"; then
+                continue
+              fi
+            fi
+
+            local all_applied=0
+            if git -C "$rec_root" merge-base --is-ancestor "$branch" HEAD >/dev/null 2>&1; then
+              all_applied=1
+            else
+              local ch_out="" ch_ok=0
+              if [ -n "$base_sha" ]; then
+                if ch_out="$(git -C "$rec_root" cherry -v HEAD "$branch" "$base_sha" 2>/dev/null)"; then ch_ok=1; fi
+              else
+                if ch_out="$(git -C "$rec_root" cherry -v HEAD "$branch" 2>/dev/null)"; then ch_ok=1; fi
+              fi
+              if [ "$ch_ok" -eq 1 ]; then
+                local has_plus=0 minus_shas="" ch_line=""
+                while IFS= read -r ch_line; do
+                  case "$ch_line" in
+                    "+ "*)
+                      local psha="${ch_line#+ }"
+                      psha="${psha%% *}"
+                      if [ -n "$psha" ]; then
+                        local tmp_p_chk="" p_pi="" p_pid=""
+                        if ! tmp_p_chk="$(mktemp)"; then
+                          has_plus=1
+                          break
+                        fi
+                        if ! git -C "$rec_root" -c diff.noprefix=false -c diff.mnemonicPrefix=false -c core.quotepath=false diff-tree --root -p --no-renames --no-ext-diff --no-color --binary "$psha" > "$tmp_p_chk" 2>/dev/null; then
+                          rm -f "$tmp_p_chk"
+                          has_plus=1
+                          break
+                        fi
+                        if ! p_pi="$(git patch-id --verbatim < "$tmp_p_chk" 2>/dev/null)"; then
+                          rm -f "$tmp_p_chk"
+                          has_plus=1
+                          break
+                        fi
+                        rm -f "$tmp_p_chk"
+                        p_pid="${p_pi%% *}"
+                        if [ -n "$p_pid" ]; then
+                          has_plus=1
+                          break
+                        fi
+                      fi
+                      ;;
+                    "- "*)
+                      local msha="${ch_line#- }"
+                      msha="${msha%% *}"
+                      [ -n "$msha" ] && minus_shas="${minus_shas}${msha}"$'\n'
+                      ;;
+                  esac
+                done <<EOF
+$ch_out
+EOF
+                if [ "$has_plus" -eq 0 ]; then
+                  if [ -z "$minus_shas" ]; then
+                    all_applied=1
+                  else
+                    local head_pids=$'\n' head_ok=1 rev_list_out="" tmp_p=""
+                    if ! rev_list_out="$(git -C "$rec_root" rev-list --no-merges "${branch}..HEAD" 2>/dev/null)"; then
+                      head_ok=0
+                    elif [ -n "$rev_list_out" ]; then
+                      if ! tmp_p="$(mktemp)"; then
+                        head_ok=0
+                      else
+                        if ! printf '%s\n' "$rev_list_out" | git -C "$rec_root" -c diff.noprefix=false -c diff.mnemonicPrefix=false -c core.quotepath=false diff-tree --stdin --root -p --no-renames --no-ext-diff --no-color --binary > "$tmp_p" 2>/dev/null; then
+                          head_ok=0
+                        else
+                          local pi_out="" pi_line=""
+                          if ! pi_out="$(git patch-id --verbatim < "$tmp_p" 2>/dev/null)"; then
+                            head_ok=0
+                          else
+                            while IFS= read -r pi_line; do
+                              local pid="${pi_line%% *}"
+                              [ -n "$pid" ] && head_pids="${head_pids}${pid}"$'\n'
+                            done <<EOF
+$pi_out
+EOF
+                          fi
+                        fi
+                        rm -f "$tmp_p"
+                      fi
+                    fi
+
+                    if [ "$head_ok" -eq 1 ]; then
+                      all_applied=1
+                      local msha=""
+                      while IFS= read -r msha; do
+                        [ -n "$msha" ] || continue
+                        local tmp_m="" m_pi="" m_pid=""
+                        if ! tmp_m="$(mktemp)"; then
+                          all_applied=0; break
+                        fi
+                        if ! git -C "$rec_root" -c diff.noprefix=false -c diff.mnemonicPrefix=false -c core.quotepath=false diff-tree --root -p --no-renames --no-ext-diff --no-color --binary "$msha" > "$tmp_m" 2>/dev/null; then
+                          rm -f "$tmp_m"; all_applied=0; break
+                        fi
+                        if ! m_pi="$(git patch-id --verbatim < "$tmp_m" 2>/dev/null)"; then
+                          rm -f "$tmp_m"; all_applied=0; break
+                        fi
+                        rm -f "$tmp_m"
+                        m_pid="${m_pi%% *}"
+                        if [ -n "$m_pid" ]; then
+                          case "$head_pids" in
+                            *$'\n'"$m_pid"$'\n'*) ;;
+                            *) all_applied=0; break ;;
+                          esac
+                        fi
+                      done <<EOF
+$minus_shas
+EOF
+                    fi
+                  fi
+                fi
+              fi
+            fi
+
+            if [ "$all_applied" -eq 1 ]; then
+              local csv="" c=""
+              while IFS= read -r c; do
+                [ -n "$c" ] || continue
+                if [ -z "$csv" ]; then csv="$c"; else csv="${csv},${c}"; fi
+              done <<EOF
+$br_commits
+EOF
+              reconciled_records="${reconciled_records}${branch}"$'\t'"${csv}"$'\n'
+            fi
+          done
+        fi
+      fi
+    fi
+  fi
+
   local now_utc
   now_utc="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   if [ "$rt" = "node" ]; then
-    node - "$state_arg" "$wave_id" "$chk_json" "$now_utc" <<'JS'
+    if ! node - "$state_arg" "$wave_id" "$chk_json" "$now_utc" "$is_dispatched" "$reconciled_records" <<'JS'
 const fs = require("fs");
-const [sp, wid, chkStr, nowUtc] = process.argv.slice(2);
+const [sp, wid, chkStr, nowUtc, isDispStr, recStr] = process.argv.slice(2);
 const chk = JSON.parse(chkStr);
 const st = JSON.parse(fs.readFileSync(sp, "utf8"));
 const w = st.waves.find((x) => x.wave_id === wid);
@@ -1084,16 +1582,33 @@ w.verified_head_sha = null;
 w.verified_fingerprint = null;
 w.verified_uncommitted = null;
 w.status = chk.downgrade_status;
-if (chk.downgrade_status === "dispatched") w.integrated_sha = null;
+if (isDispStr === "1") {
+  w.integrated_sha = null;
+  w.integrated_workers = [];
+  w.worker_commits = {};
+  for (const line of recStr.split(/\r?\n/)) {
+    if (!line) continue;
+    const tab = line.indexOf("\t");
+    if (tab <= 0) continue;
+    const br = line.slice(0, tab);
+    const csv = line.slice(tab + 1);
+    w.integrated_workers.push(br);
+    w.worker_commits[br] = csv ? csv.split(",").filter(Boolean) : [];
+  }
+}
 w.updated_at = nowUtc;
 st.updated_at = nowUtc;
 fs.writeFileSync(sp, JSON.stringify(st, null, 2) + "\n", "utf8");
 console.log(JSON.stringify({ valid: false, reason: chk.reason, action: "downgraded", status: w.status }));
 JS
+    then
+      echo "Error: node failed updating state in resolve_verified_resume." >&2
+      return 1
+    fi
   else
-    "$rt" - "$state_arg" "$wave_id" "$chk_json" "$now_utc" <<'PY'
+    if ! "$rt" - "$state_arg" "$wave_id" "$chk_json" "$now_utc" "$is_dispatched" "$reconciled_records" <<'PY'
 import json, sys
-sp, wid, chk_str, now_utc = sys.argv[1:]
+sp, wid, chk_str, now_utc, is_disp_s, rec_str = sys.argv[1:]
 chk = json.loads(chk_str)
 with open(sp, "r", encoding="utf-8") as fh:
     st = json.load(fh)
@@ -1102,8 +1617,18 @@ w["verified_head_sha"] = None
 w["verified_fingerprint"] = None
 w["verified_uncommitted"] = None
 w["status"] = chk["downgrade_status"]
-if chk["downgrade_status"] == "dispatched":
+if is_disp_s == "1":
     w["integrated_sha"] = None
+    w["integrated_workers"] = []
+    w["worker_commits"] = {}
+    for line in rec_str.splitlines():
+        if not line or "\t" not in line:
+            continue
+        br, csv = line.split("\t", 1)
+        if not br:
+            continue
+        w["integrated_workers"].append(br)
+        w["worker_commits"][br] = [c for c in csv.split(",") if c]
 w["updated_at"] = now_utc
 st["updated_at"] = now_utc
 with open(sp, "w", encoding="utf-8", newline="\n") as fh:
@@ -1111,6 +1636,10 @@ with open(sp, "w", encoding="utf-8", newline="\n") as fh:
     fh.write("\n")
 print(json.dumps({"valid": False, "reason": chk["reason"], "action": "downgraded", "status": w["status"]}))
 PY
+    then
+      echo "Error: python failed updating state in resolve_verified_resume." >&2
+      return 1
+    fi
   fi
   return 1
 }
@@ -1137,7 +1666,7 @@ Understanding workspace modes accurately prevents both file-collision bugs and u
 - **Mandatory Merge-Before-Review Protocol (CRITICAL)**:
   0. **Anchor & State Write**: Before creating worker branches/worktrees, capture `WAVE_BASE_SHA=$(git rev-parse HEAD)` and persist the wave (`base_sha: WAVE_BASE_SHA`, `integrated_sha: null`, `status: "dispatched"`, `wave_files: [...]`, `worker_commits: {}`, `integrated_workers: []`, `verified_head_sha: null`, `verified_fingerprint: null`, `verified_uncommitted: null`) in `.specify/.team-implement-state.json`.
   1. Each isolated worker commits its completed task slice to its worker branch before returning.
-  2. **Integrate FIRST (Per-Worker Checkpoints & Idempotency Guard)**: The Orchestrator integrates each worker's isolated branch one-by-one into the target working tree FIRST using `Invoke-WaveWorkerIntegration` / `integrate_wave_workers` (§ 4.4) — checking **both** `git merge-base --is-ancestor <branch> HEAD` and `git cherry -v HEAD <branch> [<base_sha>]` (skipping `- <sha>` already-applied commits and skipping `cherry-pick` completely when zero `+ <sha>` commits exist), resolving any shared barrel/router imports cleanly, **immediately persisting `integrated_workers` and `worker_commits` to `.specify/.team-implement-state.json` after EACH worker**, and finally capturing `INTEGRATED_SHA=$(git rev-parse HEAD)` with `status: "integrated"`.
+  2. **Integrate FIRST (Per-Worker Checkpoints & Idempotency Guard)**: The Orchestrator integrates each worker's isolated branch one-by-one into the target working tree FIRST using `Invoke-WaveWorkerIntegration` / `integrate_wave_workers` (§ 4.4) — checking **both** `git merge-base --is-ancestor <branch> HEAD` and `git cherry -v HEAD <branch> [<base_sha>]` against current `HEAD` for every branch in `wave.worker_branches` (verifying `- <sha>` commits via verbatim whitespace-preserving `git patch-id --verbatim` before skipping, skipping `cherry-pick` completely when zero unapplied commits exist, and halting with failing SHA + conflicted files on error without setting `integrated`), **immediately persisting `integrated_workers` and `worker_commits` to `.specify/.team-implement-state.json` after EACH worker succeeds**, and finally capturing `INTEGRATED_SHA=$(git rev-parse HEAD)` with `status: "integrated"`.
   3. **Review Integrated Diff with SHA-256 Guard**: **Only AFTER integration** does `speckit-reviewer` run against the unified workspace using `git diff <WAVE_BASE_SHA> HEAD` (plus working-tree `git diff` / `git ls-files --others --exclude-standard` if any uncommitted files remain). Capture pre/post SHA-256 snapshots around `speckit-reviewer`. Keep `WAVE_BASE_SHA` pinned across up to 3 fix rounds (updating `integrated_sha` after each fix re-integration). On `[PASS]` + clean SHA-256 verification, capture the verified trace via `Get-WaveVerifiedTrace` / `capture_verified_trace` (`-ExcludeTasks` / `--exclude-tasks`) and persist `wave_files`, `verified_head_sha`, `verified_fingerprint`, and `verified_uncommitted` alongside `status: "verified"`.
   4. **Checkpoint & Safe Cleanup**: Mark `- [X]` for `wave.task_ids` in `tasks.md`. Ensure the Orchestrator shell cwd is outside `.specify/.worktrees/` (preventing Windows `Permission denied` folder locks), remove temporary worker worktrees/branches (`git worktree remove` / `git branch -d` or `-D`), and transition wave `status` to `"completed"`.
 
@@ -1215,7 +1744,7 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
 ### 4.2 Wave State Schema (`.specify/.team-implement-state.json`)
 ```json
 {
-  "version": "1.3.1",
+  "version": "1.3.2",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "isolation_mode": "branch",
@@ -1256,18 +1785,18 @@ When `.specify/.team-implement-state.json` exists on startup:
    - **`"verified"`**: **NEVER blindly mark `[X]`**. Run `Resolve-WaveVerifiedResume` / `resolve_verified_resume` (which executes `Test-WaveVerifiedTrace` / `verify_verified_trace` to recompute `verified_fingerprint` via `-ExcludeTasks` / `--exclude-tasks`, verify `HEAD == verified_head_sha`, and verify `verified_uncommitted.diff_wt_sha`, `verified_uncommitted.diff_idx_sha`, and every file hash in `verified_uncommitted.files` — critical for `inherit` mode and untracked files):
      - **On 100% match**: skip workers and `speckit-reviewer`; mark only remaining `- [ ]` items in `wave.task_ids` as `- [X]`, clean up temporary worktrees/branches (cwd outside `.specify/.worktrees/`), and transition to `"completed"`.
      - **If missing or mismatched** (due to `HEAD` change, `git reset`, or edited/deleted verified file): log exact mismatch reason, clear `verified_head_sha`, `verified_fingerprint`, and `verified_uncommitted` (`null`), and downgrade automatically:
-       - To **`"dispatched"`** (and clear `integrated_sha` to `null`) if `isolation_mode == "branch"` and `integrated_sha` is missing or not an ancestor of `HEAD` (`git merge-base --is-ancestor`).
+       - To **`"dispatched"`** (clearing `integrated_sha` to `null` and reconciling `integrated_workers` / `worker_commits` against current `HEAD`) if `isolation_mode == "branch"` and `integrated_sha` is missing or not an ancestor of `HEAD` (`git merge-base --is-ancestor`).
        - Otherwise to **`"integrated"`** (so `speckit-reviewer` re-audits `<base_sha>..HEAD` + working tree/untracked files before `[X]` can be marked).
    - **`"integrated"`**: **DO NOT** re-dispatch workers or recreate worker branches/worktrees (even though `tasks.md` still has `- [ ]`). Restore `WAVE_BASE_SHA = wave.base_sha`; if non-null, verify `git cat-file -e "<base_sha>^{commit}"` succeeds; jump **directly** to `speckit-reviewer` on `git diff <base_sha> HEAD` (plus working-tree `git diff`, `git diff --cached`, and `git ls-files --others --exclude-standard` if `inherit` or dirty/unborn).
    - **`"dispatched"`**: Reconcile `tasks.md` (`- [ ]`), `wave.integrated_workers`, `wave.worker_commits`, working tree, and existing worker branches via `Invoke-WaveWorkerIntegration` / `integrate_wave_workers` (§ 4.4):
-     - Abort any leftover interrupted `CHERRY_PICK_HEAD` or `MERGE_HEAD`.
-     - For each `<branch>` in `wave.worker_branches`, check **both** `git merge-base --is-ancestor <branch> HEAD` and `git cherry -v HEAD <branch> [<base_sha>]`.
-     - Skip any worker/commit already an ancestor of `HEAD` (`is-ancestor` exits `0`) or already patch-equivalent in `HEAD` (`- <sha>` lines from `git cherry -v`). Only cherry-pick unapplied `+ <sha>` commits; if zero `+ <sha>` commits exist, **skip `cherry-pick` completely** (preventing `empty cherry-pick` errors).
+     - Validate `StatePath` and `WaveId` first; if an interrupted `CHERRY_PICK_HEAD` or `MERGE_HEAD` exists, verify its commit SHA(s) belong to `wave.worker_branches` AND unresolved conflicts remain (`git ls-files -u` and `git diff --name-only --diff-filter=U`) before running `--abort` (refusing to abort external user operations or staged conflict resolutions).
+     - Always inspect every `<branch>` in `wave.worker_branches` against current `HEAD` using **both** `git merge-base --is-ancestor <branch> HEAD` and `git cherry -v HEAD <branch> [<base_sha>]`.
+     - For `- <sha>` commits reported by `git cherry -v`, verify verbatim whitespace-preserving `git patch-id --verbatim` against `HEAD` (or empty diff) before skipping; cherry-pick any `+ <sha>` or verbatim-mismatched commits, halting immediately with failing SHA + conflicted files on error without marking `"integrated"`.
      - Persist `integrated_workers` and `worker_commits` immediately after EACH worker finishes, then re-run only unfinished tasks whose worker branches have neither integrated nor unapplied commits.
 3. **Post-`/speckit-converge` or Partial Manual `[X]`**: Tasks already marked `[X]` in `tasks.md` are never re-dispatched; new `- [ ]` tasks not present in any wave are grouped into new appended waves.
 4. **Empty Diff Guard**: In `inherit` mode, `DIFF_HEAD` may be empty while `DIFF_WT` / untracked files hold changes. In `branch` mode, if `git diff <WAVE_BASE_SHA> HEAD`, working-tree `git diff`, and `git ls-files --others --exclude-standard` are all empty, flag an empty wave instead of returning `[PASS]`.
 
-### 4.4 Per-Worker Integration & Idempotency Helpers (R2 — PS1 & Bash)
+### 4.4 Per-Worker Integration & Idempotency Helpers (R1–R4 — PS1 & Bash)
 
 **PowerShell 5.1+ (`Invoke-WaveWorkerIntegration`)**:
 ```powershell
@@ -1277,27 +1806,206 @@ function Invoke-WaveWorkerIntegration {
         [Parameter(Mandatory = $true)][string]$WaveId
     )
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $repoRoot = (git rev-parse --show-toplevel).Trim()
-    $gitDirRaw = (git -C $repoRoot rev-parse --git-dir).Trim()
-    $gitDir = if ([System.IO.Path]::IsPathRooted($gitDirRaw)) { $gitDirRaw } else { Join-Path $repoRoot $gitDirRaw }
-
-    $prevAbortEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        if (Test-Path -LiteralPath (Join-Path $gitDir 'CHERRY_PICK_HEAD')) {
-            git -C $repoRoot cherry-pick --abort 2>$null | Out-Null
-        }
-        if (Test-Path -LiteralPath (Join-Path $gitDir 'MERGE_HEAD')) {
-            git -C $repoRoot merge --abort 2>$null | Out-Null
-        }
-    } finally { $ErrorActionPreference = $prevAbortEap }
-
+    if ([string]::IsNullOrWhiteSpace($StatePath) -or -not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+        throw "State file not found: $StatePath"
+    }
+    if ([string]::IsNullOrWhiteSpace($WaveId)) {
+        throw "WaveId is required"
+    }
     $state = [System.IO.File]::ReadAllText($StatePath, $utf8NoBom) | ConvertFrom-Json
     $wave = @($state.waves | Where-Object { $_.wave_id -eq $WaveId }) | Select-Object -First 1
     if ($null -eq $wave) { throw "Wave '$WaveId' not found in $StatePath" }
 
+    $prevGitEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $repoRoot = (git rev-parse --show-toplevel 2>$null)
+        $rootOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
+        if ($rootOk) {
+            $repoRoot = $repoRoot.Trim()
+            $gitDirRaw = (git -C $repoRoot rev-parse --git-dir 2>$null)
+            $dirOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitDirRaw))
+        } else {
+            $dirOk = $false
+        }
+    } finally { $ErrorActionPreference = $prevGitEap }
+    if (-not $rootOk -or -not $dirOk) { throw "Unable to resolve Git repository root or .git directory" }
+
+    $gitDirRaw = $gitDirRaw.Trim()
+    $gitDir = if ([System.IO.Path]::IsPathRooted($gitDirRaw)) { $gitDirRaw } else { Join-Path $repoRoot $gitDirRaw }
+
     $baseSha = $wave.base_sha
-    $currentHead = (git -C $repoRoot rev-parse --verify HEAD).Trim()
+
+    $pendingHeads = @()
+    foreach ($hn in @('CHERRY_PICK_HEAD', 'MERGE_HEAD')) {
+        $hp = Join-Path $gitDir $hn
+        if (Test-Path -LiteralPath $hp -PathType Leaf) {
+            $pendingHeads += [PSCustomObject]@{ Name = $hn; Path = $hp }
+        }
+    }
+    if ($pendingHeads.Count -gt 0) {
+        $waveCommitSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($wb in @($wave.worker_branches)) {
+            if ([string]::IsNullOrWhiteSpace($wb)) { continue }
+            $prevWbEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                git -C $repoRoot rev-parse --verify --quiet ($wb + '^{commit}') 2>$null | Out-Null
+                $wbExists = ($LASTEXITCODE -eq 0)
+                if ($wbExists) {
+                    $wbCommits = if ($baseSha) {
+                        @(git -C $repoRoot rev-list "$baseSha..$wb" 2>$null)
+                    } else {
+                        @(git -C $repoRoot rev-list $wb 2>$null)
+                    }
+                    $wbRlOk = ($LASTEXITCODE -eq 0)
+                } else {
+                    $wbCommits = @()
+                    $wbRlOk = $true
+                }
+            } finally { $ErrorActionPreference = $prevWbEap }
+            if (-not $wbRlOk) {
+                throw "In-progress Git operation detected, and failed to inspect commits for wave branch '$wb'; refusing to --abort."
+            }
+            foreach ($wc in $wbCommits) {
+                if (-not [string]::IsNullOrWhiteSpace($wc)) { [void]$waveCommitSet.Add($wc.Trim()) }
+            }
+        }
+
+        foreach ($ph in $pendingHeads) {
+            $headLines = @([System.IO.File]::ReadAllLines($ph.Path, $utf8NoBom) | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+            if ($headLines.Count -eq 0) {
+                throw "In-progress $($ph.Name) is empty; refusing to --abort user Git operation."
+            }
+            foreach ($rawSha in $headLines) {
+                $prevShaEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $resolvedSha = (git -C $repoRoot rev-parse --verify --quiet ($rawSha + '^{commit}') 2>$null)
+                    $shaOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolvedSha))
+                } finally { $ErrorActionPreference = $prevShaEap }
+                if (-not $shaOk) {
+                    throw "In-progress $($ph.Name) references invalid commit '$rawSha'; refusing to --abort."
+                }
+                $resolvedSha = $resolvedSha.Trim()
+                if (-not $waveCommitSet.Contains($resolvedSha)) {
+                    throw "In-progress $($ph.Name) ($resolvedSha) does not belong to wave '$WaveId' worker branches; refusing to --abort external Git operation."
+                }
+            }
+        }
+
+        $prevConfEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $lsUnmerged = @(git -C $repoRoot ls-files -u 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $lsOk = ($LASTEXITCODE -eq 0)
+            $diffUnmerged = @(git -C $repoRoot -c core.quotepath=false diff --name-only --diff-filter=U 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $diffOk = ($LASTEXITCODE -eq 0)
+        } finally { $ErrorActionPreference = $prevConfEap }
+        if (-not $lsOk -or -not $diffOk) {
+            throw "Failed to inspect unresolved conflicts during in-progress Git operation; refusing to --abort."
+        }
+        if ($lsUnmerged.Count -eq 0 -or $diffUnmerged.Count -eq 0) {
+            throw "In-progress Git operation for wave '$WaveId' has no remaining unresolved conflicts (already resolved/staged); refusing to --abort automatically."
+        }
+
+        $prevAbortEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            foreach ($ph in $pendingHeads) {
+                if ($ph.Name -eq 'CHERRY_PICK_HEAD') {
+                    git -C $repoRoot cherry-pick --abort 2>&1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "git cherry-pick --abort failed with exit code $LASTEXITCODE" }
+                } elseif ($ph.Name -eq 'MERGE_HEAD') {
+                    git -C $repoRoot merge --abort 2>&1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "git merge --abort failed with exit code $LASTEXITCODE" }
+                }
+            }
+        } finally { $ErrorActionPreference = $prevAbortEap }
+    }
+
+    function Invoke-IntProcessBytes {
+        param(
+            [string]$FileName,
+            [string[]]$ArgList,
+            [byte[]]$StdinBytes = $null
+        )
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $FileName
+        $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '\s|"') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+        $psi.WorkingDirectory = $repoRoot
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardInput = ($null -ne $StdinBytes)
+        $psi.UseShellExecute = $false
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $ms = New-Object System.IO.MemoryStream
+        try {
+            $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+            $stderrTask = $p.StandardError.ReadToEndAsync()
+            if ($null -ne $StdinBytes) {
+                if ($StdinBytes.Length -gt 0) {
+                    $p.StandardInput.BaseStream.Write($StdinBytes, 0, $StdinBytes.Length)
+                }
+                $p.StandardInput.BaseStream.Close()
+            }
+            $stdoutTask.Wait()
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
+            $p.WaitForExit()
+            return [PSCustomObject]@{
+                ExitCode = $p.ExitCode
+                StdoutBytes = $ms.ToArray()
+                Stderr = $stderrText
+            }
+        } finally {
+            $ms.Dispose()
+            $p.Dispose()
+        }
+    }
+
+    function Get-IntHeadVerbatimPatchIds {
+        param([string]$Branch)
+        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $rl = Invoke-IntProcessBytes -FileName 'git' -ArgList @('rev-list', '--no-merges', "$Branch..HEAD")
+        if ($rl.ExitCode -ne 0) { throw "git rev-list --no-merges $Branch..HEAD failed: $($rl.Stderr)" }
+        if ($rl.StdoutBytes.Length -eq 0) { return $set }
+        $dt = Invoke-IntProcessBytes -FileName 'git' -ArgList @('-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'core.quotepath=false', 'diff-tree', '--stdin', '--root', '-p', '--no-renames', '--no-ext-diff', '--no-color', '--binary') -StdinBytes $rl.StdoutBytes
+        if ($dt.ExitCode -ne 0) { throw "git diff-tree --stdin failed: $($dt.Stderr)" }
+        if ($dt.StdoutBytes.Length -eq 0) { return $set }
+        $pi = Invoke-IntProcessBytes -FileName 'git' -ArgList @('patch-id', '--verbatim') -StdinBytes $dt.StdoutBytes
+        if ($pi.ExitCode -ne 0) { throw "git patch-id --verbatim failed for HEAD history: $($pi.Stderr)" }
+        $txt = [System.Text.Encoding]::UTF8.GetString($pi.StdoutBytes)
+        foreach ($line in ($txt -split "`r?`n")) {
+            $t = $line.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($t)) {
+                $patchId = ($t -split '\s+')[0]
+                if (-not [string]::IsNullOrWhiteSpace($patchId)) { [void]$set.Add($patchId) }
+            }
+        }
+        return $set
+    }
+
+    function Get-IntCommitVerbatimPatchId {
+        param([string]$CommitSha)
+        $dt = Invoke-IntProcessBytes -FileName 'git' -ArgList @('-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'core.quotepath=false', 'diff-tree', '--root', '-p', '--no-renames', '--no-ext-diff', '--no-color', '--binary', $CommitSha)
+        if ($dt.ExitCode -ne 0) { throw "git diff-tree failed for $CommitSha`: $($dt.Stderr)" }
+        if ($dt.StdoutBytes.Length -eq 0) { return '' }
+        $pi = Invoke-IntProcessBytes -FileName 'git' -ArgList @('patch-id', '--verbatim') -StdinBytes $dt.StdoutBytes
+        if ($pi.ExitCode -ne 0) { throw "git patch-id --verbatim failed for $CommitSha`: $($pi.Stderr)" }
+        $txt = [System.Text.Encoding]::UTF8.GetString($pi.StdoutBytes).Trim()
+        if ([string]::IsNullOrWhiteSpace($txt)) { return '' }
+        $firstLine = ($txt -split "`r?`n")[0].Trim()
+        return ($firstLine -split '\s+')[0]
+    }
+
+    $prevHeadEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $currentHead = (git -C $repoRoot rev-parse --verify HEAD 2>$null)
+        $headOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($currentHead))
+    } finally { $ErrorActionPreference = $prevHeadEap }
+    if (-not $headOk) { throw "Failed to resolve HEAD in $repoRoot" }
+    $currentHead = $currentHead.Trim()
 
     $integratedList = New-Object System.Collections.Generic.List[string]
     if ($null -ne $wave.integrated_workers) {
@@ -1311,11 +2019,10 @@ function Invoke-WaveWorkerIntegration {
         Add-Member -InputObject $wave -MemberType NoteProperty -Name worker_commits -Value ([PSCustomObject]@{}) -Force
     }
 
+    $activeBranches = New-Object System.Collections.Generic.List[string]
     foreach ($branch in @($wave.worker_branches)) {
         if ([string]::IsNullOrWhiteSpace($branch)) { continue }
-        if ($integratedList.Contains($branch) -and ($baseSha -and $currentHead -ne $baseSha)) {
-            continue
-        }
+        if (-not $activeBranches.Contains($branch)) { $activeBranches.Add($branch) }
 
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
@@ -1325,11 +2032,17 @@ function Invoke-WaveWorkerIntegration {
         } finally { $ErrorActionPreference = $prevEap }
         if (-not $branchExists) { throw "Worker branch '$branch' not found during integration" }
 
-        [string[]]$branchCommits = if ($baseSha) {
-            @(git -C $repoRoot rev-list --reverse "$baseSha..$branch" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        } else {
-            @(git -C $repoRoot rev-list --reverse $branch | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        }
+        $prevRlEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            [string[]]$branchCommits = if ($baseSha) {
+                @(git -C $repoRoot rev-list --reverse "$baseSha..$branch" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            } else {
+                @(git -C $repoRoot rev-list --reverse $branch | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            }
+            $rlOk = ($LASTEXITCODE -eq 0)
+        } finally { $ErrorActionPreference = $prevRlEap }
+        if (-not $rlOk) { throw "git rev-list failed for branch $branch" }
 
         $prevEap2 = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
@@ -1340,23 +2053,57 @@ function Invoke-WaveWorkerIntegration {
 
         if (-not $isAncestor) {
             $cherryArgs = if ($baseSha) { @('-C', $repoRoot, 'cherry', '-v', 'HEAD', $branch, $baseSha) } else { @('-C', $repoRoot, 'cherry', '-v', 'HEAD', $branch) }
-            $cherryLines = @(& git @cherryArgs)
-            if ($LASTEXITCODE -ne 0) { throw "git cherry failed for branch $branch" }
+            $prevChEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $cherryLines = @(& git @cherryArgs)
+                $chExit = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $prevChEap }
+            if ($chExit -ne 0) { throw "git cherry failed for branch $branch" }
 
-            $toPick = New-Object System.Collections.Generic.List[string]
+            $cherryEntries = New-Object System.Collections.Generic.List[object]
+            $hasMinus = $false
             foreach ($line in $cherryLines) {
-                if ($line -match '^\+\s+([0-9a-fA-F]+)\b') {
-                    $toPick.Add($Matches[1])
+                if ($line -match '^([+-])\s+([0-9a-fA-F]+)\b') {
+                    $sign = $Matches[1]
+                    $sha = $Matches[2]
+                    if ($sign -eq '-') { $hasMinus = $true }
+                    $cherryEntries.Add([PSCustomObject]@{ Sign = $sign; Sha = $sha })
                 }
             }
+
+            $headVerbatimIds = $null
+            if ($hasMinus) {
+                $headVerbatimIds = Get-IntHeadVerbatimPatchIds -Branch $branch
+            }
+
+            $toPick = New-Object System.Collections.Generic.List[string]
+            foreach ($entry in $cherryEntries) {
+                $wPid = Get-IntCommitVerbatimPatchId -CommitSha $entry.Sha
+                if ([string]::IsNullOrWhiteSpace($wPid)) {
+                    continue
+                }
+                if ($entry.Sign -eq '+' -or -not $headVerbatimIds.Contains($wPid)) {
+                    $toPick.Add($entry.Sha)
+                }
+            }
+
             foreach ($commitSha in $toPick) {
                 $prevCpEap = $ErrorActionPreference
                 $ErrorActionPreference = 'Continue'
                 try {
-                    git -C $repoRoot cherry-pick $commitSha 2>&1 | Out-Null
+                    $cpOut = @(git -C $repoRoot cherry-pick $commitSha 2>&1)
                     $cpExit = $LASTEXITCODE
                 } finally { $ErrorActionPreference = $prevCpEap }
-                if ($cpExit -ne 0) { throw "git cherry-pick $commitSha from $branch failed; resolve conflict before resuming" }
+                if ($cpExit -ne 0) {
+                    $confFiles = @()
+                    $cfRes = Invoke-IntProcessBytes -FileName 'git' -ArgList @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--diff-filter=U')
+                    if ($cfRes.ExitCode -eq 0 -and $cfRes.StdoutBytes.Length -gt 0) {
+                        $confFiles = @(([System.Text.Encoding]::UTF8.GetString($cfRes.StdoutBytes) -split "`0") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    }
+                    $confText = if ($confFiles.Count -gt 0) { ($confFiles -join ', ') } else { '(none reported by --diff-filter=U)' }
+                    throw "git cherry-pick $commitSha from $branch failed; conflicted files: $confText"
+                }
             }
         }
 
@@ -1365,7 +2112,13 @@ function Invoke-WaveWorkerIntegration {
         }
         Add-Member -InputObject $wave -MemberType NoteProperty -Name integrated_workers -Value @($integratedList.ToArray()) -Force
         Add-Member -InputObject $wave.worker_commits -MemberType NoteProperty -Name $branch -Value @($branchCommits) -Force
-        $currentHead = (git -C $repoRoot rev-parse --verify HEAD).Trim()
+        $prevH2Eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $currentHead = (git -C $repoRoot rev-parse --verify HEAD 2>$null).Trim()
+            $h2Ok = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($currentHead))
+        } finally { $ErrorActionPreference = $prevH2Eap }
+        if (-not $h2Ok) { throw "Failed to resolve HEAD after integrating $branch" }
         $wave.integrated_sha = $currentHead
         $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         $wave.updated_at = $nowUtc
@@ -1374,8 +2127,24 @@ function Invoke-WaveWorkerIntegration {
         [System.IO.File]::WriteAllText($StatePath, $json + "`n", $utf8NoBom)
     }
 
+    $reconciledCommits = [ordered]@{}
+    foreach ($ab in $activeBranches) {
+        if ($null -ne $wave.worker_commits.PSObject.Properties[$ab]) {
+            $reconciledCommits[$ab] = @($wave.worker_commits.$ab)
+        }
+    }
+    Add-Member -InputObject $wave -MemberType NoteProperty -Name integrated_workers -Value @($activeBranches.ToArray()) -Force
+    Add-Member -InputObject $wave -MemberType NoteProperty -Name worker_commits -Value ([PSCustomObject]$reconciledCommits) -Force
+
     $wave.status = 'integrated'
-    $wave.integrated_sha = (git -C $repoRoot rev-parse --verify HEAD).Trim()
+    $prevH3Eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $finalHead = (git -C $repoRoot rev-parse --verify HEAD 2>$null).Trim()
+        $h3Ok = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($finalHead))
+    } finally { $ErrorActionPreference = $prevH3Eap }
+    if (-not $h3Ok) { throw "Failed to resolve final HEAD" }
+    $wave.integrated_sha = $finalHead
     $nowFinal = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $wave.updated_at = $nowFinal
     $state.updated_at = $nowFinal
@@ -1387,101 +2156,372 @@ function Invoke-WaveWorkerIntegration {
 
 **Bash — Linux / macOS / Git Bash (`integrate_wave_workers`)**:
 ```bash
+_speckit_int_json_runtime() {
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+    printf 'python3'
+  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+    printf 'python'
+  elif command -v node >/dev/null 2>&1; then
+    printf 'node'
+  else
+    echo "Error: python3, python, or node is required for integrate_wave_workers." >&2
+    return 1
+  fi
+}
+
 integrate_wave_workers() {
-  local state_path="$1"
-  local wave_id="$2"
+  local state_path="${1:-}"
+  local wave_id="${2:-}"
 
-  local repo_root git_dir
-  repo_root="$(git rev-parse --show-toplevel)"
-  git_dir="$(git -C "$repo_root" rev-parse --git-dir)"
-  case "$git_dir" in
-    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
-    *) git_dir="$repo_root/$git_dir" ;;
-  esac
-
-  [ -f "$git_dir/CHERRY_PICK_HEAD" ] && git -C "$repo_root" cherry-pick --abort >/dev/null 2>&1 || true
-  [ -f "$git_dir/MERGE_HEAD" ] && git -C "$repo_root" merge --abort >/dev/null 2>&1 || true
+  if [ -z "$state_path" ] || [ ! -f "$state_path" ]; then
+    echo "Error: State file not found: $state_path" >&2
+    return 1
+  fi
+  if [ -z "$wave_id" ]; then
+    echo "Error: wave_id is required." >&2
+    return 1
+  fi
 
   local rt state_arg="$state_path"
-  rt="$(_speckit_json_runtime)"
+  if ! rt="$(_speckit_int_json_runtime)"; then
+    return 1
+  fi
   if [ "$rt" = "node" ]; then
     command -v cygpath >/dev/null 2>&1 && state_arg="$(cygpath -w "$state_path")"
   elif command -v cygpath >/dev/null 2>&1 && "$rt" -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' 2>/dev/null; then
     state_arg="$(cygpath -w "$state_path")"
   fi
 
-  local meta
+  local meta=""
   if [ "$rt" = "node" ]; then
-    meta="$(node - "$state_arg" "$wave_id" <<'JS'
+    if ! meta="$(node - "$state_arg" "$wave_id" <<'JS'
 const fs = require("fs");
-const st = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+let st;
+try {
+  st = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+} catch (err) {
+  console.error("Invalid JSON in state file: " + err.message);
+  process.exit(2);
+}
 const w = (st.waves || []).find((x) => x.wave_id === process.argv[3]);
-if (!w) process.exit(2);
-const iw = new Set(w.integrated_workers || []);
+if (!w) {
+  console.error("Wave '" + process.argv[3] + "' not found in " + process.argv[2]);
+  process.exit(2);
+}
 console.log(w.base_sha || "");
 for (const b of (w.worker_branches || [])) {
-  console.log((iw.has(b) ? "1" : "0") + "\t" + b);
+  if (b) console.log(b);
 }
 JS
 )"
+    then
+      return 1
+    fi
   else
-    meta="$("$rt" - "$state_arg" "$wave_id" <<'PY'
+    if ! meta="$("$rt" - "$state_arg" "$wave_id" <<'PY'
 import json, sys
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    st = json.load(fh)
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        st = json.load(fh)
+except Exception as exc:
+    print(f"Invalid JSON in state file: {exc}", file=sys.stderr)
+    sys.exit(2)
 w = next((x for x in st.get("waves", []) if x.get("wave_id") == sys.argv[2]), None)
 if w is None:
+    print(f"Wave '{sys.argv[2]}' not found in {sys.argv[1]}", file=sys.stderr)
     sys.exit(2)
-iw = set(w.get("integrated_workers") or [])
 print(w.get("base_sha") or "")
 for b in (w.get("worker_branches") or []):
-    print(("1" if b in iw else "0") + "\t" + b)
+    if b:
+        print(b)
 PY
 )"
+    then
+      return 1
+    fi
   fi
   meta="$(printf '%s\n' "$meta" | tr -d '\r')"
 
-  local base_sha cur_head
-  base_sha="$(printf '%s\n' "$meta" | head -n 1)"
-  cur_head="$(git -C "$repo_root" rev-parse --verify HEAD)"
-
-  while IFS=$'\t' read -r already_int branch; do
-    [ -n "$branch" ] || continue
-    if [ "$already_int" = "1" ] && [ -n "$base_sha" ] && [ "$cur_head" != "$base_sha" ]; then
-      continue
+  local base_sha=""
+  local worker_branches=()
+  local _idx=0 _line=""
+  while IFS= read -r _line; do
+    _idx=$((_idx + 1))
+    if [ "$_idx" -eq 1 ]; then
+      base_sha="$_line"
+    elif [ -n "$_line" ]; then
+      worker_branches+=("$_line")
     fi
-    git -C "$repo_root" rev-parse --verify --quiet "${branch}^{commit}" >/dev/null 2>&1 || {
-      echo "Worker branch '$branch' not found" >&2; return 1
-    }
+  done <<EOF
+$meta
+EOF
+
+  local repo_root="" git_dir=""
+  if ! repo_root="$(git rev-parse --show-toplevel)"; then
+    echo "Error: Not inside a Git repository." >&2
+    return 1
+  fi
+  if ! git_dir="$(git -C "$repo_root" rev-parse --git-dir)"; then
+    echo "Error: Failed to resolve .git directory." >&2
+    return 1
+  fi
+  case "$git_dir" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) git_dir="$repo_root/$git_dir" ;;
+  esac
+
+  local has_cp=0 has_mg=0
+  [ -f "$git_dir/CHERRY_PICK_HEAD" ] && has_cp=1
+  [ -f "$git_dir/MERGE_HEAD" ] && has_mg=1
+
+  if [ "$has_cp" -eq 1 ] || [ "$has_mg" -eq 1 ]; then
+    local wave_commits=$'\n' wb=""
+    for wb in ${worker_branches[@]+"${worker_branches[@]}"}; do
+      if git -C "$repo_root" rev-parse --verify --quiet "${wb}^{commit}" >/dev/null 2>&1; then
+        local wb_list=""
+        if [ -n "$base_sha" ]; then
+          if ! wb_list="$(git -C "$repo_root" rev-list "${base_sha}..${wb}")"; then
+            echo "Error: In-progress Git op detected and git rev-list failed for ${base_sha}..${wb}; refusing to --abort." >&2
+            return 1
+          fi
+        else
+          if ! wb_list="$(git -C "$repo_root" rev-list "${wb}")"; then
+            echo "Error: In-progress Git op detected and git rev-list failed for ${wb}; refusing to --abort." >&2
+            return 1
+          fi
+        fi
+        local wc=""
+        while IFS= read -r wc; do
+          [ -n "$wc" ] && wave_commits="${wave_commits}${wc}"$'\n'
+        done <<EOF
+$wb_list
+EOF
+      fi
+    done
+
+    local head_name="" head_file=""
+    for head_name in CHERRY_PICK_HEAD MERGE_HEAD; do
+      head_file="$git_dir/$head_name"
+      [ -f "$head_file" ] || continue
+      local head_content=""
+      head_content="$(tr -d '\r' < "$head_file")"
+      local sha_count=0 raw_sha="" resolved_sha=""
+      while IFS= read -r raw_sha; do
+        [ -n "$raw_sha" ] || continue
+        sha_count=$((sha_count + 1))
+        if ! resolved_sha="$(git -C "$repo_root" rev-parse --verify --quiet "${raw_sha}^{commit}")"; then
+          echo "Error: In-progress $head_name references invalid commit '$raw_sha'; refusing to --abort." >&2
+          return 1
+        fi
+        case "$wave_commits" in
+          *$'\n'"$resolved_sha"$'\n'*) ;;
+          *)
+            echo "Error: In-progress $head_name ($resolved_sha) does not belong to wave '$wave_id' worker branches; refusing to --abort external Git operation." >&2
+            return 1
+            ;;
+        esac
+      done <<EOF
+$head_content
+EOF
+      if [ "$sha_count" -eq 0 ]; then
+        echo "Error: In-progress $head_name is empty; refusing to --abort." >&2
+        return 1
+      fi
+    done
+
+    local ls_u="" diff_u=""
+    if ! ls_u="$(git -C "$repo_root" ls-files -u)"; then
+      echo "Error: git ls-files -u failed; refusing to --abort." >&2
+      return 1
+    fi
+    if ! diff_u="$(git -C "$repo_root" -c core.quotepath=false diff --name-only --diff-filter=U)"; then
+      echo "Error: git diff --diff-filter=U failed; refusing to --abort." >&2
+      return 1
+    fi
+    if [ -z "$ls_u" ] || [ -z "$diff_u" ]; then
+      echo "Error: In-progress Git operation for wave '$wave_id' has no remaining unresolved conflicts (already resolved/staged); refusing to --abort automatically." >&2
+      return 1
+    fi
+
+    if [ "$has_cp" -eq 1 ]; then
+      if ! git -C "$repo_root" cherry-pick --abort >/dev/null 2>&1; then
+        echo "Error: git cherry-pick --abort failed." >&2
+        return 1
+      fi
+    fi
+    if [ "$has_mg" -eq 1 ]; then
+      if ! git -C "$repo_root" merge --abort >/dev/null 2>&1; then
+        echo "Error: git merge --abort failed." >&2
+        return 1
+      fi
+    fi
+  fi
+
+  local cur_head=""
+  if ! cur_head="$(git -C "$repo_root" rev-parse --verify HEAD)"; then
+    echo "Error: Failed to resolve HEAD." >&2
+    return 1
+  fi
+
+  local branch="" seen_branches=$'\n' active_branches_nl=""
+  for branch in ${worker_branches[@]+"${worker_branches[@]}"}; do
+    case "$seen_branches" in
+      *$'\n'"$branch"$'\n'*) continue ;;
+    esac
+    seen_branches="${seen_branches}${branch}"$'\n'
+    active_branches_nl="${active_branches_nl}${branch}"$'\n'
+
+    if ! git -C "$repo_root" rev-parse --verify --quiet "${branch}^{commit}" >/dev/null 2>&1; then
+      echo "Error: Worker branch '$branch' not found" >&2
+      return 1
+    fi
 
     local commits_nl=""
     if [ -n "$base_sha" ]; then
-      commits_nl="$(git -C "$repo_root" rev-list --reverse "${base_sha}..${branch}")"
+      if ! commits_nl="$(git -C "$repo_root" rev-list --reverse "${base_sha}..${branch}")"; then
+        echo "Error: git rev-list failed for ${base_sha}..${branch}" >&2
+        return 1
+      fi
     else
-      commits_nl="$(git -C "$repo_root" rev-list --reverse "${branch}")"
+      if ! commits_nl="$(git -C "$repo_root" rev-list --reverse "${branch}")"; then
+        echo "Error: git rev-list failed for ${branch}" >&2
+        return 1
+      fi
     fi
 
     if ! git -C "$repo_root" merge-base --is-ancestor "$branch" HEAD >/dev/null 2>&1; then
-      local cherry_out
+      local cherry_out=""
       if [ -n "$base_sha" ]; then
-        cherry_out="$(git -C "$repo_root" cherry -v HEAD "$branch" "$base_sha")"
+        if ! cherry_out="$(git -C "$repo_root" cherry -v HEAD "$branch" "$base_sha")"; then
+          echo "Error: git cherry failed for branch '$branch'." >&2
+          return 1
+        fi
       else
-        cherry_out="$(git -C "$repo_root" cherry -v HEAD "$branch")"
+        if ! cherry_out="$(git -C "$repo_root" cherry -v HEAD "$branch")"; then
+          echo "Error: git cherry failed for branch '$branch'." >&2
+          return 1
+        fi
       fi
-      local csha
+
+      local has_minus=0 entries_nl="" ch_line=""
+      while IFS= read -r ch_line; do
+        case "$ch_line" in
+          "+ "*)
+            local sha="${ch_line#+ }"
+            sha="${sha%% *}"
+            [ -n "$sha" ] && entries_nl="${entries_nl}+ ${sha}"$'\n'
+            ;;
+          "- "*)
+            local sha="${ch_line#- }"
+            sha="${sha%% *}"
+            if [ -n "$sha" ]; then
+              has_minus=1
+              entries_nl="${entries_nl}- ${sha}"$'\n'
+            fi
+            ;;
+        esac
+      done <<EOF
+$cherry_out
+EOF
+
+      local head_pids=$'\n'
+      if [ "$has_minus" -eq 1 ]; then
+        local rev_list_out=""
+        if ! rev_list_out="$(git -C "$repo_root" rev-list --no-merges "${branch}..HEAD")"; then
+          echo "Error: git rev-list --no-merges ${branch}..HEAD failed." >&2
+          return 1
+        fi
+        if [ -n "$rev_list_out" ]; then
+          local tmp_p=""
+          if ! tmp_p="$(mktemp)"; then
+            echo "Error: mktemp failed." >&2
+            return 1
+          fi
+          if ! printf '%s\n' "$rev_list_out" | git -C "$repo_root" -c diff.noprefix=false -c diff.mnemonicPrefix=false -c core.quotepath=false diff-tree --stdin --root -p --no-renames --no-ext-diff --no-color --binary > "$tmp_p"; then
+            rm -f "$tmp_p"
+            echo "Error: git diff-tree --stdin failed for HEAD history." >&2
+            return 1
+          fi
+          local pi_out=""
+          if ! pi_out="$(git patch-id --verbatim < "$tmp_p")"; then
+            rm -f "$tmp_p"
+            echo "Error: git patch-id --verbatim failed for HEAD history." >&2
+            return 1
+          fi
+          rm -f "$tmp_p"
+          local pi_line=""
+          while IFS= read -r pi_line; do
+            local pid="${pi_line%% *}"
+            [ -n "$pid" ] && head_pids="${head_pids}${pid}"$'\n'
+          done <<EOF
+$pi_out
+EOF
+        fi
+      fi
+
+      local to_pick_nl="" e_line=""
+      while IFS= read -r e_line; do
+        [ -n "$e_line" ] || continue
+        local sign="${e_line%% *}"
+        local esha="${e_line#* }"
+        local tmp_m="" m_pi="" m_pid=""
+        if ! tmp_m="$(mktemp)"; then
+          echo "Error: mktemp failed." >&2
+          return 1
+        fi
+        if ! git -C "$repo_root" -c diff.noprefix=false -c diff.mnemonicPrefix=false -c core.quotepath=false diff-tree --root -p --no-renames --no-ext-diff --no-color --binary "$esha" > "$tmp_m"; then
+          rm -f "$tmp_m"
+          echo "Error: git diff-tree failed for commit $esha." >&2
+          return 1
+        fi
+        if ! m_pi="$(git patch-id --verbatim < "$tmp_m")"; then
+          rm -f "$tmp_m"
+          echo "Error: git patch-id --verbatim failed for commit $esha." >&2
+          return 1
+        fi
+        rm -f "$tmp_m"
+        m_pid="${m_pi%% *}"
+        if [ -z "$m_pid" ]; then
+          continue
+        fi
+        if [ "$sign" = "+" ]; then
+          to_pick_nl="${to_pick_nl}${esha}"$'\n'
+        else
+          case "$head_pids" in
+            *$'\n'"$m_pid"$'\n'*) ;;
+            *) to_pick_nl="${to_pick_nl}${esha}"$'\n' ;;
+          esac
+        fi
+      done <<EOF
+$entries_nl
+EOF
+
+      local csha=""
       while IFS= read -r csha; do
         [ -n "$csha" ] || continue
-        git -C "$repo_root" cherry-pick "$csha"
+        if ! git -C "$repo_root" cherry-pick "$csha" >/dev/null 2>&1; then
+          local conflict_files=""
+          conflict_files="$(git -C "$repo_root" -c core.quotepath=false diff --name-only --diff-filter=U 2>/dev/null || true)"
+          echo "Error: git cherry-pick $csha from branch '$branch' failed." >&2
+          if [ -n "$conflict_files" ]; then
+            echo "Conflicted files:" >&2
+            printf '%s\n' "$conflict_files" >&2
+          fi
+          return 1
+        fi
       done <<EOF
-$(printf '%s\n' "$cherry_out" | sed -n 's/^+ \([0-9a-fA-F][0-9a-fA-F]*\) .*/\1/p')
+$to_pick_nl
 EOF
     fi
 
-    cur_head="$(git -C "$repo_root" rev-parse --verify HEAD)"
-    local now_utc
+    if ! cur_head="$(git -C "$repo_root" rev-parse --verify HEAD)"; then
+      echo "Error: Failed to resolve HEAD after integrating $branch." >&2
+      return 1
+    fi
+    local now_utc=""
     now_utc="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     if [ "$rt" = "node" ]; then
-      node - "$state_arg" "$wave_id" "$branch" "$cur_head" "$now_utc" "$commits_nl" <<'JS'
+      if ! node - "$state_arg" "$wave_id" "$branch" "$cur_head" "$now_utc" "$commits_nl" <<'JS'
 const fs = require("fs");
 const [sp, wid, branch, headSha, nowUtc, commitsStr] = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(sp, "utf8"));
@@ -1495,8 +2535,12 @@ w.updated_at = nowUtc;
 st.updated_at = nowUtc;
 fs.writeFileSync(sp, JSON.stringify(st, null, 2) + "\n", "utf8");
 JS
+      then
+        echo "Error: Failed to update state file after integrating '$branch'." >&2
+        return 1
+      fi
     else
-      "$rt" - "$state_arg" "$wave_id" "$branch" "$cur_head" "$now_utc" "$commits_nl" <<'PY'
+      if ! "$rt" - "$state_arg" "$wave_id" "$branch" "$cur_head" "$now_utc" "$commits_nl" <<'PY'
 import json, sys
 sp, wid, branch, head_sha, now_utc, commits_str = sys.argv[1:]
 with open(sp, "r", encoding="utf-8") as fh:
@@ -1514,33 +2558,54 @@ with open(sp, "w", encoding="utf-8", newline="\n") as fh:
     json.dump(st, fh, indent=2)
     fh.write("\n")
 PY
+      then
+        echo "Error: Failed to update state file after integrating '$branch'." >&2
+        return 1
+      fi
     fi
-  done <<EOF
-$(printf '%s\n' "$meta" | tail -n +2)
-EOF
+  done
 
-  cur_head="$(git -C "$repo_root" rev-parse --verify HEAD)"
-  local now_final
+  if ! cur_head="$(git -C "$repo_root" rev-parse --verify HEAD)"; then
+    echo "Error: Failed to resolve final HEAD." >&2
+    return 1
+  fi
+  local now_final=""
   now_final="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   if [ "$rt" = "node" ]; then
-    node - "$state_arg" "$wave_id" "$cur_head" "$now_final" <<'JS'
+    if ! node - "$state_arg" "$wave_id" "$cur_head" "$now_final" "$active_branches_nl" <<'JS'
 const fs = require("fs");
-const [sp, wid, headSha, nowUtc] = process.argv.slice(2);
+const [sp, wid, headSha, nowUtc, activeStr] = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(sp, "utf8"));
 const w = st.waves.find((x) => x.wave_id === wid);
+const active = activeStr.split(/\r?\n/).filter(Boolean);
+const oldWc = w.worker_commits || {};
+const newWc = {};
+for (const b of active) {
+  if (Object.prototype.hasOwnProperty.call(oldWc, b)) newWc[b] = oldWc[b];
+}
+w.integrated_workers = active;
+w.worker_commits = newWc;
 w.status = "integrated";
 w.integrated_sha = headSha;
 w.updated_at = nowUtc;
 st.updated_at = nowUtc;
 fs.writeFileSync(sp, JSON.stringify(st, null, 2) + "\n", "utf8");
 JS
+    then
+      echo "Error: Failed to write final integrated state." >&2
+      return 1
+    fi
   else
-    "$rt" - "$state_arg" "$wave_id" "$cur_head" "$now_final" <<'PY'
+    if ! "$rt" - "$state_arg" "$wave_id" "$cur_head" "$now_final" "$active_branches_nl" <<'PY'
 import json, sys
-sp, wid, head_sha, now_utc = sys.argv[1:]
+sp, wid, head_sha, now_utc, active_str = sys.argv[1:]
 with open(sp, "r", encoding="utf-8") as fh:
     st = json.load(fh)
 w = next(x for x in st["waves"] if x["wave_id"] == wid)
+active = [b for b in active_str.splitlines() if b]
+old_wc = w.get("worker_commits") or {}
+w["integrated_workers"] = active
+w["worker_commits"] = {b: old_wc[b] for b in active if b in old_wc}
 w["status"] = "integrated"
 w["integrated_sha"] = head_sha
 w["updated_at"] = now_utc
@@ -1549,6 +2614,10 @@ with open(sp, "w", encoding="utf-8", newline="\n") as fh:
     json.dump(st, fh, indent=2)
     fh.write("\n")
 PY
+    then
+      echo "Error: Failed to write final integrated state." >&2
+      return 1
+    fi
   fi
 }
 ```

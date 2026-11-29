@@ -5,7 +5,7 @@ compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.3.1"
+  version: "1.3.2"
 ---
 
 ## User Input
@@ -171,7 +171,7 @@ Check if `.specify/extensions.yml` exists in the project root:
 ## Handoff & Next Actions
 
 Link the saved brief files (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and recommend the exact next Spec Kit command:
-- **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` path, noting that with `speckit-bridge` enabled, even running `/speckit-specify` directly in a new chat will automatically bind `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`).
+- **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` path, noting that with `speckit-bridge` enabled, running `/speckit-specify` binds `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` automatically, and reusing an already-bound brief preserves the original feature's `index.json` link while appending a dedicated entry for `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`).
 - **Technical architecture for an existing `spec.md`** -> `/speckit-plan` (which automatically reads `<FEATURE_DIR>/discussion.md` Section 6).
 - **Project-wide rules / engineering principles** -> `/speckit-constitution`
 

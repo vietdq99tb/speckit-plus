@@ -145,7 +145,7 @@ import json, sys
 sp, base_sha, int_sha, trace_str = sys.argv[1:]
 tr = json.loads(trace_str)
 st = {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "branch",
@@ -176,14 +176,14 @@ PY
   res_ok="$(resolve_verified_resume "$state_file" "wave-1" "specs/001/tasks.md")"
   printf '%s\n' "$res_ok" | grep -q '"valid":true'
 
-  # Reset HEAD back to base_sha -> must downgrade to dispatched & clear verified_*
+  # Reset HEAD back to base_sha -> must downgrade to dispatched & clear verified_* / integrated_workers
   git reset --hard "$base_sha" >/dev/null
   if resolve_verified_resume "$state_file" "wave-1" "specs/001/tasks.md" >/dev/null; then
     echo "ASSERT FAILED: expected resolve_verified_resume to fail after git reset" >&2
     exit 1
   fi
-  st_after="$("$PY_BIN" -c 'import json,sys; st=json.load(open(sys.argv[1])); w=st["waves"][0]; print(w["status"], w["verified_fingerprint"], w["integrated_sha"])' "$state_file_py" | tr -d '\r')"
-  assert_eq "$st_after" "dispatched None None" "branch mode git reset downgrades to dispatched and clears verified_*/integrated_sha"
+  st_after="$("$PY_BIN" -c 'import json,sys; st=json.load(open(sys.argv[1])); w=st["waves"][0]; print(w["status"], w["verified_fingerprint"], w["integrated_sha"], len(w["integrated_workers"]))' "$state_file_py" | tr -d '\r')"
+  assert_eq "$st_after" "dispatched None None 0" "branch mode git reset downgrades to dispatched and clears verified_*/integrated_sha/integrated_workers"
 
   # inherit mode untracked file deletion detection
   printf 'untracked v1\n' > src/new_file.py
@@ -193,7 +193,7 @@ import json, sys
 sp, base_sha, trace_str = sys.argv[1:]
 tr = json.loads(trace_str)
 st = {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "inherit",
@@ -236,7 +236,7 @@ sp, base_sha, trace_str = sys.argv[1:]
 tr = json.loads(trace_str)
 assert tr["wave_files"] == [], tr["wave_files"]
 st = {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "inherit",
@@ -293,7 +293,7 @@ tr = json.loads(trace_str)
 assert tr["wave_files"] == []
 assert tr["verified_head_sha"] is None
 st = {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "inherit",
@@ -339,7 +339,7 @@ sp, trace_str = sys.argv[1:]
 tr = json.loads(trace_str)
 assert tr["wave_files"] == ["src/my file.py"], tr["wave_files"]
 st = {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "inherit",
@@ -397,7 +397,7 @@ sp, trace_str = sys.argv[1:]
 tr = json.loads(trace_str)
 assert tr["verified_head_sha"] == "UNBORN", tr["verified_head_sha"]
 st = {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "inherit",
@@ -475,7 +475,7 @@ mkdir -p "${R2_GIT}/src"
 import json, sys
 sp, base_sha = sys.argv[1:]
 st = {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "branch",
@@ -530,7 +530,7 @@ const fs = require("fs");
 const [sp, traceStr] = process.argv.slice(2);
 const tr = JSON.parse(traceStr);
 const st = {
-  version: "1.3.1",
+  version: "1.3.2",
   feature_dir: "specs/001",
   tasks_file: "specs/001/tasks.md",
   isolation_mode: "inherit",
@@ -590,7 +590,7 @@ JS
 const fs = require("fs");
 const [sp, baseSha] = process.argv.slice(2);
 const st = {
-  version: "1.3.1",
+  version: "1.3.2",
   feature_dir: "specs/001",
   tasks_file: "specs/001/tasks.md",
   isolation_mode: "branch",
@@ -635,7 +635,414 @@ JS
     exit 1
   fi
   st_ngit_after="$(node -e 'const fs=require("fs"); const w=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).waves[0]; console.log(w.status, w.integrated_workers.length, String(w.integrated_sha));' "$state_ngit_js" | tr -d '\r')"
-  assert_eq "$st_ngit_after" "dispatched 1 null" "node fallback integrates idempotently and downgrades git reset to dispatched"
+  assert_eq "$st_ngit_after" "dispatched 0 null" "node fallback integrates idempotently and cleans integrated_workers on git reset downgrade"
+)
+
+echo "[Bash] Testing v1.3.2 R1+R3: Guarded abort, set -e inside if, and conflict state preservation..."
+V132_R1_GIT="${TMP_BASE}/v132_r1_git"
+mkdir -p "${V132_R1_GIT}/src"
+(
+  cd "${V132_R1_GIT}"
+  git init -b main >/dev/null
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  git config core.autocrlf false
+  printf '.specify/.team-implement-state.json\n' > .gitignore
+  printf 'base\n' > src/shared.txt
+  printf 'base\n' > src/clean.txt
+  git add .
+  git commit -m "base" >/dev/null
+  r1_base="$(git rev-parse HEAD)"
+
+  git checkout -b speckit/wave-1-w1 "$r1_base" >/dev/null 2>&1
+  printf 'w1\n' > src/shared.txt
+  git add src/shared.txt
+  git commit -m "w1 conflict" >/dev/null
+  w1_sha="$(git rev-parse HEAD)"
+
+  git checkout -b speckit/wave-1-w2 "$r1_base" >/dev/null 2>&1
+  printf 'w2\n' > src/clean.txt
+  git add src/clean.txt
+  git commit -m "w2 clean" >/dev/null
+
+  git checkout -b user/external "$r1_base" >/dev/null 2>&1
+  printf 'ext\n' > src/shared.txt
+  git add src/shared.txt
+  git commit -m "external commit" >/dev/null
+
+  git checkout main >/dev/null 2>&1
+  printf 'main_edit\n' > src/shared.txt
+  git add src/shared.txt
+  git commit -m "main edit" >/dev/null
+
+  mkdir -p "${V132_R1_GIT}/.specify"
+  state_v132_r1="${V132_R1_GIT}/.specify/.team-implement-state.json"
+  state_v132_r1_py="$(host_path "$state_v132_r1")"
+  "$PY_BIN" - "$state_v132_r1_py" "$r1_base" <<'PY'
+import json, sys
+sp, base_sha = sys.argv[1:]
+st = {
+    "version": "1.3.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "branch",
+    "updated_at": "2026-11-29T07:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001", "T002"],
+        "base_sha": base_sha,
+        "integrated_sha": None,
+        "status": "dispatched",
+        "worker_branches": ["speckit/wave-1-w2", "speckit/wave-1-w1"],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "fix_round": 0,
+        "updated_at": "2026-11-29T07:00:00Z"
+    }]
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+
+  # (a) External MERGE_HEAD + missing wave_id under set -e inside if -> must NOT abort
+  git merge user/external >/dev/null 2>&1 || true
+  [ -f .git/MERGE_HEAD ]
+  if integrate_wave_workers "$state_v132_r1" "missing-wave" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: missing wave_id should fail" >&2
+    exit 1
+  fi
+  [ -f .git/MERGE_HEAD ] || { echo "ASSERT FAILED: missing wave_id aborted MERGE_HEAD" >&2; exit 1; }
+  if integrate_wave_workers "$state_v132_r1" "wave-1" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: external MERGE_HEAD should fail" >&2
+    exit 1
+  fi
+  [ -f .git/MERGE_HEAD ] || { echo "ASSERT FAILED: external MERGE_HEAD was aborted" >&2; exit 1; }
+  git merge --abort >/dev/null 2>&1
+
+  # (b) Resolved + staged wave CHERRY_PICK_HEAD -> must NOT abort
+  git cherry-pick speckit/wave-1-w1 >/dev/null 2>&1 || true
+  [ -f .git/CHERRY_PICK_HEAD ]
+  printf 'user_staged\n' > src/shared.txt
+  git add src/shared.txt
+  if integrate_wave_workers "$state_v132_r1" "wave-1" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: staged wave CHERRY_PICK_HEAD should fail without aborting" >&2
+    exit 1
+  fi
+  [ -f .git/CHERRY_PICK_HEAD ] || { echo "ASSERT FAILED: staged wave CHERRY_PICK_HEAD was aborted" >&2; exit 1; }
+  assert_eq "$(cat src/shared.txt)" "user_staged" "staged conflict resolution preserved"
+  git cherry-pick --abort >/dev/null 2>&1
+
+  # (c) Unresolved wave CHERRY_PICK_HEAD -> aborts cleanly, integrates w2, then hits w1 conflict inside `if` under `set -e`
+  git cherry-pick speckit/wave-1-w1 >/dev/null 2>&1 || true
+  [ -f .git/CHERRY_PICK_HEAD ]
+  err_file="${TMP_BASE}/r3_conflict_err.txt"
+  rc_r3=0
+  set -e
+  if integrate_wave_workers "$state_v132_r1" "wave-1" 2>"$err_file"; then
+    echo "ASSERT FAILED: expected integrate_wave_workers to fail on w1 conflict" >&2
+    exit 1
+  else
+    rc_r3=$?
+  fi
+  assert_eq "$rc_r3" "1" "R3: integrate_wave_workers inside if under set -e returns 1 on conflict"
+  grep -q "$w1_sha" "$err_file" || { echo "ASSERT FAILED: stderr missing failing SHA $w1_sha" >&2; cat "$err_file" >&2; exit 1; }
+  grep -q "src/shared.txt" "$err_file" || { echo "ASSERT FAILED: stderr missing conflicted file src/shared.txt" >&2; cat "$err_file" >&2; exit 1; }
+  assert_eq "$(cat src/clean.txt)" "w2" "R1: w2 integrated after unresolved wave CHERRY_PICK_HEAD aborted"
+  r3_summary="$("$PY_BIN" -c 'import json,sys; w=json.load(open(sys.argv[1]))["waves"][0]; print(w["status"], ",".join(w["integrated_workers"]))' "$state_v132_r1_py" | tr -d '\r')"
+  assert_eq "$r3_summary" "dispatched speckit/wave-1-w2" "R3: status remains dispatched and failing w1 excluded from integrated_workers"
+  git cherry-pick --abort >/dev/null 2>&1
+)
+
+echo "[Bash] Testing v1.3.2 R2: Fix-round commit re-check & partial downgrade cleanup..."
+V132_R2_GIT="${TMP_BASE}/v132_r2_git"
+mkdir -p "${V132_R2_GIT}/src" "${V132_R2_GIT}/specs/001"
+(
+  cd "${V132_R2_GIT}"
+  git init -b main >/dev/null
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  git config core.autocrlf false
+  printf '.specify/.team-implement-state.json\n' > .gitignore
+  printf 'base\n' > src/w1.txt
+  printf 'base\n' > src/w2.txt
+  printf '# Tasks\n- [ ] T001\n- [ ] T002\n' > specs/001/tasks.md
+  git add .
+  git commit -m "base" >/dev/null
+  r2_base="$(git rev-parse HEAD)"
+
+  git checkout -b speckit/wave-1-w1 "$r2_base" >/dev/null 2>&1
+  printf 'w1_v1\n' > src/w1.txt
+  git add src/w1.txt
+  git commit -m "w1 v1" >/dev/null
+
+  git checkout -b speckit/wave-1-w2 "$r2_base" >/dev/null 2>&1
+  printf 'w2_v1\n' > src/w2.txt
+  git add src/w2.txt
+  git commit -m "w2 v1" >/dev/null
+
+  git checkout main >/dev/null 2>&1
+  mkdir -p .specify
+  state_v132_r2="${V132_R2_GIT}/.specify/.team-implement-state.json"
+  state_v132_r2_py="$(host_path "$state_v132_r2")"
+  "$PY_BIN" - "$state_v132_r2_py" "$r2_base" <<'PY'
+import json, sys
+sp, base_sha = sys.argv[1:]
+st = {
+    "version": "1.3.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "branch",
+    "updated_at": "2026-11-29T07:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001", "T002"],
+        "base_sha": base_sha,
+        "integrated_sha": None,
+        "status": "dispatched",
+        "worker_branches": ["speckit/wave-1-w1", "speckit/wave-1-w2"],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "fix_round": 0,
+        "updated_at": "2026-11-29T07:00:00Z"
+    }]
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+
+  integrate_wave_workers "$state_v132_r2" "wave-1"
+  after_w1_head="$(git rev-parse HEAD~1)"
+
+  # Add fix-round commit to w1 while w1 is already in integrated_workers & HEAD != base_sha
+  git checkout speckit/wave-1-w1 >/dev/null 2>&1
+  printf 'w1_v2_fix\n' > src/w1.txt
+  git add src/w1.txt
+  git commit -m "w1 fix" >/dev/null
+  git checkout main >/dev/null 2>&1
+
+  integrate_wave_workers "$state_v132_r2" "wave-1"
+  assert_eq "$(cat src/w1.txt)" "w1_v2_fix" "R2: fix-round commit applied even though w1 was already in integrated_workers"
+
+  # Partial reset test (Python runtime): keep w1_v1 at HEAD, drop w2_v1
+  git branch -f speckit/wave-1-w1 "$after_w1_head" >/dev/null 2>&1
+  git reset --hard "$after_w1_head" >/dev/null 2>&1
+  integrate_wave_workers "$state_v132_r2" "wave-1"
+  int_r2="$(git rev-parse HEAD)"
+  tr_r2="$(capture_verified_trace "$r2_base" "specs/001/tasks.md" "src/w1.txt" "src/w2.txt")"
+  "$PY_BIN" - "$state_v132_r2_py" "$int_r2" "$tr_r2" <<'PY'
+import json, sys
+sp, int_sha, tr_str = sys.argv[1:]
+with open(sp, "r", encoding="utf-8") as fh:
+    st = json.load(fh)
+tr = json.loads(tr_str)
+w = st["waves"][0]
+w["status"] = "verified"
+w["integrated_sha"] = int_sha
+w["wave_files"] = tr["wave_files"]
+w["verified_head_sha"] = tr["verified_head_sha"]
+w["verified_fingerprint"] = tr["verified_fingerprint"]
+w["verified_uncommitted"] = tr["verified_uncommitted"]
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+  git reset --hard "$after_w1_head" >/dev/null 2>&1
+  if resolve_verified_resume "$state_v132_r2" "wave-1" "specs/001/tasks.md" >/dev/null; then
+    echo "ASSERT FAILED: expected resolve_verified_resume to fail after partial reset" >&2
+    exit 1
+  fi
+  r2_partial="$("$PY_BIN" -c 'import json,sys; w=json.load(open(sys.argv[1]))["waves"][0]; print(w["status"], ",".join(w["integrated_workers"]), "speckit/wave-1-w2" in w["worker_commits"])' "$state_v132_r2_py" | tr -d '\r')"
+  assert_eq "$r2_partial" "dispatched speckit/wave-1-w1 False" "R2(Python): partial reset keeps applied w1 and drops unapplied w2"
+)
+
+echo "[Bash] Testing v1.3.2 R4: Verbatim whitespace-sensitive patch-id ('a b' vs 'ab')..."
+V132_R4_GIT="${TMP_BASE}/v132_r4_git"
+mkdir -p "${V132_R4_GIT}/src"
+(
+  cd "${V132_R4_GIT}"
+  git init -b main >/dev/null
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  git config core.autocrlf false
+  printf '.specify/.team-implement-state.json\n' > .gitignore
+  printf 'val=old\n' > src/ws.txt
+  printf 'c1\nc2\nc3\nold_line\n' > src/shift.txt
+  git add .
+  git commit -m "base" >/dev/null
+  r4_base="$(git rev-parse HEAD)"
+
+  git checkout -b speckit/wave-1-w1 "$r4_base" >/dev/null 2>&1
+  printf 'val=a b\n' > src/ws.txt
+  git add src/ws.txt
+  git commit -m "w1 space change" >/dev/null
+  w1_space_sha="$(git rev-parse HEAD)"
+
+  git checkout -b speckit/wave-1-w2 "$r4_base" >/dev/null 2>&1
+  printf 'c1\nc2\nc3\na b\n' > src/shift.txt
+  git add src/shift.txt
+  git commit -m "w2 shiftable" >/dev/null
+
+  git checkout main >/dev/null 2>&1
+  printf 'val=ab\n' > src/ws.txt
+  git add src/ws.txt
+  git commit -m "main ab" >/dev/null
+  printf 'header\nc1\nc2\nc3\nold_line\n' > src/shift.txt
+  git add src/shift.txt
+  git commit -m "shift header" >/dev/null
+  printf 'header\nc1\nc2\nc3\na b\n' > src/shift.txt
+  git add src/shift.txt
+  git commit -m "shifted w2 cherry-pick" >/dev/null
+
+  git cherry -v HEAD speckit/wave-1-w1 "$r4_base" | grep -q "^- ${w1_space_sha}"
+
+  mkdir -p .specify
+  state_v132_r4="${V132_R4_GIT}/.specify/.team-implement-state.json"
+  state_v132_r4_py="$(host_path "$state_v132_r4")"
+  "$PY_BIN" - "$state_v132_r4_py" "$r4_base" <<'PY'
+import json, sys
+sp, base_sha = sys.argv[1:]
+st = {
+    "version": "1.3.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "branch",
+    "updated_at": "2026-11-29T07:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001", "T002"],
+        "base_sha": base_sha,
+        "integrated_sha": None,
+        "status": "dispatched",
+        "worker_branches": ["speckit/wave-1-w2", "speckit/wave-1-w1"],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "fix_round": 0,
+        "updated_at": "2026-11-29T07:00:00Z"
+    }]
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+
+  # (a) w1 MUST NOT be skipped despite '-' in git cherry -v; cherry-pick catches conflict
+  r4_err="${TMP_BASE}/r4_err.txt"
+  if integrate_wave_workers "$state_v132_r4" "wave-1" 2>"$r4_err"; then
+    echo "ASSERT FAILED: expected 'a b' vs 'ab' to attempt cherry-pick and fail on conflict" >&2
+    exit 1
+  fi
+  grep -q "$w1_space_sha" "$r4_err"
+  grep -q "src/ws.txt" "$r4_err"
+  git cherry-pick --abort >/dev/null 2>&1
+
+  # (b) Revert ws.txt to val=old -> git cherry STILL marks w1 with '-', verbatim check applies w1 cleanly
+  printf 'val=old\n' > src/ws.txt
+  git add src/ws.txt
+  git commit -m "revert ws" >/dev/null
+  git cherry -v HEAD speckit/wave-1-w1 "$r4_base" | grep -q "^- ${w1_space_sha}"
+  integrate_wave_workers "$state_v132_r4" "wave-1"
+  assert_eq "$(cat src/ws.txt)" "val=a b" "R4: 'a b' applied cleanly when base reverted after 'ab' commit"
+)
+
+echo "[Bash] Testing v1.3.2 R4-empty: --allow-empty worker commits in integrate_wave_workers & resolve_verified_resume..."
+V132_EMPTY_GIT="${TMP_BASE}/v132_empty_git"
+mkdir -p "${V132_EMPTY_GIT}/src" "${V132_EMPTY_GIT}/specs/001"
+(
+  cd "${V132_EMPTY_GIT}"
+  git init -b main >/dev/null
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  git config core.autocrlf false
+  printf '.specify/.team-implement-state.json\n' > .gitignore
+  printf 'base\n' > src/a.txt
+  printf 'base\n' > src/b.txt
+  printf '# Tasks\n- [ ] T001\n- [ ] T002\n- [ ] T003\n' > specs/001/tasks.md
+  git add .
+  git commit -m "base" >/dev/null
+  empty_base="$(git rev-parse HEAD)"
+
+  git checkout -b speckit/wave-1-w-empty "$empty_base" >/dev/null 2>&1
+  git commit --allow-empty -m "empty marker" >/dev/null
+  empty_sha="$(git rev-parse HEAD)"
+
+  git checkout -b speckit/wave-1-w-mixed "$empty_base" >/dev/null 2>&1
+  printf 'real_v1\n' > src/a.txt
+  git add src/a.txt
+  git commit -m "mixed real" >/dev/null
+  git commit --allow-empty -m "mixed empty" >/dev/null
+
+  git checkout -b speckit/wave-1-w-drop "$empty_base" >/dev/null 2>&1
+  printf 'drop_v1\n' > src/b.txt
+  git add src/b.txt
+  git commit -m "drop real" >/dev/null
+
+  git checkout main >/dev/null 2>&1
+  git cherry -v HEAD speckit/wave-1-w-empty "$empty_base" | grep -q "^+ ${empty_sha}"
+
+  mkdir -p .specify
+  state_empty="${V132_EMPTY_GIT}/.specify/.team-implement-state.json"
+  state_empty_py="$(host_path "$state_empty")"
+  "$PY_BIN" - "$state_empty_py" "$empty_base" <<'PY'
+import json, sys
+sp, base_sha = sys.argv[1:]
+st = {
+    "version": "1.3.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "branch",
+    "updated_at": "2026-11-29T07:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001", "T002", "T003"],
+        "base_sha": base_sha,
+        "integrated_sha": None,
+        "status": "dispatched",
+        "worker_branches": ["speckit/wave-1-w-empty", "speckit/wave-1-w-mixed", "speckit/wave-1-w-drop"],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "fix_round": 0,
+        "updated_at": "2026-11-29T07:00:00Z"
+    }]
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+
+  integrate_wave_workers "$state_empty" "wave-1"
+  [ ! -f .git/CHERRY_PICK_HEAD ] || { echo "ASSERT FAILED: dangling CHERRY_PICK_HEAD after --allow-empty" >&2; exit 1; }
+  assert_eq "$(cat src/a.txt)" "real_v1" "R4-empty: mixed real commit applied"
+  assert_eq "$(cat src/b.txt)" "drop_v1" "R4-empty: drop commit applied"
+  empty_int_summary="$("$PY_BIN" -c 'import json,sys; w=json.load(open(sys.argv[1]))["waves"][0]; print(w["status"], len(w["integrated_workers"]))' "$state_empty_py" | tr -d '\r')"
+  assert_eq "$empty_int_summary" "integrated 3" "R4-empty: status=integrated and all 3 workers recorded"
+
+  int_empty_head="$(git rev-parse HEAD)"
+  tr_empty="$(capture_verified_trace "$empty_base" "specs/001/tasks.md" "src/a.txt" "src/b.txt")"
+  "$PY_BIN" - "$state_empty_py" "$int_empty_head" "$tr_empty" <<'PY'
+import json, sys
+sp, int_sha, tr_str = sys.argv[1:]
+with open(sp, "r", encoding="utf-8") as fh:
+    st = json.load(fh)
+tr = json.loads(tr_str)
+w = st["waves"][0]
+w["status"] = "verified"
+w["integrated_sha"] = int_sha
+w["wave_files"] = tr["wave_files"]
+w["verified_head_sha"] = tr["verified_head_sha"]
+w["verified_fingerprint"] = tr["verified_fingerprint"]
+w["verified_uncommitted"] = tr["verified_uncommitted"]
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+
+  git reset --hard HEAD~1 >/dev/null 2>&1
+  if resolve_verified_resume "$state_empty" "wave-1" "specs/001/tasks.md" >/dev/null; then
+    echo "ASSERT FAILED: expected resolve_verified_resume to fail after reset" >&2
+    exit 1
+  fi
+  empty_down_summary="$("$PY_BIN" -c 'import json,sys; w=json.load(open(sys.argv[1]))["waves"][0]; iw=w["integrated_workers"]; print(w["status"], "speckit/wave-1-w-empty" in iw, "speckit/wave-1-w-mixed" in iw, "speckit/wave-1-w-drop" in iw)' "$state_empty_py" | tr -d '\r')"
+  assert_eq "$empty_down_summary" "dispatched True True False" "R4-empty: resolve_verified_resume retains empty & mixed-empty branches as applied and drops unapplied branch"
+
+  integrate_wave_workers "$state_empty" "wave-1"
+  [ ! -f .git/CHERRY_PICK_HEAD ] || { echo "ASSERT FAILED: dangling CHERRY_PICK_HEAD on re-integration" >&2; exit 1; }
+  assert_eq "$(cat src/b.txt)" "drop_v1" "R4-empty: dropped branch re-integrated cleanly after downgrade"
 )
 
 echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 12 skills & --addon-only)..."
@@ -643,7 +1050,7 @@ INST_FULL="${TMP_BASE}/inst_full"
 "${REPO_ROOT}/install.sh" --target antigravity --config-root "${INST_FULL}" >/dev/null
 skill_count_full="$(find "${INST_FULL}/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')"
 assert_eq "$skill_count_full" "12" "install.sh default installs all 12 skills"
-grep -q '"version": "1.3.1"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.3.2"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 
 INST_ADDON="${TMP_BASE}/inst_addon"
 mkdir -p "${INST_ADDON}/skills/speckit-specify"
@@ -653,6 +1060,6 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 [ -d "${INST_ADDON}/skills/speckit-team-implement" ]
 [ -d "${INST_ADDON}/skills/speckit-discuss" ]
 [ -d "${INST_ADDON}/skills/speckit-council" ]
-grep -q '"version": "1.3.1"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.3.2"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 
 echo "[Bash] ALL BASH CHECKS PASSED!"

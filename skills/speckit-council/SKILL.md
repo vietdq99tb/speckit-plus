@@ -5,7 +5,7 @@ compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.3.1"
+  version: "1.3.2"
 ---
 
 ## User Input
@@ -183,7 +183,7 @@ Check if `.specify/extensions.yml` exists in the project root:
 ## Handoff & Next Actions
 
 Link the saved brief files (`.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and provide exact **Next Actions**:
-- `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` path; with `speckit-bridge` enabled, `/speckit-specify` automatically copies the brief into `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`)
+- `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` path; with `speckit-bridge` enabled, `/speckit-specify` automatically copies the brief into `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` and preserves any original feature's `index.json` link by appending a dedicated entry when reusing an already-bound brief)
 - `/speckit-plan` (automatically loads `<FEATURE_DIR>/discussion.md` Section 6 & `Council Debate Summary` when `spec.md` already exists)
 - `/speckit-constitution` (if project-wide governance principles were decided)
 
