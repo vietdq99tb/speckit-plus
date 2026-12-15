@@ -1,11 +1,11 @@
 ---
 name: "speckit-council"
 description: "Multi-agent Teamwork debate and architectural council for Spec Kit. Spawns specialized AI agents (Explorer, Architect, Challenger/Red-Team, Domain/UX) to independently investigate a problem, cross-examine competing solutions, and present a battle-tested synthesis to the user before /speckit-specify or /speckit-plan. Use when the user invokes /speckit-council or asks AI agents to discuss/debate a problem together."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 ## User Input
@@ -116,14 +116,18 @@ Synthesize the multi-agent debate into a clear, structured report for the user:
 When the user confirms their choice (or asks to save the council report immediately):
 
 1. **Ensure `.specify/` exists (Cross-Platform Auto-Bootstrap)**:
-   - If `.specify/` does not exist in an active workspace, initialize Spec Kit using the shell matching the host OS (if `specify` CLI is not installed, create `.specify/discussions/` directly):
-     - **Windows (PowerShell)**:
+   - If `.specify/` does not exist in an active workspace, initialize Spec Kit using the shell/runtime matching the host OS (if `specify` CLI is not installed, create `.specify/discussions/` directly):
+     - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
        ```powershell
        $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
        ```
      - **macOS / Linux (Bash / zsh)**:
        ```bash
        export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+       ```
+     - **Cross-Platform Python (shell-independent)**:
+       ```sh
+       specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
        ```
 2. **Save Brief & Update Feature Index**:
    - Generate a 2–4 word slug (e.g., `realtime-order-sync`) and timestamp `YYYYMMDD-HHMMSS`.

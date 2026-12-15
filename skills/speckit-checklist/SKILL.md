@@ -1,10 +1,11 @@
 ---
 name: "speckit-checklist"
 description: "Generate a custom checklist for the current feature based on user requirements."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/checklist.md"
+  version: "1.5.0"
 ---
 
 
@@ -49,15 +50,10 @@ You **MUST** consider the user input before proceeding (if not empty).
 ## Pre-Execution Checks
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
-- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell)**:
-    ```powershell
-    $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
-    ```
-  - **macOS / Linux (Bash / zsh)**:
-    ```bash
-    export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
-    ```
+- If `.specify/` is absent in the project root, initialize it for the host OS (`--integration` matching your agent, default `agy`):
+  - **PowerShell** (`pwsh` 7+ recommended; Windows PowerShell 5.1 deprecated): `$env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps`
+  - **Bash / zsh**: `export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh`
+  - **Python (`--script py`)**: `specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py`
 
 **Check for extension hooks (before checklist generation)**:
 - Check if `.specify/extensions.yml` exists in the project root.
@@ -95,15 +91,10 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Execution Steps
 
-1. **Setup**: Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run once from repo root and parse JSON for `FEATURE_DIR`, `AVAILABLE_DOCS` list, and `TEMPLATE_CONTENT`:
-   - **PowerShell projects**:
-     ```powershell
-     .specify/scripts/powershell/check-prerequisites.ps1 -Json -Template checklist-template
-     ```
-   - **Bash / POSIX projects**:
-     ```bash
-     .specify/scripts/bash/check-prerequisites.sh --json --template checklist-template
-     ```
+1. **Setup**: Check `.specify/integration.json` (`"ps"`/`"sh"`/`"py"`) or `.specify/scripts/{powershell,bash,python}/` and run once from repo root to parse JSON (`FEATURE_DIR`, `AVAILABLE_DOCS`, `TEMPLATE_CONTENT`):
+   - **PowerShell**: `.specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -Template checklist-template`
+   - **Bash**: `.specify/scripts/bash/check-prerequisites.sh --json --require-spec --template checklist-template`
+   - **Python** (`python` on Windows if `python3` unavailable): `python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --template checklist-template`
    - All file paths must be absolute.
    - For single quotes in Bash/POSIX args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 
@@ -149,7 +140,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 5. **Load feature context**: Read from FEATURE_DIR:
    - spec.md: Feature requirements and scope
-   - plan.md (if exists): Technical details, dependencies
+   - plan.md: Technical details, dependencies
    - tasks.md (if exists): Implementation tasks
 
    **Context Loading Strategy**:

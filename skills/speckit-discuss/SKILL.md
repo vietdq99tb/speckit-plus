@@ -1,11 +1,11 @@
 ---
 name: "speckit-discuss"
 description: "Interactive AI-to-User problem discovery, requirement shaping, and Socratic design trade-off dialogue for Spec Kit. Use when the user invokes /speckit-discuss or wants an AI agent to discuss, brainstorm, interview, or refine an idea, problem, or architectural change with them before (or between) /speckit-constitution, /speckit-specify, or /speckit-plan."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 ## User Input
@@ -103,14 +103,18 @@ Drive focused, high-signal turns until key decisions are resolved:
 Once aligned:
 
 1. **Ensure `.specify/` structure exists (Cross-Platform Auto-Bootstrap)**:
-   - If `.specify/` does not exist in the project root (and a project workspace is active), bootstrap Spec Kit using the shell matching the host OS (and `--integration` matching your agent if `specify` CLI is installed, defaulting to `agy`; if `specify` is not installed, simply create `.specify/discussions/` directly):
-     - **Windows (PowerShell)**:
+   - If `.specify/` does not exist in the project root (and a project workspace is active), bootstrap Spec Kit using the shell/runtime matching the host OS (and `--integration` matching your agent if `specify` CLI is installed, defaulting to `agy`; if `specify` is not installed, simply create `.specify/discussions/` directly):
+     - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
        ```powershell
        $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
        ```
      - **macOS / Linux (Bash / zsh)**:
        ```bash
        export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+       ```
+     - **Cross-Platform Python (shell-independent)**:
+       ```sh
+       specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
        ```
    - Ensure `.specify/discussions/` directory exists.
 2. **Write the Decision Brief & Update Feature Binding**:

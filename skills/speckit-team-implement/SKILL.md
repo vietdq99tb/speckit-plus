@@ -1,12 +1,12 @@
 ---
 name: "speckit-team-implement"
 description: "Upgraded multi-agent Teamwork implementation engine for Spec Kit. Preserves 100% of /speckit-implement checks (prerequisites, checklists gate, ignore files, constitution, extension hooks) while executing tasks.md via coordinated AI Agent Teamwork (Orchestrator + parallel Workers + independent Reviewer/Challenger). Use when the user invokes /speckit-team-implement or wants a team of agents to implement Spec Kit tasks."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
   source_base: "templates/commands/implement.md"
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 ## User Input
@@ -27,15 +27,10 @@ Execute `tasks.md` with **100% Spec Kit compliance** (`checklists/` gates, `cons
 ## Pre-Execution Checks (100% Parity with `speckit-implement`)
 
 1. **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
-   - If `.specify/` does not exist in the project root, initialize it using the shell matching the host OS:
-     - **Windows (PowerShell)**:
-       ```powershell
-       $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
-       ```
-     - **macOS / Linux (Bash / zsh)**:
-       ```bash
-       export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
-       ```
+   - If `.specify/` is absent in the project root, initialize it for the host OS (`--integration` matching your agent, default `agy`):
+     - **PowerShell** (`pwsh` 7+ recommended; Windows PowerShell 5.1 deprecated): `$env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps`
+     - **Bash / zsh**: `export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh`
+     - **Python (`--script py`)**: `specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py`
 
 2. **Check for extension hooks (`hooks.before_implement` and `hooks.before_team_implement`)**:
    - Check if `.specify/extensions.yml` exists in the project root.
@@ -75,15 +70,10 @@ Execute `tasks.md` with **100% Spec Kit compliance** (`checklists/` gates, `cons
 
 ### 1. Resolve Feature Prerequisites (Cross-Platform Script Resolution)
 
-Inspect `.specify/integration.json` (`"script"` field) or check which script directory exists under `.specify/scripts/`, then run once from repo root and parse `FEATURE_DIR` and `AVAILABLE_DOCS` (all paths absolute):
-- **PowerShell projects (`.specify/scripts/powershell/check-prerequisites.ps1`)**:
-  ```powershell
-  .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireTasks -IncludeTasks
-  ```
-- **Bash / POSIX projects (`.specify/scripts/bash/check-prerequisites.sh`)**:
-  ```bash
-  .specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks
-  ```
+Check `.specify/integration.json` (`"ps"`/`"sh"`/`"py"`) or `.specify/scripts/{powershell,bash,python}/`, run once from repo root, and parse `FEATURE_DIR` and `AVAILABLE_DOCS` (all paths absolute):
+- **PowerShell**: `.specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireTasks -IncludeTasks`
+- **Bash**: `.specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks`
+- **Python** (`python` on Windows if `python3` unavailable): `python3 .specify/scripts/python/check_prerequisites.py --json --require-tasks --include-tasks`
 If `tasks.md` is missing or incomplete, stop and instruct the user to run `/speckit-tasks` first.
 
 ### 2. Enforce Read-Only Checklists Gate
@@ -142,12 +132,7 @@ Use your host AI platform's subagent delegation tools as mapped in [teamwork-orc
    - `speckit-reviewer`: Independent code & spec auditor + adversarial challenger (permitted to run build/lint/test commands with bytecode emission disabled via `PYTHONDONTWRITEBYTECODE=1` and Python/pytest/ruff/mypy caches redirected to OS temp directories, strictly forbidden from editing source files, tests, or `tasks.md`).
 2. **Single-Writer & SHA-256 Non-Mutation Invariants (CRITICAL)**:
    - **Workers and Reviewers MUST NEVER modify `tasks.md` or `checklists/*.md`**.
-   - Before and immediately after `speckit-reviewer` runs, the Orchestrator captures and compares cryptographic **SHA-256 content hashes** (never summary-only status/diff-stat counters or file timestamps) across:
-     1. `FEATURE_DIR/tasks.md` and `FEATURE_DIR/checklists/*.md` (if present),
-     2. `HEAD` SHA (`git rev-parse --verify HEAD`, or `UNBORN` / `GIT|NONE`),
-     3. Serialized diff streams (`git diff --no-color <WAVE_BASE_SHA> HEAD`, working-tree `git diff --no-color`, and `git diff --cached --no-color`), and
-     4. Raw file bytes of every wave-touched, committed (`<WAVE_BASE_SHA>..HEAD`), staged, untracked (`git ls-files --others --exclude-standard`), or wave-scoped file (using a `MISSING` sentinel for absent/deleted files, plus full-file SHA-256 hashing and directory listing of all non-excluded files in non-Git folders).
-   - Any SHA-256 mismatch (including same-length in-place edits, edits to already-dirty files, deletions, or new unignored files) **fails non-mutation verification immediately**. See [teamwork-orchestration.md § 2.B](./references/teamwork-orchestration.md) for verified PowerShell 5.1+ and Bash snapshot commands.
+   - Before and immediately after `speckit-reviewer` runs, the Orchestrator captures and compares cryptographic **SHA-256 content hashes** (`Get-WaveReviewSnapshot` / `wave_review_snapshot` in [teamwork-orchestration.md § 2.B](./references/teamwork-orchestration.md)) across `tasks.md`, `checklists/*.md`, `HEAD`, serialized diff streams (`<WAVE_BASE_SHA>..HEAD`, working tree, staged), and raw bytes of all touched/untracked/scoped files (plus full non-excluded files in Non-Git folders). Any mismatch **fails non-mutation verification immediately**.
    - **ONLY the Orchestrator** marks `- [X] T###` in `tasks.md` after verification passes.
 
 ### 7. Execute Wave Loop (`Anchor -> Workers -> Integrate -> Reviewer Gate -> Fix Loop -> Checkpoint`)
@@ -165,7 +150,7 @@ For each Wave (recorded in `.specify/.team-implement-state.json` with `wave_id`,
    - **If starting a new wave**: Capture `WAVE_BASE_SHA` (`git rev-parse --verify HEAD`, or `null` if unborn `HEAD` or non-Git folder) BEFORE dispatching any worker, and persist the wave entry to `.specify/.team-implement-state.json` with `base_sha: WAVE_BASE_SHA`, `integrated_sha: null`, `status: "dispatched"`, `wave_files: [...]`, `worker_commits: {}`, `integrated_workers: []`, `verified_head_sha: null`, `verified_fingerprint: null`, `verified_uncommitted: null`, and `fix_round: 0`.
 1. **Dispatch Workers in Parallel**:
    - Launch all `speckit-worker` instances for the current wave in parallel.
-   - Every Worker Brief MUST be 100% self-contained (Task IDs, owned vs off-limits files, `plan.md` stack patterns, `spec.md` acceptance criteria, `data-model.md` constraints, `contracts/` schemas, `constitution.md` MUST rules, and local test command).
+   - Every Worker Brief MUST be 100% self-contained (Task IDs, owned vs off-limits files, `plan.md` stack patterns, `spec.md` acceptance criteria, canonical `data-model.md` `Entity.field` definitions & constraints cited in `tasks.md` — including type-encoded constraints — plus `contracts/` schemas, `constitution.md` MUST rules, and local test command).
 2. **Mandatory Per-Worker Integration & `"integrated"` Checkpoint**:
    - In `branch` / `git worktree` mode: integrate each worker branch one-by-one into the target workspace FIRST via `Invoke-WaveWorkerIntegration` / `integrate_wave_workers` (§ 4.4) — checking every branch against `HEAD` (`is-ancestor` + `git cherry -v` + verbatim `patch-id`), resolving shared barrel/router imports cleanly, halting with failing SHA + conflicted files on error, and persisting `integrated_workers` and `worker_commits` after EACH worker. Once all workers succeed, capture `INTEGRATED_SHA=$(git rev-parse HEAD)` and persist `status: "integrated"`.
    - In `inherit` mode: once workers finish, update `.specify/.team-implement-state.json` (`integrated_sha: null` or current `HEAD` if a sub-wave committed, `status: "integrated"`).

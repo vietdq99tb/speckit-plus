@@ -1033,9 +1033,87 @@ try {
     Assert-True $threwOther "v1.4.0: active running state for another feature throws unless -Reset is passed"
 
     # ------------------------------------------------------------------
-    # R6: Version 1.4.0, UTF-8 no-BOM LF encoding, installers, agy strict
+    # v1.5.0: Upstream Spec Kit v1.5.0 sync, BOM tolerance & bracketed paths
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] R6: Version 1.4.0, UTF-8 no-BOM LF, installers, agy validate --strict ==="
+    Write-Host "=== [PS1] v1.5.0: Core skills sync, BOM tolerance & bracketed-path tests ==="
+    $coreSkillChecks = @(
+        @{ Name = 'speckit-analyze';      Source = 'templates/commands/analyze.md';      PyScript = 'check_prerequisites.py --json --require-spec --require-tasks --include-tasks' },
+        @{ Name = 'speckit-checklist';    Source = 'templates/commands/checklist.md';    PyScript = 'check_prerequisites.py --json --require-spec --template checklist-template' },
+        @{ Name = 'speckit-clarify';      Source = 'templates/commands/clarify.md';      PyScript = 'check_prerequisites.py --json --paths-only' },
+        @{ Name = 'speckit-constitution'; Source = 'templates/commands/constitution.md'; PyScript = 'resolve_template.py constitution-template --json' },
+        @{ Name = 'speckit-converge';     Source = 'templates/commands/converge.md';     PyScript = 'check_prerequisites.py --json --require-spec --require-tasks --include-tasks' },
+        @{ Name = 'speckit-implement';    Source = 'templates/commands/implement.md';    PyScript = 'check_prerequisites.py --json --require-tasks --include-tasks' },
+        @{ Name = 'speckit-plan';         Source = 'templates/commands/plan.md';         PyScript = 'setup_plan.py --json' },
+        @{ Name = 'speckit-specify';      Source = 'templates/commands/specify.md';      PyScript = 'resolve_template.py spec-template --json' },
+        @{ Name = 'speckit-tasks';        Source = 'templates/commands/tasks.md';        PyScript = 'setup_tasks.py --json' }
+    )
+    foreach ($cs in $coreSkillChecks) {
+        $csText = [System.IO.File]::ReadAllText((Join-Path $RepoRoot ("skills\" + $cs.Name + "\SKILL.md")), $Utf8NoBom)
+        Assert-True ($csText -match 'author:\s*"github-spec-kit"' -and $csText -match ([regex]::Escape($cs.Source)) -and $csText -match 'version:\s*"1\.5\.0"') "v1.5.0(#5456): $($cs.Name) has metadata.version 1.5.0 provenance"
+        Assert-True ($csText -match '--script py' -and $csText -match ([regex]::Escape(".specify/scripts/python/$($cs.PyScript)"))) "v1.5.0: $($cs.Name) supports --script py ($($cs.PyScript))"
+        Assert-True ($csText -match 'Windows PowerShell 5\.1') "v1.5.0(#5788): $($cs.Name) documents PowerShell 5.1 deprecation / pwsh guidance"
+    }
+
+    $checklistMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-checklist\SKILL.md'), $Utf8NoBom)
+    Assert-True ($checklistMd -match 'check-prerequisites\.ps1 -Json -RequireSpec -Template checklist-template') "v1.5.0(#5785): speckit-checklist PS requires spec"
+    Assert-True ($checklistMd -match 'check-prerequisites\.sh --json --require-spec --template checklist-template') "v1.5.0(#5785): speckit-checklist Bash requires spec"
+    Assert-True ($checklistMd -match 'check_prerequisites\.py --json --require-spec --template checklist-template') "v1.5.0(#5785): speckit-checklist Python requires spec"
+    Assert-True ($checklistMd -match '(?m)^   - plan\.md: Technical details, dependencies$' -and $checklistMd -notmatch 'plan\.md \(if exists\)') "v1.5.0(#5785): speckit-checklist loads plan.md unconditionally"
+
+    $tasksMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-tasks\SKILL.md'), $Utf8NoBom)
+    Assert-True ($tasksMd -match 'Extract entities and constrained fields, including constraints encoded in field types') "v1.5.0(#5458): speckit-tasks extracts constrained fields"
+    Assert-True ($tasksMd -match 'Verify every constrained field has an explicit, resolving citation to `data-model\.md` and its `Entity\.field`') "v1.5.0(#5458): speckit-tasks validates resolving citations"
+    Assert-True ($tasksMd -match 'Use citations instead of duplicated constraint prose' -and $tasksMd -notmatch 'quote the constraint verbatim') "v1.5.0(#5458): speckit-tasks uses citation-first constraint rules"
+
+    $analyzeMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-analyze\SKILL.md'), $Utf8NoBom)
+    Assert-True ($analyzeMd -match 'DATA_MODEL = FEATURE_DIR/data-model\.md \(optional\)') "v1.5.0(#5458): speckit-analyze declares optional DATA_MODEL"
+    Assert-True ($analyzeMd -match 'Constrained-field inventory' -and $analyzeMd -match 'Field citation mapping') "v1.5.0(#5458): speckit-analyze builds constrained-field models"
+    Assert-True ($analyzeMd -match 'Constrained-Field Coverage \(when applicable\):') "v1.5.0(#5458): speckit-analyze includes Constrained-Field Coverage report table"
+    Assert-True ($analyzeMd -match 'missing/unresolved constrained-field citations \(Coverage\), or contradictory task constraints \(Inconsistency\)') "v1.5.0(#5458): speckit-analyze classifies field drift as HIGH"
+
+    $autoloopSkillMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-autoloop\SKILL.md'), $Utf8NoBom)
+    Assert-True ($teamSkillMd -match 'check_prerequisites\.py --json --require-tasks --include-tasks' -and $teamSkillMd -match 'Entity\.field') "v1.5.0: speckit-team-implement supports --script py and data-model.md Entity.field citations"
+    Assert-True ($autoloopSkillMd -match 'check_prerequisites\.py --json --require-spec --require-tasks --include-tasks' -and $autoloopSkillMd -match 'Entity\.field') "v1.5.0: speckit-autoloop supports --script py and data-model.md Entity.field citations"
+
+    # Functional UTF-8 BOM tolerance + bracketed path [v1.5] tests in PowerShell
+    $utf8WithBom = New-Object System.Text.UTF8Encoding($true)
+    $bomBracketDir = Join-Path $TempRoot 'proj[v1.5]'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $bomBracketDir 'specs\001'))
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $bomBracketDir 'src'))
+    [System.IO.File]::WriteAllText((Join-Path $bomBracketDir 'src\app.py'), "x = 1`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $bomBracketDir 'specs\001\tasks.md'), "## Phase 1: Setup`n- [ ] T001 Init`n", $utf8WithBom)
+    $wsBom = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $bomBracketDir
+    Assert-Equal $wsBom.max_phase_num 1 "v1.5.0(BOM+Bracket): Get-AutoloopWorkspaceStatus parses Phase 1 after UTF-8 BOM"
+    Assert-Equal ($wsBom.open_task_ids -join ',') 'T001' "v1.5.0(BOM+Bracket): Get-AutoloopWorkspaceStatus parses T001 in bracketed repo"
+
+    $stBracket = Join-Path $bomBracketDir '.specify\.autoloop-state.json'
+    $initBracket = Initialize-AutoloopState -StatePath $stBracket -FeatureDir 'specs/001' -TasksFile 'specs/001/tasks.md' -MaxIterations 3
+    Assert-Equal $initBracket.version '1.5.0' "v1.5.0(Bracket): Initialize-AutoloopState creates bracketed dir and writes version 1.5.0"
+    # Re-write state with UTF-8 BOM, then run Step-AutoloopState -> must succeed and write BOM-free UTF-8
+    $rawStBracket = [System.IO.File]::ReadAllText($stBracket, $Utf8NoBom)
+    [System.IO.File]::WriteAllText($stBracket, $rawStBracket, $utf8WithBom)
+    $decBom = Step-AutoloopState -StatePath $stBracket -ConvergeOutcome 'converged' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @() -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @()
+    Assert-Equal $decBom 'converged' "v1.5.0(BOM): Step-AutoloopState reads BOM state file cleanly"
+    $stBomBytes = [System.IO.File]::ReadAllBytes($stBracket)
+    Assert-True (-not ($stBomBytes.Length -ge 3 -and $stBomBytes[0] -eq 0xEF -and $stBomBytes[1] -eq 0xBB -and $stBomBytes[2] -eq 0xBF)) "v1.5.0(BOM): Step-AutoloopState rewrites BOM-free UTF-8"
+
+    # Bracketed path install.ps1 + BOM AGENTS.md test
+    $psInstBracket = Join-Path $TempRoot 'cfg[v1.5]'
+    & (Join-Path $RepoRoot 'install.ps1') -Target antigravity -ConfigRoot $psInstBracket | Out-Null
+    Assert-Equal ((Get-ChildItem -LiteralPath (Join-Path $psInstBracket 'skills') -Directory -Filter 'speckit-*').Count) 13 "v1.5.0(Bracket): install.ps1 installs all 13 skills into bracketed ConfigRoot"
+    $wsBracket = Join-Path $TempRoot 'ws[v1.5]'
+    [void][System.IO.Directory]::CreateDirectory($wsBracket)
+    [System.IO.File]::WriteAllText((Join-Path $wsBracket 'AGENTS.md'), "# User Rules`n", $utf8WithBom)
+    & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $wsBracket | Out-Null
+    $wsAgentsBytes = [System.IO.File]::ReadAllBytes((Join-Path $wsBracket 'AGENTS.md'))
+    Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.5.0(BOM+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
+    $wsAgentsText = $Utf8NoBom.GetString($wsAgentsBytes)
+    Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.5\.0') "v1.5.0(BOM+Bracket): install.ps1 workspace preserves user content and injects v1.5.0 bridge"
+
+    # ------------------------------------------------------------------
+    # R6: Version 1.5.0, UTF-8 no-BOM LF encoding, installers, agy strict
+    # ------------------------------------------------------------------
+    Write-Host "=== [PS1] R6: Version 1.5.0, UTF-8 no-BOM LF, installers, agy validate --strict ==="
     $allRepoFiles = Get-ChildItem -LiteralPath $RepoRoot -Recurse -File | Where-Object { $_.FullName -notmatch '\\\.git\\' }
     foreach ($rf in $allRepoFiles) {
         $bytes = [System.IO.File]::ReadAllBytes($rf.FullName)
@@ -1044,25 +1122,24 @@ try {
         $text = $Utf8NoBom.GetString($bytes)
         Assert-True (-not $text.Contains("`r")) "R6: File contains CR/CRLF: $($rf.FullName)"
         if ($rf.Name -ne 'Verify-SpecKitPlus.ps1' -and $rf.Name -ne 'verify_bash.sh') {
-            Assert-True ($text -notmatch '1\.3\.[012]') "R6: Stale 1.3.x reference found in $($rf.FullName)"
+            Assert-True ($text -notmatch '1\.3\.[012]' -and $text -notmatch '1\.4\.0') "R6: Stale 1.3.x/1.4.0 reference found in $($rf.FullName)"
         }
     }
 
     $pluginJson = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'plugin.json'), $Utf8NoBom)
-    $autoloopSkillMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-autoloop\SKILL.md'), $Utf8NoBom)
-    Assert-True ($pluginJson -match '"version":\s*"1\.4\.0"') "R6: plugin.json version is 1.4.0"
-    Assert-True ($agentsMd -match 'v1\.4\.0' -and $agentsMd -match '/speckit-autoloop') "R6: rules/AGENTS.md version is v1.4.0 and recommends /speckit-autoloop"
-    Assert-True ($discussMd -match 'version:\s*"1\.4\.0"') "R6: speckit-discuss version is 1.4.0"
-    Assert-True ($councilMd -match 'version:\s*"1\.4\.0"') "R6: speckit-council version is 1.4.0"
-    Assert-True ($teamSkillMd -match 'version:\s*"1\.4\.0"') "R6: speckit-team-implement version is 1.4.0"
-    Assert-True ($orchText -match 'v1\.4\.0' -and $orchText -match '"version":\s*"1\.4\.0"') "R6: teamwork-orchestration.md version is 1.4.0"
-    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.4\.0"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
-    Assert-True ($autoProtoText -match 'v1\.4\.0' -and $autoProtoText -match '"version":\s*"1\.4\.0"') "R6: autoloop-protocol.md version is 1.4.0"
+    Assert-True ($pluginJson -match '"version":\s*"1\.5\.0"') "R6: plugin.json version is 1.5.0"
+    Assert-True ($agentsMd -match 'v1\.5\.0' -and $agentsMd -match '/speckit-autoloop') "R6: rules/AGENTS.md version is v1.5.0 and recommends /speckit-autoloop"
+    Assert-True ($discussMd -match 'version:\s*"1\.5\.0"') "R6: speckit-discuss version is 1.5.0"
+    Assert-True ($councilMd -match 'version:\s*"1\.5\.0"') "R6: speckit-council version is 1.5.0"
+    Assert-True ($teamSkillMd -match 'version:\s*"1\.5\.0"') "R6: speckit-team-implement version is 1.5.0"
+    Assert-True ($orchText -match 'v1\.5\.0' -and $orchText -match '"version":\s*"1\.5\.0"') "R6: teamwork-orchestration.md version is 1.5.0"
+    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.5\.0"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
+    Assert-True ($autoProtoText -match 'v1\.5\.0' -and $autoProtoText -match '"version":\s*"1\.5\.0"') "R6: autoloop-protocol.md version is 1.5.0"
 
     $readmeEn = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.md'), $Utf8NoBom)
     $readmeVi = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.vi.md'), $Utf8NoBom)
-    Assert-True ($readmeEn -match 'v1\.4\.0' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '1\.4\.x' -and $readmeEn -match 'v1\.4\.5\+') "R6: README.md updates to v1.4.0, documents /speckit-autoloop, and preserves specify-cli 1.4.x / v1.4.5+"
-    Assert-True ($readmeVi -match 'v1\.4\.0' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match 'v1\.4\.5\+') "R6: README.vi.md updates to v1.4.0, documents /speckit-autoloop, and preserves specify-cli v1.4.5+"
+    Assert-True ($readmeEn -match 'v1\.5\.0' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '--script py' -and $readmeEn -match 'PowerShell 5\.1' -and $readmeEn -match 'Constrained-Field' -and $readmeEn -match '--require-spec') "R6: README.md updates to v1.5.0 and documents all Spec Kit v1.5.0 changes"
+    Assert-True ($readmeVi -match 'v1\.5\.0' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match '--script py' -and $readmeVi -match 'PowerShell 5\.1' -and $readmeVi -match 'Constrained-Field' -and $readmeVi -match '--require-spec') "R6: README.vi.md updates to v1.5.0 and documents all Spec Kit v1.5.0 changes"
 
     # Test install.ps1 against isolated temp -ConfigRoot (default 13 skills & -AddonOnly)
     $psInstFull = Join-Path $TempRoot 'ps_inst_full'
@@ -1070,7 +1147,7 @@ try {
     $fullSkillCount = (Get-ChildItem -LiteralPath (Join-Path $psInstFull 'skills') -Directory -Filter 'speckit-*').Count
     Assert-Equal $fullSkillCount 13 "R6: install.ps1 default installs 13 skills"
     $bridgeJson = [System.IO.File]::ReadAllText((Join-Path $psInstFull 'plugins\speckit-bridge\plugin.json'), $Utf8NoBom)
-    Assert-True ($bridgeJson -match '"version":\s*"1\.4\.0"') "R6: install.ps1 writes speckit-bridge version 1.4.0"
+    Assert-True ($bridgeJson -match '"version":\s*"1\.5\.0"') "R6: install.ps1 writes speckit-bridge version 1.5.0"
 
     $psInstAddon = Join-Path $TempRoot 'ps_inst_addon'
     New-Item -ItemType Directory -Force -Path (Join-Path $psInstAddon 'skills\speckit-specify') | Out-Null
@@ -1083,7 +1160,7 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-autoloop\SKILL.md')) "R6: install.ps1 -AddonOnly installs speckit-autoloop"
     Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-autoloop\references\autoloop-protocol.md')) "R6: install.ps1 -AddonOnly installs autoloop-protocol.md"
 
-    # Run Git Bash suite (tests Bash R1, R2, R3, R4, R5, v1.4.0 Autoloop, and install.sh)
+    # Run Git Bash suite (tests Bash R1, R2, R3, R4, R5, v1.4.0 Autoloop, v1.5.0 BOM, and install.sh)
     Write-Host "=== Running Git Bash test suite (tests/verify_bash.sh) ==="
     $bashTestUnix = (& $gitBash -lc "cygpath -u '$((Join-Path $RepoRoot 'tests\verify_bash.sh') -replace "'", "'\''")'").Trim()
     & $gitBash -lc "'$bashTestUnix'"
@@ -1097,7 +1174,7 @@ try {
     & $agyExe plugin validate --strict (Join-Path $psInstAddon 'plugins\speckit-bridge')
     Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp speckit-bridge"
 
-    Write-Host "`nALL SPECKIT PLUS v1.4.0 VERIFICATION CHECKS PASSED!"
+    Write-Host "`nALL SPECKIT PLUS v1.5.0 VERIFICATION CHECKS PASSED!"
 } finally {
     Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

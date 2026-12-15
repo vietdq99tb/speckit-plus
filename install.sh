@@ -72,7 +72,7 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "author": {
     "name": "vietdq99tb",
@@ -111,12 +111,12 @@ else
     fi
     python3 - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'PY'
 import pathlib, re, sys
-bridge = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
+bridge = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig").strip()
 target = pathlib.Path(sys.argv[2])
 start, end = "<!-- SPECKIT-PLUS-BRIDGE:START -->", "<!-- SPECKIT-PLUS-BRIDGE:END -->"
 block = f"{start}\n{bridge}\n{end}\n"
 if target.exists():
-    existing = target.read_text(encoding="utf-8")
+    existing = target.read_text(encoding="utf-8-sig")
     pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\r?\n?", re.S)
     if pat.search(existing):
         updated = pat.sub(lambda _: block, existing)
@@ -138,14 +138,14 @@ PY
     fi
     node - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'JS'
 const fs = require("fs");
-const bridge = fs.readFileSync(process.argv[2], "utf8").trim();
+const bridge = fs.readFileSync(process.argv[2], "utf8").replace(/^\uFEFF/, "").trim();
 const targetPath = process.argv[3];
 const start = "<!-- SPECKIT-PLUS-BRIDGE:START -->";
 const end = "<!-- SPECKIT-PLUS-BRIDGE:END -->";
 const block = `${start}\n${bridge}\n${end}\n`;
 let updated;
 if (fs.existsSync(targetPath)) {
-  const existing = fs.readFileSync(targetPath, "utf8");
+  const existing = fs.readFileSync(targetPath, "utf8").replace(/^\uFEFF/, "");
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pat = new RegExp(`${esc(start)}[\\s\\S]*?${esc(end)}\\r?\\n?`);
   if (pat.test(existing)) {
@@ -167,4 +167,4 @@ JS
   echo "[OK] Installed bridge rules block -> ${AGENTS_FILE}"
 fi
 
-echo "SpecKit Plus v1.4.0 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.5.0 installation complete for target '${TARGET}'!"

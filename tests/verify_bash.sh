@@ -1185,12 +1185,97 @@ mkdir -p "${AUTO_NODE_DIR}/git/specs/001/checklists" "${AUTO_NODE_DIR}/git/src" 
   run_autoloop_bash_suite "Bash(Node)" "${AUTO_NODE_DIR}"
 )
 
+echo "[Bash] Testing v1.5.0 UTF-8 BOM tolerance (Python + Node) across autoloop, teamwork, and install.sh..."
+BOM_DIR="${TMP_BASE}/bom_v150"
+mkdir -p "${BOM_DIR}/py/specs/001" "${BOM_DIR}/py/src" "${BOM_DIR}/py/.specify" "${BOM_DIR}/node/specs/001" "${BOM_DIR}/node/src" "${BOM_DIR}/node/.specify" "${BOM_DIR}/ws_py" "${BOM_DIR}/ws_node"
+
+run_bom_suite() {
+  local label="$1"
+  local base="$2"
+  local tasks_f="${base}/specs/001/tasks.md"
+  local auto_st="${base}/.specify/.autoloop-state.json"
+  local team_st="${base}/.specify/.team-implement-state.json"
+  printf 'x = 1\n' > "${base}/src/app.py"
+  # Write UTF-8 BOM (EF BB BF) at start of tasks.md (Phase 1 on line 1)
+  printf '\xef\xbb\xbf## Phase 1: Setup\n- [ ] T001 Init\n' > "${tasks_f}"
+  local ws_out
+  ws_out="$(autoloop_workspace_status "specs/001/tasks.md" "${base}")"
+  assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.max_phase_num + "|" + o.open_task_ids.join(","));' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
+
+  # Write UTF-8 BOM autoloop state, then step it -> must parse and emit version 1.5.0 without BOM
+  printf '\xef\xbb\xbf{"version":"1.5.0","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-15T00:00:00Z","history":[]}\n' > "${auto_st}"
+  assert_eq "$(autoloop_step_state "$auto_st" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: autoloop_step_state reads BOM state JSON"
+  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.5.0" "${label}: autoloop_step_state rewrites BOM-free version 1.5.0"
+
+  # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo
+  (
+    cd "${base}"
+    local tr_bom
+    tr_bom="$(capture_verified_trace "" "specs/001/tasks.md" "src/app.py")"
+    node - "$(host_path "$team_st")" "$tr_bom" <<'JS'
+const fs = require("fs");
+const [sp, trStr] = process.argv.slice(2);
+const tr = JSON.parse(trStr);
+const st = {
+  version: "1.5.0",
+  feature_dir: "specs/001",
+  tasks_file: "specs/001/tasks.md",
+  isolation_mode: "inherit",
+  updated_at: "2026-12-15T00:00:00Z",
+  waves: [{
+    wave_id: "wave-1",
+    task_ids: ["T001"],
+    base_sha: null,
+    integrated_sha: null,
+    status: "verified",
+    worker_branches: [],
+    worker_commits: {},
+    integrated_workers: [],
+    wave_files: tr.wave_files,
+    verified_head_sha: tr.verified_head_sha,
+    verified_fingerprint: tr.verified_fingerprint,
+    verified_uncommitted: tr.verified_uncommitted,
+    fix_round: 0,
+    updated_at: "2026-12-15T00:00:00Z"
+  }]
+};
+fs.writeFileSync(sp, "\uFEFF" + JSON.stringify(st, null, 2) + "\n", "utf8");
+JS
+    local res_bom
+    res_bom="$(resolve_verified_resume "$team_st" "wave-1" "specs/001/tasks.md")"
+    printf '%s\n' "$res_bom" | grep -q '"valid":true'
+  )
+}
+
+run_bom_suite "Bash(Python BOM)" "${BOM_DIR}/py"
+(
+  python3() { return 127; }
+  python() { return 127; }
+  run_bom_suite "Bash(Node BOM)" "${BOM_DIR}/node"
+)
+
+# BOM AGENTS.md test for install.sh (Python + Node paths)
+printf '\xef\xbb\xbf# Existing Rules\n' > "${BOM_DIR}/ws_py/AGENTS.md"
+"${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
+
+printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
+(
+  # Mask python3 via PATH shim containing no python3 so install.sh uses Node fallback
+  NO_PY_BIN="${TMP_BASE}/no_py_bin"
+  mkdir -p "${NO_PY_BIN}"
+  printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN}/python3"
+  chmod +x "${NO_PY_BIN}/python3"
+  PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
+)
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
+
 echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 13 skills & --addon-only)..."
 INST_FULL="${TMP_BASE}/inst_full"
 "${REPO_ROOT}/install.sh" --target antigravity --config-root "${INST_FULL}" >/dev/null
 skill_count_full="$(find "${INST_FULL}/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')"
 assert_eq "$skill_count_full" "13" "install.sh default installs all 13 skills"
-grep -q '"version": "1.4.0"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.5.0"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 
 INST_ADDON="${TMP_BASE}/inst_addon"
 mkdir -p "${INST_ADDON}/skills/speckit-specify"
@@ -1202,6 +1287,6 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 [ -d "${INST_ADDON}/skills/speckit-council" ]
 [ -d "${INST_ADDON}/skills/speckit-autoloop" ]
 [ -f "${INST_ADDON}/skills/speckit-autoloop/references/autoloop-protocol.md" ]
-grep -q '"version": "1.4.0"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.5.0"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 
 echo "[Bash] ALL BASH CHECKS PASSED!"

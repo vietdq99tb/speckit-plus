@@ -12,6 +12,13 @@ $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement", "speckit-autoloop")
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
+function Ensure-DirectoryLiteral {
+    param([Parameter(Mandatory = $true)][string]$DirPath)
+    if ([string]::IsNullOrWhiteSpace($DirPath)) { return }
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DirPath)
+    [void][System.IO.Directory]::CreateDirectory($resolved)
+}
+
 if ($IsWindows -or ($env:OS -eq 'Windows_NT')) {
     if (-not [string]::IsNullOrWhiteSpace($env:HOME) -and ($env:HOME -match '^[A-Za-z]:[\\/]')) {
         $EffectiveHome = $env:HOME
@@ -47,9 +54,9 @@ switch ($Target) {
     }
 }
 
-New-Item -ItemType Directory -Force -Path $SkillsDir | Out-Null
+Ensure-DirectoryLiteral $SkillsDir
 
-$SourceSkills = Get-ChildItem -Path (Join-Path $RepoRoot "skills") -Directory
+$SourceSkills = Get-ChildItem -LiteralPath (Join-Path $RepoRoot "skills") -Directory
 foreach ($skill in $SourceSkills) {
     if ($AddonOnly -and ($PlusSkills -notcontains $skill.Name)) {
         Write-Host "[SKIP] Core skill preserved: $($skill.Name)"
@@ -68,13 +75,13 @@ $BridgeSource = [System.IO.File]::ReadAllText((Join-Path $RepoRoot "rules\AGENTS
 
 if ($Target -in @("antigravity", "agy")) {
     $BridgePluginDir = Join-Path $BaseDir "plugins\speckit-bridge"
-    New-Item -ItemType Directory -Force -Path (Join-Path $BridgePluginDir "rules") | Out-Null
+    Ensure-DirectoryLiteral (Join-Path $BridgePluginDir "rules")
     $BridgeManifest = @'
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "author": {
     "name": "vietdq99tb",
@@ -90,13 +97,13 @@ if ($Target -in @("antigravity", "agy")) {
 }
 elseif ($Target -eq "claude") {
     $RulesDir = Join-Path $BaseDir "rules"
-    New-Item -ItemType Directory -Force -Path $RulesDir | Out-Null
+    Ensure-DirectoryLiteral $RulesDir
     [System.IO.File]::WriteAllText((Join-Path $RulesDir "speckit-bridge.md"), $BridgeSource, $Utf8NoBom)
     Write-Host "[OK] Installed Claude Code bridge rule -> $(Join-Path $RulesDir 'speckit-bridge.md')"
 }
 elseif ($Target -eq "cursor") {
     $RulesDir = Join-Path $BaseDir "rules"
-    New-Item -ItemType Directory -Force -Path $RulesDir | Out-Null
+    Ensure-DirectoryLiteral $RulesDir
     $MdcContent = "---`ndescription: SpecKit Plus Workflow Bridge Rules`nalwaysApply: true`n---`n`n" + $BridgeSource
     [System.IO.File]::WriteAllText((Join-Path $RulesDir "speckit-bridge.mdc"), $MdcContent, $Utf8NoBom)
     Write-Host "[OK] Installed Cursor bridge rule -> $(Join-Path $RulesDir 'speckit-bridge.mdc')"
@@ -104,7 +111,7 @@ elseif ($Target -eq "cursor") {
 else {
     # codex or workspace: upsert managed block in AGENTS.md
     $AgentsFile = if ($Target -eq "codex") { Join-Path $BaseDir "AGENTS.md" } else { Join-Path $WorkspacePath "AGENTS.md" }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AgentsFile) | Out-Null
+    Ensure-DirectoryLiteral (Split-Path -Parent $AgentsFile)
     $StartTag = "<!-- SPECKIT-PLUS-BRIDGE:START -->"
     $EndTag = "<!-- SPECKIT-PLUS-BRIDGE:END -->"
     $ManagedBlock = "$StartTag`n$($BridgeSource.Trim())`n$EndTag`n"
@@ -125,4 +132,4 @@ else {
     Write-Host "[OK] Installed bridge rules block -> $AgentsFile"
 }
 
-Write-Host "`nSpecKit Plus v1.4.0 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.5.0 installation complete for target '$Target'!"

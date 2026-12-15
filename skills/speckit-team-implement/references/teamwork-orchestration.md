@@ -1,4 +1,4 @@
-# Multi-Provider Teamwork Orchestration Protocol (`v1.4.0`)
+# Multi-Provider Teamwork Orchestration Protocol (`v1.5.0`)
 
 This reference defines specialist prompts, cross-OS SHA-256 non-mutation guards, cross-provider AI agent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`, `Copilot`), workspace isolation semantics (`inherit` vs `branch` vs `share` / `git worktree`), mandatory merge-before-review rules, and resumable wave state persistence.
 
@@ -23,7 +23,7 @@ This reference defines specialist prompts, cross-OS SHA-256 non-mutation guards,
 You are a Spec Kit Implementation Worker in a coordinated multi-agent engineering team.
 STRICT RULES:
 1. File Ownership Lock: ONLY create or modify files explicitly listed under "Owned Files" in your brief (unless running in your own dedicated isolated branch/worktree, in which case stay strictly within your assigned story scope and commit cleanly to your worker branch before finishing). NEVER modify tasks.md, checklists/*.md, spec.md, or plan.md.
-2. Spec & Constitution Fidelity: Implement every requirement, field constraint, error case, and contract exactly as specified in your brief. Never invent unrequested scope or violate Constitution MUST rules.
+2. Spec & Constitution Fidelity: Implement every requirement, canonical data-model.md Entity.field constraint cited in tasks.md (including constraints encoded in field types), error case, and contract exactly as specified in your brief. Never invent unrequested scope or violate Constitution MUST rules.
 3. TDD & Local Verification: If your brief includes test tasks, write tests first, confirm they fail/compile as expected, implement the code, and run the scoped test/lint commands until green.
 4. Structured Report: Return:
    - Completed Task IDs (e.g., T012, T013)
@@ -57,7 +57,7 @@ Verify the INTEGRATED workspace state directly:
 3. Cross-check implementation line-by-line against:
    - Assigned task descriptions & file paths
    - spec.md acceptance criteria & edge cases
-   - data-model.md field constraints (types, nullability, bounds, enums)
+   - data-model.md canonical Entity.field constraints cited in tasks.md (types, type-encoded bounds, nullability, lengths, enums, validation rules)
    - contracts/ schemas & error responses
    - .specify/memory/constitution.md MUST principles
 4. Output Verdict:
@@ -79,7 +79,7 @@ Reviewer test-env one-liners:
 
 #### Cross-OS SHA-256 Non-Mutation Snapshot Commands
 
-**PowerShell 5.1+ (`Get-WaveReviewSnapshot`)** — hashes raw `git diff` stdout bytes via `ProcessStartInfo` (avoiding `Out-String` CRLF/null coercion), supports `-ExcludeTasks` for `verified_fingerprint`, hashes all non-excluded files in `GIT|NONE`, and uses `-LiteralPath` + `-c core.quotepath=false` + `-z` for spaces/UTF-8 paths:
+**PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Get-WaveReviewSnapshot`)** — hashes raw `git diff` stdout bytes via `ProcessStartInfo` (avoiding `Out-String` CRLF/null coercion), supports `-ExcludeTasks` for `verified_fingerprint`, hashes all non-excluded files in `GIT|NONE`, and uses `-LiteralPath` + `-c core.quotepath=false` + `-z` for spaces/UTF-8 paths:
 ```powershell
 function Get-WaveReviewSnapshot {
     param(
@@ -417,7 +417,7 @@ wave_review_snapshot() {
 
 #### Wave Verified Trace Capture & Resume Validation (R1 — PS1 & Bash)
 
-**PowerShell 5.1+ (`Get-WaveVerifiedTrace`, `Test-WaveVerifiedTrace`, `Resolve-WaveVerifiedResume`)**:
+**PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Get-WaveVerifiedTrace`, `Test-WaveVerifiedTrace`, `Resolve-WaveVerifiedResume`)**:
 ```powershell
 function Get-WaveVerifiedTrace {
     param(
@@ -1121,7 +1121,7 @@ verify_verified_trace() {
   if [ "$rt" = "node" ]; then
     if ! meta="$(node - "$state_arg" "$wave_id" <<'JS'
 const fs = require("fs");
-const st = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const st = JSON.parse(fs.readFileSync(process.argv[2], "utf8").replace(/^\uFEFF/, ""));
 const w = (st.waves || []).find((x) => x.wave_id === process.argv[3]);
 if (!w) { console.error("Wave not found: " + process.argv[3]); process.exit(2); }
 const lines = [
@@ -1143,7 +1143,7 @@ JS
   else
     if ! meta="$("$rt" - "$state_arg" "$wave_id" <<'PY'
 import json, sys
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
+with open(sys.argv[1], "r", encoding="utf-8-sig") as fh:
     st = json.load(fh)
 w = next((x for x in st.get("waves", []) if x.get("wave_id") == sys.argv[2]), None)
 if w is None:
@@ -1218,7 +1218,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const [sp, wid, root, inGitStr, curJson] = process.argv.slice(2);
-const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const st = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
 const w = st.waves.find((x) => x.wave_id === wid);
 const cur = JSON.parse(curJson);
 const inGit = inGitStr === "1";
@@ -1266,7 +1266,7 @@ JS
         if ! cmp_res="$("$rt" - "$state_arg" "$wave_id" "$root_chk" "$in_git" "$cur_trace" <<'PY'
 import hashlib, json, os, sys
 sp, wid, root, in_git_s, cur_json = sys.argv[1:]
-with open(sp, "r", encoding="utf-8") as fh:
+with open(sp, "r", encoding="utf-8-sig") as fh:
     st = json.load(fh)
 w = next(x for x in st["waves"] if x["wave_id"] == wid)
 cur = json.loads(cur_json)
@@ -1351,7 +1351,7 @@ resolve_verified_resume() {
 const fs = require("fs");
 const [sp, wid, chkStr] = process.argv.slice(2);
 const chk = JSON.parse(chkStr);
-const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const st = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
 const w = (st.waves || []).find((x) => x.wave_id === wid);
 if (!w) process.exit(2);
 console.log(chk.downgrade_status || "integrated");
@@ -1371,7 +1371,7 @@ JS
 import json, sys
 sp, wid, chk_str = sys.argv[1:]
 chk = json.loads(chk_str)
-with open(sp, "r", encoding="utf-8") as fh:
+with open(sp, "r", encoding="utf-8-sig") as fh:
     st = json.load(fh)
 w = next((x for x in st.get("waves", []) if x.get("wave_id") == wid), None)
 if w is None:
@@ -1576,7 +1576,7 @@ EOF
 const fs = require("fs");
 const [sp, wid, chkStr, nowUtc, isDispStr, recStr] = process.argv.slice(2);
 const chk = JSON.parse(chkStr);
-const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const st = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
 const w = st.waves.find((x) => x.wave_id === wid);
 w.verified_head_sha = null;
 w.verified_fingerprint = null;
@@ -1610,7 +1610,7 @@ JS
 import json, sys
 sp, wid, chk_str, now_utc, is_disp_s, rec_str = sys.argv[1:]
 chk = json.loads(chk_str)
-with open(sp, "r", encoding="utf-8") as fh:
+with open(sp, "r", encoding="utf-8-sig") as fh:
     st = json.load(fh)
 w = next(x for x in st["waves"] if x["wave_id"] == wid)
 w["verified_head_sha"] = None
@@ -1677,7 +1677,7 @@ Understanding workspace modes accurately prevents both file-collision bugs and u
 ### 4.1 `.gitignore` Preflight (Mandatory in Git Repos)
 Run **before** writing `.specify/.team-implement-state.json` or creating `.specify/.worktrees/` so runtime metadata is never committed and never surfaces in `git ls-files --others --exclude-standard`. Both snippets untrack previously tracked paths (`git ls-files --error-unmatch` / `git rm -r --cached --ignore-unmatch`), check `git check-ignore -q` **before** appending to `.gitignore` (so repos that already ignore `.specify/` via a broader rule do not get redundant lines), handle missing `.gitignore` and missing EOF trailing newline (`\n`), and re-verify with `git check-ignore -q`:
 
-- **PowerShell 5.1+**:
+- **PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible)**:
   ```powershell
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
@@ -1744,7 +1744,7 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
 ### 4.2 Wave State Schema (`.specify/.team-implement-state.json`)
 ```json
 {
-  "version": "1.4.0",
+  "version": "1.5.0",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "isolation_mode": "branch",
@@ -1798,7 +1798,7 @@ When `.specify/.team-implement-state.json` exists on startup:
 
 ### 4.4 Per-Worker Integration & Idempotency Helpers (R1–R4 — PS1 & Bash)
 
-**PowerShell 5.1+ (`Invoke-WaveWorkerIntegration`)**:
+**PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Invoke-WaveWorkerIntegration`)**:
 ```powershell
 function Invoke-WaveWorkerIntegration {
     param(
@@ -2198,7 +2198,7 @@ integrate_wave_workers() {
 const fs = require("fs");
 let st;
 try {
-  st = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+  st = JSON.parse(fs.readFileSync(process.argv[2], "utf8").replace(/^\uFEFF/, ""));
 } catch (err) {
   console.error("Invalid JSON in state file: " + err.message);
   process.exit(2);
@@ -2221,7 +2221,7 @@ JS
     if ! meta="$("$rt" - "$state_arg" "$wave_id" <<'PY'
 import json, sys
 try:
-    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    with open(sys.argv[1], "r", encoding="utf-8-sig") as fh:
         st = json.load(fh)
 except Exception as exc:
     print(f"Invalid JSON in state file: {exc}", file=sys.stderr)
@@ -2524,7 +2524,7 @@ EOF
       if ! node - "$state_arg" "$wave_id" "$branch" "$cur_head" "$now_utc" "$commits_nl" <<'JS'
 const fs = require("fs");
 const [sp, wid, branch, headSha, nowUtc, commitsStr] = process.argv.slice(2);
-const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const st = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
 const w = st.waves.find((x) => x.wave_id === wid);
 w.integrated_workers = w.integrated_workers || [];
 if (!w.integrated_workers.includes(branch)) w.integrated_workers.push(branch);
@@ -2543,7 +2543,7 @@ JS
       if ! "$rt" - "$state_arg" "$wave_id" "$branch" "$cur_head" "$now_utc" "$commits_nl" <<'PY'
 import json, sys
 sp, wid, branch, head_sha, now_utc, commits_str = sys.argv[1:]
-with open(sp, "r", encoding="utf-8") as fh:
+with open(sp, "r", encoding="utf-8-sig") as fh:
     st = json.load(fh)
 w = next(x for x in st["waves"] if x["wave_id"] == wid)
 iw = w.setdefault("integrated_workers", [])
@@ -2575,7 +2575,7 @@ PY
     if ! node - "$state_arg" "$wave_id" "$cur_head" "$now_final" "$active_branches_nl" <<'JS'
 const fs = require("fs");
 const [sp, wid, headSha, nowUtc, activeStr] = process.argv.slice(2);
-const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const st = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
 const w = st.waves.find((x) => x.wave_id === wid);
 const active = activeStr.split(/\r?\n/).filter(Boolean);
 const oldWc = w.worker_commits || {};
@@ -2599,7 +2599,7 @@ JS
     if ! "$rt" - "$state_arg" "$wave_id" "$cur_head" "$now_final" "$active_branches_nl" <<'PY'
 import json, sys
 sp, wid, head_sha, now_utc, active_str = sys.argv[1:]
-with open(sp, "r", encoding="utf-8") as fh:
+with open(sp, "r", encoding="utf-8-sig") as fh:
     st = json.load(fh)
 w = next(x for x in st["waves"] if x["wave_id"] == wid)
 active = [b for b in active_str.splitlines() if b]

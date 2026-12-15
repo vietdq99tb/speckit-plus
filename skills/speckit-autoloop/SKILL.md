@@ -1,11 +1,11 @@
 ---
 name: "speckit-autoloop"
 description: "Closed-loop autonomous Spec Kit controller that alternates running /speckit-implement (or /speckit-team-implement with --team) and /speckit-converge until the feature reaches '✅ Converged' or a safety circuit-breaker triggers. Use when the user invokes /speckit-autoloop or asks to alternate/loop implement and converge automatically until converged."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py) and multi-agent compatible (Antigravity, Codex CLI, Claude Code, Cursor, Copilot)"
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 ## User Input
@@ -53,14 +53,18 @@ repeating automatically until the feature reaches **`✅ Converged`** (`0` actio
 ## Pre-Execution Checks
 
 1. **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
-   - If `.specify/` does not exist in the project root, initialize it using the shell matching the host OS:
-     - **Windows (PowerShell)**:
+   - If `.specify/` does not exist in the project root, initialize it using the shell/runtime matching the host OS:
+     - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
        ```powershell
        $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
        ```
      - **macOS / Linux (Bash / zsh)**:
        ```bash
        export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+       ```
+     - **Cross-Platform Python (shell-independent)**:
+       ```sh
+       specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
        ```
 
 2. **Check for extension pre-hooks (`hooks.before_autoloop`)**:
@@ -79,7 +83,7 @@ repeating automatically until the feature reaches **`✅ Converged`** (`0` actio
 
 ### 1. Resolve Feature Prerequisites (Cross-Platform Script Resolution)
 
-Inspect `.specify/integration.json` (`"script"` field) or check `.specify/scripts/powershell/` vs `.specify/scripts/bash/`, then run once from repo root and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS` (all paths absolute):
+Inspect `.specify/integration.json` (`"script"` field, i.e. `"ps"` vs `"sh"` vs `"py"`) or check `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/`, then run once from repo root and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS` (all paths absolute):
 - **PowerShell projects**:
   ```powershell
   .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks
@@ -87,6 +91,10 @@ Inspect `.specify/integration.json` (`"script"` field) or check `.specify/script
 - **Bash / POSIX projects**:
   ```bash
   .specify/scripts/bash/check-prerequisites.sh --json --require-spec --require-tasks --include-tasks
+  ```
+- **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+  ```sh
+  python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --require-tasks --include-tasks
   ```
 Derive absolute paths:
 - `SPEC = FEATURE_DIR/spec.md`
@@ -138,7 +146,7 @@ For each iteration `k`:
 3. **Execute Open `- [ ]` Tasks**:
    - Dispatch `hooks.before_implement` (plus `hooks.before_team_implement` when `impl_mode == "team"`) from `.specify/extensions.yml` using standard Spec Kit hook rules.
    - **If `impl_mode == "single"` (Default)**:
-     - Load `tasks.md`, `plan.md`, `spec.md`, and optional context (`data-model.md`, `contracts/`, `research.md`, `discussion.md`, `quickstart.md`, `constitution.md`).
+     - Load `tasks.md`, `plan.md`, `spec.md`, and optional context (`data-model.md` for canonical `Entity.field` constraints cited in `tasks.md`, `contracts/`, `research.md`, `discussion.md`, `quickstart.md`, `constitution.md`).
      - Execute every unchecked `- [ ]` task following `/speckit-implement` rules strictly: phase-by-phase order, TDD (tests before implementation), file-based coordination, constitution compliance, and running build/lint/test validation.
      - Skip any task whose sole purpose is deleting pre-existing `unrequested` user code without explicit user consent (leave it unchecked and record why so Circuit Breaker 1 can ask the user).
      - Mark every genuinely completed and verified task as `- [X]` in `tasks.md`.

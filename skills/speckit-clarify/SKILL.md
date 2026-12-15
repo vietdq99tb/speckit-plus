@@ -1,10 +1,11 @@
 ---
 name: "speckit-clarify"
 description: "Identify underspecified areas in the current feature spec by asking up to 5 highly targeted clarification questions and encoding answers back into the spec."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/clarify.md"
+  version: "1.5.0"
 ---
 
 
@@ -19,14 +20,18 @@ You **MUST** consider the user input before proceeding (if not empty).
 ## Pre-Execution Checks
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
-- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell/runtime matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
     ```powershell
     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
     ```
   - **macOS / Linux (Bash / zsh)**:
     ```bash
     export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
+  - **Cross-Platform Python (shell-independent)**:
+    ```sh
+    specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
     ```
 
 **Check for extension hooks (before clarification)**:
@@ -71,7 +76,7 @@ Note: This clarification workflow is expected to run (and be completed) BEFORE i
 
 Execution steps:
 
-1. Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run from repo root **once** (combined `--json --paths-only` / `-Json -PathsOnly` mode):
+1. Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"` vs `"py"`) or check whether `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/` exists (matching the host OS if multiple exist), then run from repo root **once** (combined `--json --paths-only` / `-Json -PathsOnly` mode):
    - **PowerShell projects**:
      ```powershell
      .specify/scripts/powershell/check-prerequisites.ps1 -Json -PathsOnly
@@ -79,6 +84,10 @@ Execution steps:
    - **Bash / POSIX projects**:
      ```bash
      .specify/scripts/bash/check-prerequisites.sh --json --paths-only
+     ```
+   - **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+     ```sh
+     python3 .specify/scripts/python/check_prerequisites.py --json --paths-only
      ```
    Parse minimal JSON payload fields:
    - `FEATURE_DIR`

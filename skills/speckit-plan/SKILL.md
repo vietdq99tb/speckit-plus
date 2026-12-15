@@ -1,10 +1,11 @@
 ---
 name: "speckit-plan"
 description: "Execute the implementation planning workflow using the plan template to generate design artifacts."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/plan.md"
+  version: "1.5.0"
 ---
 
 
@@ -19,14 +20,18 @@ You **MUST** consider the user input before proceeding (if not empty).
 ## Pre-Execution Checks
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
-- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell/runtime matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
     ```powershell
     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
     ```
   - **macOS / Linux (Bash / zsh)**:
     ```bash
     export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
+  - **Cross-Platform Python (shell-independent)**:
+    ```sh
+    specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
     ```
 
 **Check for extension hooks (before planning)**:
@@ -65,7 +70,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Outline
 
-1. **Setup**: Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run from repo root and parse JSON for `FEATURE_SPEC`, `IMPL_PLAN`, `FEATURE_DIR`, `BRANCH`:
+1. **Setup**: Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"` vs `"py"`) or check whether `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/` exists (matching the host OS if multiple exist), then run from repo root and parse JSON for `FEATURE_SPEC`, `IMPL_PLAN`, `FEATURE_DIR`, `BRANCH`:
    - **PowerShell projects**:
      ```powershell
      .specify/scripts/powershell/setup-plan.ps1 -Json
@@ -73,6 +78,10 @@ You **MUST** consider the user input before proceeding (if not empty).
    - **Bash / POSIX projects**:
      ```bash
      .specify/scripts/bash/setup-plan.sh --json
+     ```
+   - **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+     ```sh
+     python3 .specify/scripts/python/setup_plan.py --json
      ```
    For single quotes in Bash/POSIX args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 

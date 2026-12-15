@@ -1,10 +1,11 @@
 ---
 name: "speckit-specify"
 description: "Create or update the feature specification from a natural language feature description."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/specify.md"
+  version: "1.5.0"
 ---
 
 
@@ -19,14 +20,18 @@ You **MUST** consider the user input before proceeding (if not empty). If `$ARGU
 ## Pre-Execution Checks
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
-- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell/runtime matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
     ```powershell
     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
     ```
   - **macOS / Linux (Bash / zsh)**:
     ```bash
     export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
+  - **Cross-Platform Python (shell-independent)**:
+    ```sh
+    specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
     ```
 
 **Check for extension hooks (before specification)**:
@@ -102,7 +107,7 @@ Given that feature description, do this:
       - If `branch_numbering` was used (and `feature_numbering` was absent), emit a one-line warning: "⚠️ `branch_numbering` in init-options.json is deprecated. Rename to `feature_numbering`."
 
    **Create the directory and spec file**:
-   - Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run from the repository root and parse `TEMPLATE_CONTENT` as the active `spec-template`:
+   - Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"` vs `"py"`) or check whether `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/` exists (matching the host OS if multiple exist), then run from the repository root and parse `TEMPLATE_CONTENT` as the active `spec-template`:
      - **PowerShell projects**:
        ```powershell
        .specify/scripts/powershell/resolve-template.ps1 spec-template -Json
@@ -110,6 +115,10 @@ Given that feature description, do this:
      - **Bash / POSIX projects**:
        ```bash
        .specify/scripts/bash/resolve-template.sh spec-template --json
+       ```
+     - **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+       ```sh
+       python3 .specify/scripts/python/resolve_template.py spec-template --json
        ```
      The shared resolver composes project overrides, preset layers, and extension layers over the core template, including `append`, `prepend`, and `wrap` strategies. If it fails, stop and report the resolution error; do not continue with only one contributing template layer.
    - Create `SPECIFY_FEATURE_DIRECTORY`:

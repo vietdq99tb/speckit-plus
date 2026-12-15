@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.4.0`)
+# SpecKit Plus (`v1.5.0`)
 
 > 🌐 **Ngôn ngữ / Language:** [English](./README.md) | **Tiếng Việt**
 
@@ -6,7 +6,7 @@
 
 ---
 
-## Điểm nhấn cốt lõi ở bản `v1.4.0`
+## Điểm nhấn cốt lõi ở bản `v1.5.0`
 
 1. **Thảo luận Socratic & Hội đồng Phản biện Đa Agent ở đầu phễu (`/speckit-discuss` & `/speckit-council`):**
    - Khảo sát mã nguồn thực tế, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `spec.md` hay `plan.md`.
@@ -23,6 +23,12 @@
 4. **Vòng lặp Khép kín Tự động Implement ↔ Converge (`/speckit-autoloop`):**
    - Tự động luân phiên **Pha A** (`/speckit-implement` mặc định, hoặc thêm cờ `--team` để chạy `/speckit-team-implement`) và **Pha B** (`/speckit-converge` kiểm toán độc lập + chống nối trùng task `- [ ]` đang mở) cho tới khi đạt **`✅ Converged`** (`0` lỗ hổng và `0` task mở).
    - Lưu trạng thái khôi phục tại `.specify/.autoloop-state.json` (kèm kiểm tra `.gitignore`), kiểm tra cổng `checklists/` một lần duy nhất trước Vòng 1, tự động bỏ qua Pha A ở Vòng 1 nếu `tasks.md` đã `[X]` hết để chạy thẳng `/speckit-converge`, và bảo vệ bằng 4 cầu chì an toàn: `human_decision_required` (không bao giờ tự xóa mã nguồn `unrequested` khi chưa hỏi người dùng), `stalled_no_progress` (đối chiếu mã băm SHA-256 `code_fingerprint` + tiến độ checkbox), `repeated_findings_oscillation` và `max_iterations_reached` (mặc định `5` vòng, tùy chỉnh bằng `--max-iterations <N>`).
+5. **Đồng bộ đầy đủ GitHub Spec Kit `v1.5.0` (Upstream `v1.4.1`–`v1.5.0`):**
+   - **Trích dẫn ràng buộc trường chuẩn từ `data-model.md` & Phân tích sai lệch:** `/speckit-tasks` trích dẫn trực tiếp `data-model.md` cùng `Entity.field` (bao gồm ràng buộc gắn trong kiểu dữ liệu) thay vì sao chép nguyên văn ràng buộc chưa đổi; `/speckit-analyze` kiểm tra bảng bao phủ `Constrained-Field Coverage` và gắn mức `HIGH` cho trích dẫn thiếu/không phân giải được hoặc ràng buộc mâu thuẫn (upstream `#5458`); `/speckit-team-implement` và `/speckit-autoloop` truyền & đối chiếu đầy đủ ràng buộc `Entity.field` giữa Worker và Reviewer.
+   - **Bắt buộc có `spec.md` trước khi tạo checklist:** `/speckit-checklist` bật cờ `-RequireSpec` / `--require-spec` trên cả PowerShell, Bash và Python, đồng thời nạp `plan.md` như tài liệu ngữ cảnh bắt buộc (upstream `#5785`).
+   - **Nguồn gốc phiên bản cho Skill (`metadata.version`):** Toàn bộ 9 skill cốt lõi được gắn `metadata.version: "1.5.0"` song hành cùng `metadata.author` và `metadata.source` (upstream `#5456`).
+   - **Hỗ trợ đủ 3 môi trường script (`ps` / `sh` / `py`) & Sẵn sàng PowerShell 7+ (`pwsh`):** Mọi skill tự động nhận diện `.specify/scripts/powershell/`, `.specify/scripts/bash/` và `.specify/scripts/python/` (`--script py`), đồng thời cập nhật cảnh báo ngừng hỗ trợ Windows PowerShell 5.1 ở bản minor kế tiếp của Spec Kit (upstream `#5662`, `#5788`, `#5789`).
+   - **Chống lỗi UTF-8 BOM & Đường dẫn chứa dấu ngoặc vuông `[...]`:** Các bộ cài đặt (`install.ps1` / `install.sh`) cùng các hàm helper Bash/PowerShell trong orchestration và autoloop đọc an toàn tệp có UTF-8 BOM và xử lý chính xác đường dẫn chứa `[...]` trên Windows mà vẫn xuất UTF-8 không BOM chuẩn LF.
 
 ---
 
@@ -54,26 +60,32 @@ flowchart TD
 
 ## Danh sách Thành phần
 
-### 1. Bộ mở rộng SpecKit Plus (`v1.4.0`)
-| Thành phần | Vai trò & Nâng cấp trong `v1.4.0` |
+### 1. Bộ mở rộng SpecKit Plus (`v1.5.0`)
+| Thành phần | Vai trò & Nâng cấp trong `v1.5.0` |
 | :--- | :--- |
 | **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo & `constitution.md`; lưu chỉ mục `index.json`, ghi đường dẫn lưu cụ thể ở Mục 7 và gắn `<FEATURE_DIR>/discussion.md`. |
 | **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor), ghi đường dẫn cụ thể ở Mục 7. |
-| **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`, chụp `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD`, kiểm tra toàn vẹn bằng **SHA-256**, lưu/khôi phục trạng thái `.specify/.team-implement-state.json` (kèm kiểm tra `.gitignore`) và kiểm định độc lập bởi `speckit-reviewer`. |
-| **`/speckit-autoloop`** | Bộ điều khiển vòng lặp khép kín luân phiên chạy `/speckit-implement` (mặc định, hoặc `/speckit-team-implement` với `--team`) và `/speckit-converge` độc lập đến khi đạt `✅ Converged`, có lưu trạng thái `.specify/.autoloop-state.json`, theo dõi `code_fingerprint` SHA-256 và 4 cầu chì chống lặp vô hạn. |
+| **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`/`.py`, truyền & kiểm định ràng buộc chuẩn `data-model.md` `Entity.field`, chụp `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD`, kiểm tra toàn vẹn bằng **SHA-256**, lưu/khôi phục trạng thái `.specify/.team-implement-state.json` (kèm kiểm tra `.gitignore`) và kiểm định độc lập bởi `speckit-reviewer`. |
+| **`/speckit-autoloop`** | Bộ điều khiển vòng lặp khép kín luân phiên chạy `/speckit-implement` (mặc định, hoặc `/speckit-team-implement` với `--team`) và `/speckit-converge` độc lập đến khi đạt `✅ Converged`, hỗ trợ `.ps1`/`.sh`/`.py`, lưu trạng thái `.specify/.autoloop-state.json`, theo dõi `code_fingerprint` SHA-256 và 4 cầu chì chống lặp vô hạn. |
 | **`rules/AGENTS.md`** | Cầu nối tự động: phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge` và gợi ý song song `/speckit-implement`, `/speckit-team-implement` và `/speckit-autoloop`. |
 
-### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh`)
-Đóng gói kèm bản chuẩn UTF-8 **không BOM** của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge`), hỗ trợ **song song `.ps1` (Windows PowerShell) và `.sh` (macOS/Linux/Git Bash)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
-> **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.4.5+`) và muốn `specify init` tự quản lý 9 skill lõi theo bản mới nhất của GitHub, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 4 skill Plus + Cầu nối!
+### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh` / `.py`)
+Đóng gói kèm bản chuẩn UTF-8 **không BOM** của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — đồng bộ chuẩn **`specify-cli v1.5.0`** với `metadata.version: "1.5.0"`, trích dẫn ràng buộc `data-model.md` ở `tasks`/`analyze` và `checklist --require-spec`), hỗ trợ **đồng thời `.ps1` (PowerShell), `.sh` (macOS/Linux/Git Bash) và `.py` (Python)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
+> **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.5.0+`) và muốn `specify init` tự quản lý 9 skill lõi theo bản mới nhất của GitHub, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 4 skill Plus + Cầu nối!
 
 ---
 
 ## Yêu cầu Tiên quyết
 
 ```bash
-uv tool install specify-cli --from git+https://github.com/github/spec-kit.git
+# Cài mới hoặc nâng cấp Specify CLI lên bản v1.5.0+
+uv tool install specify-cli --force --from git+https://github.com/github/spec-kit.git@v1.5.0
 ```
+
+> **Lưu ý PowerShell trên Windows (Spec Kit `v1.5.0`):** Windows PowerShell 5.1 (`powershell.exe`) vẫn chạy được ở bản `v1.5.0` nhưng đã được đánh dấu **deprecated** — kể từ bản minor kế tiếp của Spec Kit, **PowerShell 7 trở lên (`pwsh`)** sẽ là yêu cầu bắt buộc cho các script `.ps1` (hoặc bạn có thể dùng `--script py` độc lập shell). Để cài song song PowerShell 7 trên Windows:
+> ```powershell
+> winget install --id Microsoft.PowerShell --source winget
+> ```
 
 ---
 

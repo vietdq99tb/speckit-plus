@@ -1,10 +1,11 @@
 ---
 name: "speckit-constitution"
 description: "Create or update the project constitution from interactive or provided principle inputs."
-compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash); requires spec-kit project structure with .specify/ directory"
+compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecated], macOS/Linux Bash, or Python --script py); requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/constitution.md"
+  version: "1.5.0"
 ---
 
 
@@ -38,14 +39,18 @@ and commands read the constitution at runtime and are not modified here.
 ## Pre-Execution Checks
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
-- If `.specify/` does not exist in the project root, automatically initialize it using the shell matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell)**:
+- If `.specify/` does not exist in the project root, automatically initialize it using the shell/runtime matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
+  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
     ```powershell
     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
     ```
   - **macOS / Linux (Bash / zsh)**:
     ```bash
     export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
+    ```
+  - **Cross-Platform Python (shell-independent)**:
+    ```sh
+    specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
     ```
 
 **Check for extension hooks (before constitution update)**:
@@ -90,7 +95,7 @@ preset/template resolution stack.
 
 Follow this execution flow:
 
-1. Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"`) or check whether `.specify/scripts/powershell/` vs `.specify/scripts/bash/` exists (matching the host OS if both exist), then run from the repository root and parse `TEMPLATE_CONTENT` as the active template:
+1. Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"` vs `"py"`) or check whether `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/` exists (matching the host OS if multiple exist), then run from the repository root and parse `TEMPLATE_CONTENT` as the active template:
    - **PowerShell projects**:
      ```powershell
      .specify/scripts/powershell/resolve-template.ps1 constitution-template -Json
@@ -98,6 +103,10 @@ Follow this execution flow:
    - **Bash / POSIX projects**:
      ```bash
      .specify/scripts/bash/resolve-template.sh constitution-template --json
+     ```
+   - **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+     ```sh
+     python3 .specify/scripts/python/resolve_template.py constitution-template --json
      ```
    - The shared resolver applies project overrides, composing preset layers, and extension layers
      before the core template fallback. It MUST succeed before continuing.

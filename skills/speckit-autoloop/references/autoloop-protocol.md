@@ -1,4 +1,4 @@
-# Closed-Loop Implement ↔ Converge Protocol (`v1.4.0`)
+# Closed-Loop Implement ↔ Converge Protocol (`v1.5.0`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), and deterministic circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.4.0",
+  "version": "1.5.0",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -45,7 +45,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 Run once before creating `.specify/.autoloop-state.json` when inside a Git repository. Include `.specify/.team-implement-state.json` and `.specify/.worktrees/` whenever `--team` (`impl_mode = "team"`) is active.
 
-- **PowerShell 5.1+**:
+- **PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible)**:
   ```powershell
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
@@ -125,7 +125,7 @@ Run once before creating `.specify/.autoloop-state.json` when inside a Git repos
 
 Computes open/checked task IDs, highest `T###` and `Phase N` numbers, and a deterministic SHA-256 `code_fingerprint` that **excludes** `tasks.md`, sibling `checklists/`, `.specify/.autoloop-state.json`, `.specify/.team-implement-state.json`, `.specify/.worktrees/`, and standard cache/dependency directories. Editing only `tasks.md` or loop state files never mutates `code_fingerprint`, while editing, staging, committing, creating, or deleting application/test code always mutates `code_fingerprint`.
 
-### PowerShell 5.1+ (`Get-AutoloopWorkspaceStatus`)
+### PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Get-AutoloopWorkspaceStatus`)
 
 ```powershell
 function Get-AutoloopWorkspaceStatus {
@@ -421,7 +421,7 @@ const openIds = [];
 const checkedIds = [];
 let maxTaskNum = 0;
 let maxPhaseNum = 0;
-const lines = fs.readFileSync(tasksFull, "utf8").split(/\r?\n/);
+const lines = fs.readFileSync(tasksFull, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/);
 for (let i = 0; i < lines.length; i++) {
   const line = lines[i];
   const lineNum = i + 1;
@@ -595,7 +595,7 @@ if not os.path.isfile(tasks_full):
 
 open_ids, checked_ids = [], []
 max_task_num, max_phase_num = 0, 0
-with open(tasks_full, "r", encoding="utf-8") as fh:
+with open(tasks_full, "r", encoding="utf-8-sig") as fh:
     raw = fh.read()
 for idx, line in enumerate(re.split(r"\r?\n", raw), start=1):
     m = re.match(r"^\s*-\s*\[ \]\s*(.*)$", line)
@@ -746,7 +746,7 @@ PY
 6. **Circuit Breaker 4 (`max_iterations_reached`)**: when `current_iteration >= max_iterations` -> set `status = "halted"`, `halt_reason = "max_iterations_reached"`, return `"halt:max_iterations_reached"`.
 7. **Continue**: increment `current_iteration += 1`, set `status = "running"`, `halt_reason = null`, return `"continue"`.
 
-### PowerShell 5.1+ (`Initialize-AutoloopState`, `Step-AutoloopState`)
+### PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Initialize-AutoloopState`, `Step-AutoloopState`)
 
 ```powershell
 function Initialize-AutoloopState {
@@ -772,7 +772,7 @@ function Initialize-AutoloopState {
 
     $parent = Split-Path -Parent $StatePath
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
-        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        [void][System.IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($parent))
     }
 
     if ((Test-Path -LiteralPath $StatePath -PathType Leaf) -and (-not $Reset)) {
@@ -791,7 +791,7 @@ function Initialize-AutoloopState {
                 $curIter = 1
             }
             $resumed = [ordered]@{
-                version           = '1.4.0'
+                version           = '1.5.0'
                 feature_dir       = $normFeature
                 tasks_file        = $normTasks
                 impl_mode         = $ImplMode
@@ -809,7 +809,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version           = '1.4.0'
+        version           = '1.5.0'
         feature_dir       = $normFeature
         tasks_file        = $normTasks
         impl_mode         = $ImplMode
@@ -934,7 +934,7 @@ function Step-AutoloopState {
 
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $updated = [ordered]@{
-        version           = '1.4.0'
+        version           = '1.5.0'
         feature_dir       = [string]$st.feature_dir
         tasks_file        = [string]$st.tasks_file
         impl_mode         = [string]$st.impl_mode
@@ -1021,7 +1021,7 @@ const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 fs.mkdirSync(path.dirname(path.resolve(sp)), { recursive: true });
 
 if (fs.existsSync(sp) && !reset) {
-  const ex = JSON.parse(fs.readFileSync(sp, "utf8"));
+  const ex = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
   const exFeat = normRel(ex.feature_dir);
   const exStatus = String(ex.status || "");
   if (exFeat !== normFeat && exStatus === "running") {
@@ -1035,7 +1035,7 @@ if (fs.existsSync(sp) && !reset) {
       curIter = hist.length + 1;
     }
     const resumed = {
-      version: "1.4.0",
+      version: "1.5.0",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1053,7 +1053,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.4.0",
+  version: "1.5.0",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1096,7 +1096,7 @@ now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:
 os.makedirs(os.path.dirname(os.path.abspath(sp)), exist_ok=True)
 
 if os.path.isfile(sp) and not reset:
-    with open(sp, "r", encoding="utf-8") as fh:
+    with open(sp, "r", encoding="utf-8-sig") as fh:
         ex = json.load(fh)
     ex_feat = norm_rel(ex.get("feature_dir", ""))
     ex_status = str(ex.get("status", ""))
@@ -1109,7 +1109,7 @@ if os.path.isfile(sp) and not reset:
         if ex_status == "halted" and ex.get("halt_reason") == "max_iterations_reached" and max_iter > len(hist):
             cur_iter = len(hist) + 1
         resumed = {
-            "version": "1.4.0",
+            "version": "1.5.0",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1127,7 +1127,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.4.0",
+    "version": "1.5.0",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1197,7 +1197,7 @@ if (!fs.existsSync(sp)) {
   console.error(`State file not found: ${sp}`);
   process.exit(1);
 }
-const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const st = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
 const cleanArr = (raw) => (Array.isArray(raw) ? raw : []).map((x) => String(x || "").trim()).filter(Boolean);
 const ob = cleanArr(JSON.parse(obStr));
 const oai = cleanArr(JSON.parse(oaiStr));
@@ -1275,7 +1275,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.4.0",
+  version: "1.5.0",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1304,7 +1304,7 @@ if not os.path.isfile(sp):
     sys.stderr.write(f"State file not found: {sp}\n")
     sys.exit(1)
 
-with open(sp, "r", encoding="utf-8") as fh:
+with open(sp, "r", encoding="utf-8-sig") as fh:
     st = json.load(fh)
 
 def clean_arr(raw):
@@ -1383,7 +1383,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.4.0",
+    "version": "1.5.0",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
