@@ -119,7 +119,7 @@ Inspect `.specify/integration.json` (`integration_settings.<integration>.script`
   ```bash
   .specify/scripts/bash/check-prerequisites.sh --json --require-spec --require-tasks --include-tasks
   ```
-- **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+- **Python projects (`--script py`)** *(prefer `.venv/Scripts/python.exe` or `.venv/bin/python` if present; on Windows use `python` to avoid the Store `python3` alias stub, on macOS/Linux use `python3`)*:
   ```sh
   python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --require-tasks --include-tasks
   ```

@@ -16,7 +16,7 @@
    - `/speckit-specify` phân giải thống nhất biến `CANDIDATE_BRIEF` (đường dẫn chỉ định trong `$ARGUMENTS` → mục mới nhất có `feature_directory: null` trong `index.json` → `latest.md`), nhận diện chủ sở hữu cho cả `<feature_dir>/discussion.md` và đối chiếu SHA-256/nội dung/tiêu đề+timestamp (ưu tiên khớp chính xác đường dẫn/`feature_directory`), chấp nhận mô tả rút từ biên bản khi `$ARGUMENTS` rỗng, chèn Mục 1–5 (loại Mục 6 & `Council Debate Summary`), sao chép sang `<FEATURE_DIR>/discussion.md` và cập nhật `index.json` (bảo toàn `feature_directory` của tính năng gốc và thêm mới mục riêng khi tái sử dụng biên bản đã gắn tính năng).
    - Dù bạn bàn Tính năng A ➔ chuyển sang bàn Tính năng B ➔ mở cửa sổ chat mới chạy `/speckit-plan` cho Tính năng A, hệ thống vẫn nạp chính xác biên bản của Tính năng A theo 3 tầng ưu tiên (`<FEATURE_DIR>/discussion.md` → khớp `feature_directory` chuẩn hóa trong `index.json` → `latest.md` chưa gắn tính năng và khớp chủ đề `spec.md`) mà không bị trộn lẫn.
 3. **Thực thi Đa Agent Bền vững & Kiểm chứng Toàn vẹn (`/speckit-team-implement`):**
-   - Tương thích đa agent (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`) và tự động nhận diện cả script `.ps1` (Windows) lẫn `.sh` (macOS/Linux).
+   - Tương thích đa agent (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`) và tự động nhận diện cả 3 môi trường script `.ps1` (Windows), `.sh` (macOS/Linux) và `.py` (`--script py`).
    - Phân tách rõ 2 tầng cô lập không gian làm việc: **Chế độ mặc định khác file (`inherit`)** và **Chế độ tách nhánh/worktree cô lập (`branch` / `git worktree`)** kèm quy tắc bắt buộc **Orchestrator phải tích hợp (merge) thay đổi về nhánh chính trước khi `speckit-reviewer` kiểm định tổng thể**.
    - Ghi nhận `WAVE_BASE_SHA` (`git rev-parse HEAD`) trước mỗi wave, truyền `git diff <WAVE_BASE_SHA> HEAD` (kèm `git diff` working tree và file untracked qua `git ls-files --others --exclude-standard` ở chế độ `inherit`) cho `speckit-reviewer` (cấu hình `PYTHONDONTWRITEBYTECODE=1` và cache tạm), đồng thời đối chiếu **mã băm SHA-256** nội dung file, diff, `tasks.md` và toàn bộ file nguồn ngoài cache ở thư mục Non-Git (`GIT|NONE`) để chống chỉnh sửa ngầm.
    - Lưu trạng thái từng đợt (`dispatched | integrated | verified | completed`) vào `.specify/.team-implement-state.json` (kèm `worker_commits`/`integrated_workers`, kiểm tra lại toàn bộ commit worker đối với `HEAD`, bảo vệ `--abort` theo sở hữu wave + xung đột chưa phân giải, đối chiếu `git merge-base --is-ancestor` + `git cherry -v` + `git patch-id --verbatim` giữ khoảng trắng, báo lỗi xung đột tường minh, và kiểm tra dấu vết `verified_fingerprint` + `verified_head_sha` + `verified_uncommitted` trước khi đánh `[X]`); kết hợp nhánh `open_tasks_pending` ở `/speckit-converge` giữ nguyên `tasks.md` 0-byte mà không báo nhầm `Converged`.
@@ -112,7 +112,7 @@ cd speckit-plus
 
 ### Trên macOS / Linux / Windows Git Bash (Bash)
 
-Hoạt động trên macOS, Linux và Windows Git Bash (tự động dự phòng sang `node` nếu hệ thống chưa có `python3` khi dùng `--target codex` hoặc `--target workspace`).
+Hoạt động trên macOS, Linux và Windows Git Bash (dùng `python3` hoặc `python` [Python 3] và tự động dự phòng sang `node` nếu hệ thống chưa có Python 3 khi dùng `--target codex` hoặc `--target workspace`).
 
 ```bash
 git clone https://github.com/vietdq99tb/speckit-plus.git

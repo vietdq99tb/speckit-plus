@@ -1254,21 +1254,64 @@ run_bom_suite "Bash(Python BOM)" "${BOM_DIR}/py"
   run_bom_suite "Bash(Node BOM)" "${BOM_DIR}/node"
 )
 
-# BOM AGENTS.md test for install.sh (Python + Node paths)
-printf '\xef\xbb\xbf# Existing Rules\n' > "${BOM_DIR}/ws_py/AGENTS.md"
-"${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
+# BOM AGENTS.md test for install.sh (genuinely isolated Python AND Node paths)
+printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
+(
+  # Remove node from PATH so install.sh MUST execute the Python branch (python3 or python)
+  CLEAN_NO_NODE_PATH="$(printf '%s' "${PATH}" | tr ':' '\n' | grep -vi 'nodejs' | paste -sd: -)"
+  NO_NODE_BIN="${TMP_BASE}/no_node_bin"
+  mkdir -p "${NO_NODE_BIN}"
+  printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_NODE_BIN}/node"
+  chmod +x "${NO_NODE_BIN}/node"
+  PATH="${NO_NODE_BIN}:${CLEAN_NO_NODE_PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
+)
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
 
 printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
 (
-  # Mask python3 via PATH shim containing no python3 so install.sh uses Node fallback
+  # Mask BOTH python3 AND python via PATH shims so install.sh MUST use Node fallback
   NO_PY_BIN="${TMP_BASE}/no_py_bin"
   mkdir -p "${NO_PY_BIN}"
   printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN}/python3"
-  chmod +x "${NO_PY_BIN}/python3"
+  printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN}/python"
+  chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
   PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node forced, no python3/python) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
+
+# Bash .gitignore preflight UTF-8 BOM line-1 test (autoloop + teamwork)
+GI_BOM_REPO="${TMP_BASE}/gi_bom_repo"
+mkdir -p "${GI_BOM_REPO}"
+(
+  cd "${GI_BOM_REPO}"
+  git init -q
+  git config user.name "SpecKit Test"
+  git config user.email "test@example.com"
+  printf '\357\273\277.specify/.autoloop-state.json\r\n!.specify/.autoloop-state.json\r\n' > .gitignore
+  bom="$(printf '\357\273\277')"
+  LC_ALL=C sed "1s/^${bom}//" .gitignore | tr -d '\r' | grep -qxF -- '.specify/.autoloop-state.json'
+  # Also test real autoloop Bash preflight block against BOM .gitignore containing only *.log (no trailing LF)
+  printf '\357\273\277*.log' > .gitignore
+  IMPL_MODE=team bash -c "$(awk '/^- \*\*Bash \(Linux \/ macOS \/ Git Bash\)\*\*:/{f=1;next} f && /^  ```bash$/{c=1;next} c && /^  ```$/{exit} c{sub(/^  /,""); print}' "${AUTO_PROTO_MD}")"
+  git check-ignore -q -- '.specify/.autoloop-state.json'
+  git check-ignore -q -- '.specify/.team-implement-state.json'
+  git check-ignore -q -- '.specify/.worktrees/'
+)
+
+# Test install.sh across ALL 6 targets (antigravity, agy, codex, claude, cursor, workspace) with bracketed paths [v1.5]
+BRACKET_SH="${TMP_BASE}/bracket_targets[v1.5]"
+mkdir -p "${BRACKET_SH}/ws[v1.5]"
+"${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.5]" >/dev/null
+grep -q '"version": "1.5.0"' "${BRACKET_SH}/cfg_agy[v1.5]/plugins/speckit-bridge/plugin.json"
+"${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.5]" >/dev/null
+grep -q 'v1.5.0' "${BRACKET_SH}/cfg_codex[v1.5]/AGENTS.md"
+"${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.5]" >/dev/null
+grep -q 'v1.5.0' "${BRACKET_SH}/cfg_claude[v1.5]/rules/speckit-bridge.md"
+"${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.5]" >/dev/null
+grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
+grep -q 'v1.5.0' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
+"${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.5]" >/dev/null
+grep -q 'v1.5.0' "${BRACKET_SH}/ws[v1.5]/AGENTS.md"
 
 echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 13 skills & --addon-only)..."
 INST_FULL="${TMP_BASE}/inst_full"

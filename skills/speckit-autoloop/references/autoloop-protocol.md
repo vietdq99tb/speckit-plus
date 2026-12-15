@@ -106,7 +106,8 @@ Run once before creating `.specify/.autoloop-state.json` when inside a Git repos
         fi
         if ! git check-ignore -q -- "$entry" 2>/dev/null; then
           touch .gitignore
-          if ! tr -d '\r' < .gitignore | grep -qxF -- "$entry"; then
+          bom="$(printf '\357\273\277')"
+          if ! LC_ALL=C sed "1s/^${bom}//" .gitignore | tr -d '\r' | grep -qxF -- "$entry"; then
             if [ -s .gitignore ] && [ -n "$(tail -c 1 .gitignore)" ]; then
               printf '\n' >> .gitignore
             fi
@@ -132,7 +133,7 @@ function Get-AutoloopWorkspaceStatus {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$TasksPath,
-        [string]$RepoRoot = (Get-Location).Path,
+        [string]$RepoRoot = (Get-Location).ProviderPath,
         [switch]$AsJson
     )
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -177,7 +178,7 @@ function Get-AutoloopWorkspaceStatus {
         return [pscustomobject]@{ ExitCode = $proc.ExitCode; Bytes = $ms.ToArray(); StdErr = $errTask }
     }
 
-    $rootFull = [System.IO.Path]::GetFullPath($RepoRoot)
+    $rootFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepoRoot)
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -337,7 +338,8 @@ function Get-AutoloopWorkspaceStatus {
         code_fingerprint = $fpHash
     }
     if ($AsJson) {
-        return ($result | ConvertTo-Json -Depth 10 -Compress)
+        $json = $result | ConvertTo-Json -Depth 10 -Compress
+        return [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
     }
     return [pscustomobject]$result
 }
@@ -351,12 +353,12 @@ autoloop_workspace_status() {
   local repo_root="${2:-$(pwd)}"
 
   local rt="" rt_is_win=0
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     rt="python3"
     if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
       rt_is_win=1
     fi
-  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     rt="python"
     if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
       rt_is_win=1
@@ -770,13 +772,14 @@ function Initialize-AutoloopState {
     $normTasks = Normalize-PathRel $TasksFile
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 
-    $parent = Split-Path -Parent $StatePath
+    $stateFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+    $parent = Split-Path -Parent $stateFull
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
-        [void][System.IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($parent))
+        [void][System.IO.Directory]::CreateDirectory($parent)
     }
 
-    if ((Test-Path -LiteralPath $StatePath -PathType Leaf) -and (-not $Reset)) {
-        $existing = [System.IO.File]::ReadAllText($StatePath, $utf8NoBom) | ConvertFrom-Json
+    if ((Test-Path -LiteralPath $stateFull -PathType Leaf) -and (-not $Reset)) {
+        $existing = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
         $existingFeat = Normalize-PathRel ([string]$existing.feature_dir)
         $existingStatus = [string]$existing.status
         if ($existingFeat -cne $normFeature -and $existingStatus -ceq 'running') {
@@ -803,7 +806,7 @@ function Initialize-AutoloopState {
                 history           = [object[]]@($hist)
             }
             $jsonOut = (($resumed | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
-            [System.IO.File]::WriteAllText($StatePath, $jsonOut, $utf8NoBom)
+            [System.IO.File]::WriteAllText($stateFull, $jsonOut, $utf8NoBom)
             return [pscustomobject]$resumed
         }
     }
@@ -821,7 +824,7 @@ function Initialize-AutoloopState {
         history           = [object[]]@()
     }
     $jsonOut = (($fresh | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
-    [System.IO.File]::WriteAllText($StatePath, $jsonOut, $utf8NoBom)
+    [System.IO.File]::WriteAllText($stateFull, $jsonOut, $utf8NoBom)
     return [pscustomobject]$fresh
 }
 
@@ -840,11 +843,12 @@ function Step-AutoloopState {
     if (@('converged', 'tasks_appended', 'open_tasks_pending') -notcontains $ConvergeOutcome) {
         throw "INVALID_CONVERGE_OUTCOME: unsupported outcome '$ConvergeOutcome'"
     }
-    if (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+    $stateFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+    if (-not (Test-Path -LiteralPath $stateFull -PathType Leaf)) {
         throw "State file not found: $StatePath"
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $st = [System.IO.File]::ReadAllText($StatePath, $utf8NoBom) | ConvertFrom-Json
+    $st = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
 
     $ob = @($OpenBefore | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $oai = @($OpenAfterImplement | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -946,7 +950,7 @@ function Step-AutoloopState {
         history           = [object[]]@($histList.ToArray())
     }
     $jsonOut = (($updated | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
-    [System.IO.File]::WriteAllText($StatePath, $jsonOut, $utf8NoBom)
+    [System.IO.File]::WriteAllText($stateFull, $jsonOut, $utf8NoBom)
     return $decision
 }
 ```
@@ -970,12 +974,12 @@ autoloop_init_state() {
   local max_iterations="${pos_args[4]:-5}"
 
   local rt="" rt_is_win=0
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     rt="python3"
     if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
       rt_is_win=1
     fi
-  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     rt="python"
     if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
       rt_is_win=1
@@ -1160,12 +1164,12 @@ autoloop_step_state() {
   local sigs_json="${8:?Missing finding_sigs_json}"
 
   local rt="" rt_is_win=0
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     rt="python3"
     if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
       rt_is_win=1
     fi
-  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     rt="python"
     if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
       rt_is_win=1

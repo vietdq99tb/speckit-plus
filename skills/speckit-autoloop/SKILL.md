@@ -83,7 +83,7 @@ repeating automatically until the feature reaches **`✅ Converged`** (`0` actio
 
 ### 1. Resolve Feature Prerequisites (Cross-Platform Script Resolution)
 
-Inspect `.specify/integration.json` (`"script"` field, i.e. `"ps"` vs `"sh"` vs `"py"`) or check `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/`, then run once from repo root and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS` (all paths absolute):
+Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"` vs `"py"`) or check `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/`, then run once from repo root and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS` (all paths absolute):
 - **PowerShell projects**:
   ```powershell
   .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks
@@ -92,7 +92,7 @@ Inspect `.specify/integration.json` (`"script"` field, i.e. `"ps"` vs `"sh"` vs 
   ```bash
   .specify/scripts/bash/check-prerequisites.sh --json --require-spec --require-tasks --include-tasks
   ```
-- **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+- **Python projects (`--script py`)** *(prefer `.venv/Scripts/python.exe` or `.venv/bin/python` if present; on Windows use `python` to avoid the Store `python3` alias stub, on macOS/Linux use `python3`)*:
   ```sh
   python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --require-tasks --include-tasks
   ```
@@ -100,6 +100,7 @@ Derive absolute paths:
 - `SPEC = FEATURE_DIR/spec.md`
 - `PLAN = FEATURE_DIR/plan.md`
 - `TASKS = FEATURE_DIR/tasks.md`
+- `DATA_MODEL = FEATURE_DIR/data-model.md` (optional — canonical `Entity.field` constraints)
 - `CONSTITUTION = .specify/memory/constitution.md` (if present and not an unfilled template)
 
 If `spec.md`, `plan.md`, or `tasks.md` is missing, **STOP** immediately with an actionable message naming `/speckit-specify`, `/speckit-plan`, or `/speckit-tasks`.
@@ -162,8 +163,8 @@ For each iteration `k`:
 
 1. **Anti-Confirmation-Bias Independent Audit (CRITICAL)**:
    - Never rely on `[X]` checkboxes or Phase A's summary as evidence.
-   - **When your runtime supports subagent delegation** (e.g., `invoke_subagent` with `research` or a dedicated read-only auditor in Antigravity, read-only `Task` in Claude Code, etc.), spawn a **fresh-context read-only Convergence Auditor subagent** with absolute paths to `SPEC`, `PLAN`, `TASKS`, `CONSTITUTION`, and the repo root, instructing it to inspect live code/tests on disk and return structured findings without modifying any files. Verify its findings before deciding `tasks.md` updates.
-   - **On single-agent runtimes without subagents**, explicitly re-read `spec.md`, `plan.md`, `tasks.md`, `constitution.md`, and the actual implementation/test files on disk from scratch before classifying findings.
+   - **When your runtime supports subagent delegation** (e.g., `invoke_subagent` with `research` or a dedicated read-only auditor in Antigravity, read-only `Task` in Claude Code, etc.), spawn a **fresh-context read-only Convergence Auditor subagent** with absolute paths to `SPEC`, `PLAN`, `TASKS`, `DATA_MODEL` (if present), `CONSTITUTION`, and the repo root, instructing it to inspect live code/tests on disk (including canonical `data-model.md` `Entity.field` constraints cited in `tasks.md`) and return structured findings without modifying any files. Verify its findings before deciding `tasks.md` updates.
+   - **On single-agent runtimes without subagents**, explicitly re-read `spec.md`, `plan.md`, `tasks.md`, `data-model.md` (if present), `constitution.md`, and the actual implementation/test files on disk from scratch before classifying findings.
 2. **Execute Full `/speckit-converge` Protocol**:
    - Dispatch `hooks.before_converge` from `.specify/extensions.yml`.
    - Build the Intent Inventory (`FR-###`, buildable `SC-###`, `US#/AC#`, `plan.md` decisions/touch-points, `constitution.md` MUST/SHOULD rules) and Code-Scope Map.

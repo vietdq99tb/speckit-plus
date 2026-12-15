@@ -4,7 +4,7 @@ param(
     [ValidateSet("antigravity", "agy", "codex", "claude", "cursor", "workspace")]
     [string]$Target = "antigravity",
     [string]$ConfigRoot = "",
-    [string]$WorkspacePath = (Get-Location).Path
+    [string]$WorkspacePath = (Get-Location).ProviderPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,11 +12,23 @@ $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement", "speckit-autoloop")
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
+function Resolve-LiteralProviderPath {
+    param([Parameter(Mandatory = $true)][string]$PathArg)
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PathArg)
+}
+
 function Ensure-DirectoryLiteral {
     param([Parameter(Mandatory = $true)][string]$DirPath)
     if ([string]::IsNullOrWhiteSpace($DirPath)) { return }
-    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DirPath)
+    $resolved = Resolve-LiteralProviderPath $DirPath
     [void][System.IO.Directory]::CreateDirectory($resolved)
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ConfigRoot)) {
+    $ConfigRoot = Resolve-LiteralProviderPath $ConfigRoot
+}
+if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+    $WorkspacePath = Resolve-LiteralProviderPath $WorkspacePath
 }
 
 if ($IsWindows -or ($env:OS -eq 'Windows_NT')) {

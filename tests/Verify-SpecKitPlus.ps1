@@ -1073,9 +1073,18 @@ try {
 
     $autoloopSkillMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-autoloop\SKILL.md'), $Utf8NoBom)
     Assert-True ($teamSkillMd -match 'check_prerequisites\.py --json --require-tasks --include-tasks' -and $teamSkillMd -match 'Entity\.field') "v1.5.0: speckit-team-implement supports --script py and data-model.md Entity.field citations"
-    Assert-True ($autoloopSkillMd -match 'check_prerequisites\.py --json --require-spec --require-tasks --include-tasks' -and $autoloopSkillMd -match 'Entity\.field') "v1.5.0: speckit-autoloop supports --script py and data-model.md Entity.field citations"
+    Assert-True ($autoloopSkillMd -match 'check_prerequisites\.py --json --require-spec --require-tasks --include-tasks' -and $autoloopSkillMd -match 'Entity\.field' -and $autoloopSkillMd -match 'integration_settings\.<integration>\.script' -and $autoloopSkillMd -match 'DATA_MODEL = FEATURE_DIR/data-model\.md') "v1.5.0: speckit-autoloop supports --script py, integration_settings schema, and data-model.md Entity.field citations"
 
-    # Functional UTF-8 BOM tolerance + bracketed path [v1.5] tests in PowerShell
+    # Explicit 24,000-byte skill body cap check across all 13 skills (Antigravity strict validation guard)
+    foreach ($skillDir in (Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'skills') -Directory)) {
+        $skText = [System.IO.File]::ReadAllText((Join-Path $skillDir.FullName 'SKILL.md'), $Utf8NoBom)
+        $fmMatch = [regex]::Match($skText, '(?s)^---\n.*?\n---\n(.*)$')
+        Assert-True $fmMatch.Success "v1.5.0: $($skillDir.Name)/SKILL.md has valid YAML frontmatter"
+        $bodyBytes = $Utf8NoBom.GetByteCount($fmMatch.Groups[1].Value)
+        Assert-True ($bodyBytes -lt 24000) "v1.5.0: $($skillDir.Name) body size ($bodyBytes B) must be < 24000 B"
+    }
+
+    # Functional UTF-8 BOM tolerance + bracketed path [v1.5] + relative path after Push-Location tests
     $utf8WithBom = New-Object System.Text.UTF8Encoding($true)
     $bomBracketDir = Join-Path $TempRoot 'proj[v1.5]'
     [void][System.IO.Directory]::CreateDirectory((Join-Path $bomBracketDir 'specs\001'))
@@ -1086,29 +1095,149 @@ try {
     Assert-Equal $wsBom.max_phase_num 1 "v1.5.0(BOM+Bracket): Get-AutoloopWorkspaceStatus parses Phase 1 after UTF-8 BOM"
     Assert-Equal ($wsBom.open_task_ids -join ',') 'T001' "v1.5.0(BOM+Bracket): Get-AutoloopWorkspaceStatus parses T001 in bracketed repo"
 
-    $stBracket = Join-Path $bomBracketDir '.specify\.autoloop-state.json'
-    $initBracket = Initialize-AutoloopState -StatePath $stBracket -FeatureDir 'specs/001' -TasksFile 'specs/001/tasks.md' -MaxIterations 3
-    Assert-Equal $initBracket.version '1.5.0' "v1.5.0(Bracket): Initialize-AutoloopState creates bracketed dir and writes version 1.5.0"
-    # Re-write state with UTF-8 BOM, then run Step-AutoloopState -> must succeed and write BOM-free UTF-8
-    $rawStBracket = [System.IO.File]::ReadAllText($stBracket, $Utf8NoBom)
-    [System.IO.File]::WriteAllText($stBracket, $rawStBracket, $utf8WithBom)
-    $decBom = Step-AutoloopState -StatePath $stBracket -ConvergeOutcome 'converged' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @() -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @()
-    Assert-Equal $decBom 'converged' "v1.5.0(BOM): Step-AutoloopState reads BOM state file cleanly"
-    $stBomBytes = [System.IO.File]::ReadAllBytes($stBracket)
-    Assert-True (-not ($stBomBytes.Length -ge 3 -and $stBomBytes[0] -eq 0xEF -and $stBomBytes[1] -eq 0xBB -and $stBomBytes[2] -eq 0xBF)) "v1.5.0(BOM): Step-AutoloopState rewrites BOM-free UTF-8"
+    # Upstream PR #5417: -AsJson escapes non-ASCII characters as ASCII \uXXXX
+    $nonAsciiTasks = Join-Path $bomBracketDir 'specs\001\tasks_vi.md'
+    $viLabel = "$([char]0x0110)$([char]0x0103)ng nh$([char]0x1EAD)p"
+    [System.IO.File]::WriteAllText($nonAsciiTasks, "## Phase 1: $viLabel`n- [ ] T001 $viLabel`n- [ ] No ID $viLabel`n", $Utf8NoBom)
+    $wsJsonAscii = Get-AutoloopWorkspaceStatus -TasksPath $nonAsciiTasks -RepoRoot $bomBracketDir -AsJson
+    Assert-True ($wsJsonAscii -notmatch '[^\x00-\x7F]') "v1.5.0(#5417): Get-AutoloopWorkspaceStatus -AsJson emits pure 7-bit ASCII JSON"
+    Assert-Equal (($wsJsonAscii | ConvertFrom-Json).open_count) 2 "v1.5.0(#5417): ASCII JSON round-trips cleanly via ConvertFrom-Json"
+    # Verify non-ASCII actually appears in a serialized field via ConvertTo-AsciiJson escaping (open_task_ids or direct check)
+    $viTaskPath = Join-Path $bomBracketDir "specs\001\tasks_$viLabel.md"
+    [System.IO.File]::WriteAllText($viTaskPath, "- [ ] $viLabel`n", $Utf8NoBom)
+    $wsJsonAscii2 = Get-AutoloopWorkspaceStatus -TasksPath $viTaskPath -RepoRoot $bomBracketDir -AsJson
+    Assert-True ($wsJsonAscii2 -notmatch '[^\x00-\x7F]') "v1.5.0(#5417): non-ASCII task path produces pure 7-bit ASCII JSON"
 
-    # Bracketed path install.ps1 + BOM AGENTS.md test
-    $psInstBracket = Join-Path $TempRoot 'cfg[v1.5]'
-    & (Join-Path $RepoRoot 'install.ps1') -Target antigravity -ConfigRoot $psInstBracket | Out-Null
-    Assert-Equal ((Get-ChildItem -LiteralPath (Join-Path $psInstBracket 'skills') -Directory -Filter 'speckit-*').Count) 13 "v1.5.0(Bracket): install.ps1 installs all 13 skills into bracketed ConfigRoot"
-    $wsBracket = Join-Path $TempRoot 'ws[v1.5]'
-    [void][System.IO.Directory]::CreateDirectory($wsBracket)
-    [System.IO.File]::WriteAllText((Join-Path $wsBracket 'AGENTS.md'), "# User Rules`n", $utf8WithBom)
-    & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $wsBracket | Out-Null
-    $wsAgentsBytes = [System.IO.File]::ReadAllBytes((Join-Path $wsBracket 'AGENTS.md'))
-    Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.5.0(BOM+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
-    $wsAgentsText = $Utf8NoBom.GetString($wsAgentsBytes)
-    Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.5\.0') "v1.5.0(BOM+Bracket): install.ps1 workspace preserves user content and injects v1.5.0 bridge"
+    # Relative StatePath / RepoRoot after Push-Location inside bracketed cwd proj[v1.5]
+    Push-Location -LiteralPath $bomBracketDir
+    try {
+        $wsRel = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot '.'
+        Assert-Equal ($wsRel.open_task_ids -join ',') 'T001' "v1.5.0(Rel+Bracket): Get-AutoloopWorkspaceStatus handles relative RepoRoot '.' after Push-Location"
+
+        $initRel = Initialize-AutoloopState -StatePath '.specify/.autoloop-state.json' -FeatureDir 'specs/001' -TasksFile 'specs/001/tasks.md' -MaxIterations 3
+        Assert-Equal $initRel.version '1.5.0' "v1.5.0(Rel+Bracket): Initialize-AutoloopState creates relative state inside bracketed PS cwd"
+        $stBracket = Join-Path $bomBracketDir '.specify\.autoloop-state.json'
+        Assert-True (Test-Path -LiteralPath $stBracket -PathType Leaf) "v1.5.0(Rel+Bracket): relative state file written to PS cwd, not .NET CurrentDirectory"
+
+        # Re-write state with UTF-8 BOM, then run Step-AutoloopState with relative StatePath inside bracketed cwd
+        $rawStBracket = [System.IO.File]::ReadAllText($stBracket, $Utf8NoBom)
+        [System.IO.File]::WriteAllText($stBracket, $rawStBracket, $utf8WithBom)
+        $decBom = Step-AutoloopState -StatePath '.specify/.autoloop-state.json' -ConvergeOutcome 'converged' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @() -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @()
+        Assert-Equal $decBom 'converged' "v1.5.0(BOM+Rel+Bracket): Step-AutoloopState reads BOM state via relative path in bracketed cwd"
+        $stBomBytes = [System.IO.File]::ReadAllBytes($stBracket)
+        Assert-True (-not ($stBomBytes.Length -ge 3 -and $stBomBytes[0] -eq 0xEF -and $stBomBytes[1] -eq 0xBB -and $stBomBytes[2] -eq 0xBF)) "v1.5.0(BOM): Step-AutoloopState rewrites BOM-free UTF-8"
+
+        # Teamwork helpers (Get-WaveVerifiedTrace + Resolve-WaveVerifiedResume) with relative StatePath inside bracketed Non-Git cwd
+        $trBracket = Get-WaveVerifiedTrace -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py')
+        $teamStateBracket = Join-Path $bomBracketDir '.specify\.team-implement-state.json'
+        $teamObjBracket = [ordered]@{
+            version = '1.5.0'; feature_dir = 'specs/001'; tasks_file = 'specs/001/tasks.md'; isolation_mode = 'inherit'; updated_at = '2026-12-15T00:00:00Z'
+            waves = @([ordered]@{
+                wave_id = 'wave-1'; task_ids = @('T001'); base_sha = $null; integrated_sha = $null; status = 'verified'
+                worker_branches = @(); worker_commits = @{}; integrated_workers = @()
+                wave_files = @($trBracket.wave_files); verified_head_sha = $trBracket.verified_head_sha
+                verified_fingerprint = $trBracket.verified_fingerprint; verified_uncommitted = $trBracket.verified_uncommitted
+                fix_round = 0; updated_at = '2026-12-15T00:00:00Z'
+            })
+        }
+        [System.IO.File]::WriteAllText($teamStateBracket, (($teamObjBracket | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n", $utf8WithBom)
+        $resRelBracket = Resolve-WaveVerifiedResume -StatePath '.specify/.team-implement-state.json' -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md'
+        Assert-True $resRelBracket.valid "v1.5.0(BOM+Rel+Bracket): Resolve-WaveVerifiedResume validates BOM state via relative path in bracketed cwd"
+
+        # Invoke-WaveWorkerIntegration with relative StatePath inside bracketed Git repo
+        git init -q
+        git config user.name 'SpecKit Test'
+        git config user.email 'test@example.com'
+        git add src/app.py specs/001/tasks.md
+        git commit -q -m 'init bracket repo'
+        $brHead = (git rev-parse HEAD).Trim()
+        $teamGitObj = [ordered]@{
+            version = '1.5.0'; feature_dir = 'specs/001'; tasks_file = 'specs/001/tasks.md'; isolation_mode = 'branch'; updated_at = '2026-12-15T00:00:00Z'
+            waves = @([ordered]@{
+                wave_id = 'wave-1'; task_ids = @('T001'); base_sha = $brHead; integrated_sha = $null; status = 'dispatched'
+                worker_branches = @(); worker_commits = @{}; integrated_workers = @()
+                wave_files = @(); verified_head_sha = $null; verified_fingerprint = $null; verified_uncommitted = $null
+                fix_round = 0; updated_at = '2026-12-15T00:00:00Z'
+            })
+        }
+        [System.IO.File]::WriteAllText($teamStateBracket, (($teamGitObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n", $utf8WithBom)
+        $intRelBracket = Invoke-WaveWorkerIntegration -StatePath '.specify/.team-implement-state.json' -WaveId 'wave-1'
+        Assert-Equal $intRelBracket.status 'integrated' "v1.5.0(BOM+Rel+Bracket): Invoke-WaveWorkerIntegration integrates via relative StatePath in bracketed Git repo"
+    } finally {
+        Pop-Location
+    }
+
+    # Bracketed + relative path install.ps1 tests across ALL 6 targets (antigravity, agy, codex, claude, cursor, workspace)
+    $relInstBase = Join-Path $TempRoot 'rel_targets[v1.5]'
+    [void][System.IO.Directory]::CreateDirectory($relInstBase)
+    Push-Location -LiteralPath $relInstBase
+    try {
+        & (Join-Path $RepoRoot 'install.ps1') -Target antigravity -ConfigRoot '.\cfg_ag[v1.5]' | Out-Null
+        Assert-Equal ((Get-ChildItem -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.5]\skills') -Directory -Filter 'speckit-*').Count) 13 "v1.5.0(Rel+Bracket): install.ps1 antigravity installs 13 skills into relative bracketed ConfigRoot"
+        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.5]\plugins\speckit-bridge\plugin.json')) "v1.5.0(Rel+Bracket): install.ps1 antigravity writes bridge plugin to PS cwd"
+
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target agy -ConfigRoot '.\cfg_agy[v1.5]' | Out-Null
+        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_agy[v1.5]\plugins\speckit-bridge\rules\AGENTS.md')) "v1.5.0(Rel+Bracket): install.ps1 agy target writes bridge rules"
+
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot '.\cfg_codex[v1.5]' | Out-Null
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_codex[v1.5]\AGENTS.md'), $Utf8NoBom)) -match 'v1\.5\.0') "v1.5.0(Rel+Bracket): install.ps1 codex writes v1.5.0 AGENTS.md"
+
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target claude -ConfigRoot '.\cfg_claude[v1.5]' | Out-Null
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_claude[v1.5]\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.5\.0') "v1.5.0(Rel+Bracket): install.ps1 claude writes v1.5.0 speckit-bridge.md"
+
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target cursor -ConfigRoot '.\cfg_cursor[v1.5]' | Out-Null
+        $cursorMdc = [System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_cursor[v1.5]\rules\speckit-bridge.mdc'), $Utf8NoBom)
+        Assert-True ($cursorMdc -match 'alwaysApply: true' -and $cursorMdc -match 'v1\.5\.0') "v1.5.0(Rel+Bracket): install.ps1 cursor writes v1.5.0 speckit-bridge.mdc"
+
+        $wsRelDir = Join-Path $relInstBase 'ws[v1.5]'
+        [void][System.IO.Directory]::CreateDirectory($wsRelDir)
+        [System.IO.File]::WriteAllText((Join-Path $wsRelDir 'AGENTS.md'), "# User Rules`n", $utf8WithBom)
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath '.\ws[v1.5]' | Out-Null
+        $wsAgentsBytes = [System.IO.File]::ReadAllBytes((Join-Path $wsRelDir 'AGENTS.md'))
+        Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.5.0(BOM+Rel+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
+        $wsAgentsText = $Utf8NoBom.GetString($wsAgentsBytes)
+        Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.5\.0') "v1.5.0(BOM+Rel+Bracket): install.ps1 workspace preserves user content and injects v1.5.0 bridge"
+    } finally {
+        Pop-Location
+    }
+
+    # Live specify-cli v1.5.0 --script py smoke test (when specify is installed locally)
+    $specifyCmd = Get-Command specify -ErrorAction SilentlyContinue
+    if ($null -ne $specifyCmd) {
+        $pyProj = Join-Path $TempRoot 'py_e2e_v150'
+        [void][System.IO.Directory]::CreateDirectory($pyProj)
+        Push-Location -LiteralPath $pyProj
+        try {
+            & $specifyCmd.Source init --here --force --non-interactive --ignore-agent-tools --integration agy --script py | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "v1.5.0(--script py): specify init --script py succeeds"
+            $pyFeat = Join-Path $pyProj 'specs\001-demo'
+            [void][System.IO.Directory]::CreateDirectory($pyFeat)
+            [System.IO.File]::WriteAllText((Join-Path $pyProj '.specify\feature.json'), '{"feature_directory":"specs/001-demo"}', $Utf8NoBom)
+            [System.IO.File]::WriteAllText((Join-Path $pyFeat 'plan.md'), "# Plan`n", $Utf8NoBom)
+            # Without spec.md, checklist prerequisite check MUST fail (#5785)
+            $prevPyEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & python .specify/scripts/python/check_prerequisites.py --json --require-spec --template checklist-template *> $null
+                $noSpecExit = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $prevPyEap }
+            Assert-True ($noSpecExit -ne 0) "v1.5.0(#5785): check_prerequisites.py --require-spec fails when spec.md is missing"
+            # With spec.md + data-model.md + tasks.md, all Python setup scripts succeed
+            [System.IO.File]::WriteAllText((Join-Path $pyFeat 'spec.md'), "# Spec`n", $Utf8NoBom)
+            [System.IO.File]::WriteAllText((Join-Path $pyFeat 'data-model.md'), "# Data Model`n## User`n- email: string max 254`n", $Utf8NoBom)
+            [System.IO.File]::WriteAllText((Join-Path $pyFeat 'tasks.md'), "# Tasks`n- [ ] T001 Implement User.email per data-model.md`n", $Utf8NoBom)
+            $chkPy = (& python .specify/scripts/python/check_prerequisites.py --json --require-spec --template checklist-template) | ConvertFrom-Json
+            Assert-True ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($chkPy.TEMPLATE_CONTENT)) "v1.5.0(--script py): check_prerequisites.py --require-spec --template returns TEMPLATE_CONTENT"
+            $tasksPy = (& python .specify/scripts/python/setup_tasks.py --json) | ConvertFrom-Json
+            Assert-True ($LASTEXITCODE -eq 0 -and ($tasksPy.AVAILABLE_DOCS -contains 'data-model.md')) "v1.5.0(--script py): setup_tasks.py detects data-model.md"
+            $planPy = (& python .specify/scripts/python/setup_plan.py --json) | ConvertFrom-Json
+            Assert-True ($LASTEXITCODE -eq 0 -and $planPy.BRANCH -eq '001-demo') "v1.5.0(--script py): setup_plan.py returns valid JSON"
+            $tplPy = (& python .specify/scripts/python/resolve_template.py spec-template --json) | ConvertFrom-Json
+            Assert-True ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($tplPy.TEMPLATE_CONTENT)) "v1.5.0(--script py): resolve_template.py returns spec-template content"
+        } finally {
+            Pop-Location
+        }
+    }
 
     # ------------------------------------------------------------------
     # R6: Version 1.5.0, UTF-8 no-BOM LF encoding, installers, agy strict

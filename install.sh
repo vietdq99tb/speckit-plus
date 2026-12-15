@@ -9,9 +9,9 @@ WORKSPACE_PATH="$(pwd)"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --addon-only) ADDON_ONLY=true; shift ;;
-    --target) TARGET="$2"; shift 2 ;;
-    --config-root) CONFIG_ROOT="$2"; shift 2 ;;
-    --workspace-path) WORKSPACE_PATH="$2"; shift 2 ;;
+    --target) [[ $# -ge 2 ]] || { echo "Missing value for --target" >&2; exit 1; }; TARGET="$2"; shift 2 ;;
+    --config-root) [[ $# -ge 2 ]] || { echo "Missing value for --config-root" >&2; exit 1; }; CONFIG_ROOT="$2"; shift 2 ;;
+    --workspace-path) [[ $# -ge 2 ]] || { echo "Missing value for --workspace-path" >&2; exit 1; }; WORKSPACE_PATH="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -102,14 +102,20 @@ else
     AGENTS_FILE="${WORKSPACE_PATH}/AGENTS.md"
   fi
   mkdir -p "$(dirname "${AGENTS_FILE}")"
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  PY_RT=""
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    PY_RT="python3"
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    PY_RT="python"
+  fi
+  if [[ -n "${PY_RT}" ]]; then
     BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
     AGENTS_TARGET_PATH="${AGENTS_FILE}"
-    if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform == "win32" else 1)' >/dev/null 2>&1; then
+    if command -v cygpath >/dev/null 2>&1 && "${PY_RT}" -c 'import sys; sys.exit(0 if sys.platform == "win32" else 1)' >/dev/null 2>&1; then
       BRIDGE_SRC_PATH="$(cygpath -w "${BRIDGE_SRC_PATH}")"
       AGENTS_TARGET_PATH="$(cygpath -w "${AGENTS_TARGET_PATH}")"
     fi
-    python3 - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'PY'
+    "${PY_RT}" - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'PY'
 import pathlib, re, sys
 bridge = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig").strip()
 target = pathlib.Path(sys.argv[2])
@@ -132,7 +138,7 @@ PY
   elif command -v node >/dev/null 2>&1; then
     BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
     AGENTS_TARGET_PATH="${AGENTS_FILE}"
-    if command -v cygpath >/dev/null 2>&1; then
+    if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform === "win32" ? 0 : 1)' >/dev/null 2>&1; then
       BRIDGE_SRC_PATH="$(cygpath -w "${BRIDGE_SRC_PATH}")"
       AGENTS_TARGET_PATH="$(cygpath -w "${AGENTS_TARGET_PATH}")"
     fi
@@ -161,7 +167,7 @@ if (fs.existsSync(targetPath)) {
 fs.writeFileSync(targetPath, updated, "utf8");
 JS
   else
-    echo "Error: python3 or node is required to update ${AGENTS_FILE} for target '${TARGET}'." >&2
+    echo "Error: python3, python (Python 3), or node is required to update ${AGENTS_FILE} for target '${TARGET}'." >&2
     exit 1
   fi
   echo "[OK] Installed bridge rules block -> ${AGENTS_FILE}"

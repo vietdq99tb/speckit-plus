@@ -94,7 +94,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 1. **Setup**: Check `.specify/integration.json` (`"ps"`/`"sh"`/`"py"`) or `.specify/scripts/{powershell,bash,python}/` and run once from repo root to parse JSON (`FEATURE_DIR`, `AVAILABLE_DOCS`, `TEMPLATE_CONTENT`):
    - **PowerShell**: `.specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -Template checklist-template`
    - **Bash**: `.specify/scripts/bash/check-prerequisites.sh --json --require-spec --template checklist-template`
-   - **Python** (`python` on Windows if `python3` unavailable): `python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --template checklist-template`
+   - **Python** (`.venv`, Windows `python`, macOS/Linux `python3`): `python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --template checklist-template`
    - All file paths must be absolute.
    - For single quotes in Bash/POSIX args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 

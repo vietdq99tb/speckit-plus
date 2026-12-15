@@ -116,14 +116,14 @@ Given that feature description, do this:
        ```bash
        .specify/scripts/bash/resolve-template.sh spec-template --json
        ```
-     - **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+     - **Python projects (`--script py`)** *(prefer `.venv/Scripts/python.exe` or `.venv/bin/python` if present; on Windows use `python` to avoid the Store `python3` alias stub, on macOS/Linux use `python3`)*:
        ```sh
        python3 .specify/scripts/python/resolve_template.py spec-template --json
        ```
      The shared resolver composes project overrides, preset layers, and extension layers over the core template, including `append`, `prepend`, and `wrap` strategies. If it fails, stop and report the resolution error; do not continue with only one contributing template layer.
    - Create `SPECIFY_FEATURE_DIRECTORY`:
      - **Bash / POSIX**: `mkdir -p SPECIFY_FEATURE_DIRECTORY`
-     - **Windows (PowerShell)**: `New-Item -ItemType Directory -Force -Path SPECIFY_FEATURE_DIRECTORY`
+     - **Windows (PowerShell)**: `New-Item -ItemType Directory -Force -Path SPECIFY_FEATURE_DIRECTORY` *(if the path contains literal `[` or `]`, use `[void][System.IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath("SPECIFY_FEATURE_DIRECTORY"))`)*
    - Write `TEMPLATE_CONTENT` to `SPECIFY_FEATURE_DIRECTORY/spec.md` as the starting point. Do not copy a template file from disk instead: when a preset composes `spec-template`, no single file holds the full template.
    - Set `SPEC_FILE` to `SPECIFY_FEATURE_DIRECTORY/spec.md`
    - Persist the resolved path to `.specify/feature.json`:

@@ -79,7 +79,7 @@ You **MUST** consider the user input before proceeding (if not empty).
      ```bash
      .specify/scripts/bash/setup-tasks.sh --json
      ```
-   - **Python projects (`--script py`)** *(use `python` on Windows if `python3` is unavailable)*:
+   - **Python projects (`--script py`)** *(prefer `.venv/Scripts/python.exe` or `.venv/bin/python` if present; on Windows use `python` to avoid the Store `python3` alias stub, on macOS/Linux use `python3`)*:
      ```sh
      python3 .specify/scripts/python/setup_tasks.py --json
      ```

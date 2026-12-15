@@ -94,7 +94,7 @@ function Get-WaveReviewSnapshot {
         $repoRoot = (git rev-parse --show-toplevel 2>$null)
         $isGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
     } finally { $ErrorActionPreference = $prevEap }
-    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).Path }
+    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).ProviderPath }
 
     $rootNorm = $repoRoot.Replace('\', '/').TrimEnd('/')
     $tasksRel = ''
@@ -431,7 +431,7 @@ function Get-WaveVerifiedTrace {
         $repoRoot = (git rev-parse --show-toplevel 2>$null)
         $isGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
     } finally { $ErrorActionPreference = $prevEap }
-    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).Path }
+    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).ProviderPath }
 
     $rootNorm = $repoRoot.Replace('\', '/').TrimEnd('/')
     $tasksRel = ''
@@ -572,7 +572,7 @@ function Test-WaveVerifiedTrace {
         $repoRoot = (git rev-parse --show-toplevel 2>$null)
         $isGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
     } finally { $ErrorActionPreference = $prevEap }
-    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).Path }
+    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).ProviderPath }
 
     function Get-DowngradeTarget {
         if ($isGit -and $IsolationMode -eq 'branch') {
@@ -651,7 +651,9 @@ function Resolve-WaveVerifiedResume {
         [Parameter(Mandatory = $true)][string]$TasksPath
     )
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $state = [System.IO.File]::ReadAllText($StatePath, $utf8NoBom) | ConvertFrom-Json
+    $stateFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+    if (-not (Test-Path -LiteralPath $stateFull -PathType Leaf)) { throw "State file not found: $StatePath" }
+    $state = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
     $wave = @($state.waves | Where-Object { $_.wave_id -eq $WaveId }) | Select-Object -First 1
     if ($null -eq $wave) { throw "Wave '$WaveId' not found in $StatePath" }
 
@@ -870,7 +872,7 @@ function Resolve-WaveVerifiedResume {
     $wave.updated_at = $nowUtc
     $state.updated_at = $nowUtc
     $json = ($state | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
-    [System.IO.File]::WriteAllText($StatePath, $json + "`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText($stateFull, $json + "`n", $utf8NoBom)
     return [PSCustomObject]@{ valid = $false; reason = $check.reason; action = 'downgraded'; status = $wave.status }
 }
 ```
@@ -878,9 +880,9 @@ function Resolve-WaveVerifiedResume {
 **Bash — Linux / macOS / Git Bash (`capture_verified_trace`, `resolve_verified_resume`)**:
 ```bash
 _speckit_json_runtime() {
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     printf 'python3'
-  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     printf 'python'
   elif command -v node >/dev/null 2>&1; then
     printf 'node'
@@ -1728,7 +1730,8 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
         fi
         if ! git check-ignore -q -- "$entry" 2>/dev/null; then
           touch .gitignore
-          if ! tr -d '\r' < .gitignore | grep -qxF -- "$entry"; then
+          bom="$(printf '\357\273\277')"
+          if ! LC_ALL=C sed "1s/^${bom}//" .gitignore | tr -d '\r' | grep -qxF -- "$entry"; then
             if [ -s .gitignore ] && [ -n "$(tail -c 1 .gitignore)" ]; then
               printf '\n' >> .gitignore
             fi
@@ -1806,13 +1809,17 @@ function Invoke-WaveWorkerIntegration {
         [Parameter(Mandatory = $true)][string]$WaveId
     )
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    if ([string]::IsNullOrWhiteSpace($StatePath) -or -not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+    if ([string]::IsNullOrWhiteSpace($StatePath)) {
+        throw "State file not found: $StatePath"
+    }
+    $stateFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+    if (-not (Test-Path -LiteralPath $stateFull -PathType Leaf)) {
         throw "State file not found: $StatePath"
     }
     if ([string]::IsNullOrWhiteSpace($WaveId)) {
         throw "WaveId is required"
     }
-    $state = [System.IO.File]::ReadAllText($StatePath, $utf8NoBom) | ConvertFrom-Json
+    $state = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
     $wave = @($state.waves | Where-Object { $_.wave_id -eq $WaveId }) | Select-Object -First 1
     if ($null -eq $wave) { throw "Wave '$WaveId' not found in $StatePath" }
 
@@ -2124,7 +2131,7 @@ function Invoke-WaveWorkerIntegration {
         $wave.updated_at = $nowUtc
         $state.updated_at = $nowUtc
         $json = ($state | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
-        [System.IO.File]::WriteAllText($StatePath, $json + "`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText($stateFull, $json + "`n", $utf8NoBom)
     }
 
     $reconciledCommits = [ordered]@{}
@@ -2149,7 +2156,7 @@ function Invoke-WaveWorkerIntegration {
     $wave.updated_at = $nowFinal
     $state.updated_at = $nowFinal
     $jsonFinal = ($state | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
-    [System.IO.File]::WriteAllText($StatePath, $jsonFinal + "`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText($stateFull, $jsonFinal + "`n", $utf8NoBom)
     return $wave
 }
 ```
@@ -2157,9 +2164,9 @@ function Invoke-WaveWorkerIntegration {
 **Bash — Linux / macOS / Git Bash (`integrate_wave_workers`)**:
 ```bash
 _speckit_int_json_runtime() {
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     printf 'python3'
-  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
     printf 'python'
   elif command -v node >/dev/null 2>&1; then
     printf 'node'

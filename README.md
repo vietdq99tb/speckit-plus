@@ -112,7 +112,7 @@ cd speckit-plus
 
 ### macOS / Linux / Windows Git Bash (Bash)
 
-Works on macOS, Linux, and Windows Git Bash (automatically falls back to `node` when `python3` is unavailable for `--target codex` or `--target workspace`).
+Works on macOS, Linux, and Windows Git Bash (uses `python3` or `python` [Python 3] and automatically falls back to `node` when Python 3 is unavailable for `--target codex` or `--target workspace`).
 
 ```bash
 git clone https://github.com/vietdq99tb/speckit-plus.git
