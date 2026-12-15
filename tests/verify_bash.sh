@@ -3,6 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORCH_MD="${REPO_ROOT}/skills/speckit-team-implement/references/teamwork-orchestration.md"
+AUTO_PROTO_MD="${REPO_ROOT}/skills/speckit-autoloop/references/autoloop-protocol.md"
 
 # Extract Bash helper functions directly from teamwork-orchestration.md
 PY_BIN=""
@@ -29,11 +30,13 @@ host_path() {
 }
 
 ORCH_MD_PY="$(host_path "$ORCH_MD")"
+AUTO_PROTO_MD_PY="$(host_path "$AUTO_PROTO_MD")"
 
 HELPERS_SH="$(mktemp)"
+AUTO_HELPERS_SH="$(mktemp)"
 TMP_BASE="$(mktemp -d)"
 cleanup() {
-  rm -f "${HELPERS_SH}"
+  rm -f "${HELPERS_SH}" "${AUTO_HELPERS_SH}"
   rm -rf "${TMP_BASE}"
 }
 trap cleanup EXIT
@@ -49,8 +52,21 @@ if len(selected) < 3:
 sys.stdout.write("\n".join(selected) + "\n")
 PY
 
+"$PY_BIN" - "$AUTO_PROTO_MD_PY" <<'PY' > "${AUTO_HELPERS_SH}"
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+wanted_tokens = ("autoloop_workspace_status()", "autoloop_init_state()", "autoloop_step_state()")
+selected = [b for b in blocks if any(tok in b for tok in wanted_tokens)]
+if len(selected) < 2:
+    raise SystemExit(f"Expected at least 2 bash helper blocks in autoloop-protocol.md, found {len(selected)}")
+sys.stdout.write("\n".join(selected) + "\n")
+PY
+
 # shellcheck source=/dev/null
 source "${HELPERS_SH}"
+# shellcheck source=/dev/null
+source "${AUTO_HELPERS_SH}"
 
 assert_eq() {
   local actual="$1" expected="$2" msg="$3"
@@ -89,6 +105,7 @@ printf '# Tasks\n- [ ] T001\n' > "${NONGIT_DIR}/specs/001/tasks.md"
   printf 'x' > .venv/pyvenv.cfg
   printf 'x' > venv/pyvenv.cfg
   printf '{}' > .specify/.team-implement-state.json
+  printf '{}' > .specify/.autoloop-state.json
   printf 'x' > .specify/.worktrees/w1/scratch.py
 
   snap2="$(wave_review_snapshot "" "specs/001/tasks.md" "src/app.py")"
@@ -1045,12 +1062,135 @@ PY
   assert_eq "$(cat src/b.txt)" "drop_v1" "R4-empty: dropped branch re-integrated cleanly after downgrade"
 )
 
-echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 12 skills & --addon-only)..."
+echo "[Bash] Testing v1.4.0 Autoloop helpers (Python + Node fallback)..."
+AUTO_DIR="${TMP_BASE}/autoloop_bash"
+mkdir -p "${AUTO_DIR}/git/specs/001/checklists" "${AUTO_DIR}/git/src" "${AUTO_DIR}/git/.specify" "${AUTO_DIR}/nongit/specs/001" "${AUTO_DIR}/nongit/src" "${AUTO_DIR}/nongit/.specify"
+
+run_autoloop_bash_suite() {
+  local label="$1"
+  local base="$2"
+  local git_d="${base}/git"
+  local ng_d="${base}/nongit"
+
+  (
+    cd "$git_d"
+    local ws1 ws2 ws3 fp1 fp2 fp3
+    ws1="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
+    fp1="$(node -e 'const o=JSON.parse(process.argv[1]); console.log([o.open_task_ids.join(","),o.checked_task_ids.join(","),o.max_task_num,o.max_phase_num,o.code_fingerprint].join("|"));' "$ws1" | tr -d '\r')"
+    printf '%s\n' "$fp1" | grep -q '^T002,T003|T001|3|2|'
+    local hash1="${fp1##*|}"
+
+    printf '## Phase 1\n- [X] T001 Init\n## Phase 2\n- [X] T002 Build\n- [ ] T003 Test\n## Phase 3: Convergence\n- [ ] T004 Fix\n' > specs/001/tasks.md
+    printf '{"k":1}\n' > .specify/.autoloop-state.json
+    ws2="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
+    fp2="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$ws2" | tr -d '\r')"
+    assert_eq "$fp2" "$hash1" "${label}(Git): tasks.md and .autoloop-state.json do not change code_fingerprint"
+
+    printf 'def f(): return 99\n' > src/app.py
+    ws3="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
+    fp3="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$ws3" | tr -d '\r')"
+    if [ "$fp3" = "$hash1" ]; then
+      echo "ASSERT FAILED: ${label}(Git): editing src/app.py did not change code_fingerprint" >&2
+      exit 1
+    fi
+
+    # Non-Git check
+    local nws1 nws2 nws3 nh1 nh2 nh3
+    nws1="$(autoloop_workspace_status "specs/001/tasks.md" "$ng_d")"
+    nh1="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$nws1" | tr -d '\r')"
+    printf '{"a":1}\n' > "${ng_d}/.specify/.autoloop-state.json"
+    printf '## Phase 1\n- [X] T001 Done\n' > "${ng_d}/specs/001/tasks.md"
+    nws2="$(autoloop_workspace_status "specs/001/tasks.md" "$ng_d")"
+    nh2="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$nws2" | tr -d '\r')"
+    assert_eq "$nh2" "$nh1" "${label}(Non-Git): tasks.md and .autoloop-state.json ignored in code_fingerprint"
+    printf 'x = 42\n' > "${ng_d}/src/app.py"
+    nws3="$(autoloop_workspace_status "specs/001/tasks.md" "$ng_d")"
+    nh3="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$nws3" | tr -d '\r')"
+    if [ "$nh3" = "$nh1" ]; then
+      echo "ASSERT FAILED: ${label}(Non-Git): editing src/app.py did not change code_fingerprint" >&2
+      exit 1
+    fi
+
+    # State machine & circuit breakers
+    local st_h="${base}/st_happy.json"
+    autoloop_init_state "$st_h" "specs/001" "specs/001/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_h" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-001"]')" "continue" "${label}: happy pass 1 continues"
+    assert_eq "$(autoloop_step_state "$st_h" "converged" '["T002"]' '[]' '[]' "fp2" "fp3" '[]')" "converged" "${label}: happy pass 2 converges"
+
+    local st_ff="${base}/st_ff.json"
+    autoloop_init_state "$st_ff" "specs/002" "specs/002/tasks.md" "team" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_ff" "tasks_appended" '[]' '[]' '["T010"]' "fpA" "fpA" '["partial|HIGH|US1/AC1"]')" "continue" "${label}: iter-1 zero-open fast-forward continues"
+    if autoloop_step_state "$st_ff" "converged" '["T010"]' '["T010"]' '["T010"]' "fpA" "fpB" '[]' >/dev/null 2>&1; then
+      echo "ASSERT FAILED: ${label}: expected converged with open tasks to fail" >&2
+      exit 1
+    fi
+
+    local st_cb1="${base}/st_cb1.json"
+    autoloop_init_state "$st_cb1" "specs/003" "specs/003/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_cb1" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["unrequested|MEDIUM|src/extra.py"]')" "halt:human_decision_required" "${label}: CB1 human_decision_required"
+
+    local st_cb2="${base}/st_cb2.json"
+    autoloop_init_state "$st_cb2" "specs/004" "specs/004/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_cb2" "open_tasks_pending" '["T001"]' '["T001"]' '["T001"]' "fpS" "fpS" '["missing|HIGH|FR-001"]')" "halt:stalled_no_progress" "${label}: CB2 stalled_no_progress"
+
+    local st_cb3="${base}/st_cb3.json"
+    autoloop_init_state "$st_cb3" "specs/005" "specs/005/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_cb3" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-009"]')" "continue" "${label}: CB3 iter 1 continues"
+    assert_eq "$(autoloop_step_state "$st_cb3" "tasks_appended" '["T002"]' '[]' '["T003"]' "fp2" "fp3" '["missing|HIGH|FR-009"]')" "halt:repeated_findings_oscillation" "${label}: CB3 repeated_findings_oscillation"
+
+    local st_cb4="${base}/st_cb4.json"
+    autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 2 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_cb4" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-001"]')" "continue" "${label}: CB4 iter 1 continues"
+    assert_eq "$(autoloop_step_state "$st_cb4" "tasks_appended" '["T002"]' '[]' '["T003"]' "fp2" "fp3" '["partial|MEDIUM|FR-002"]')" "halt:max_iterations_reached" "${label}: CB4 max_iterations_reached"
+    local resumed_json
+    resumed_json="$(autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 4)"
+    assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).current_iteration);' "$resumed_json" | tr -d '\r')" "3" "${label}: resume from max_iterations_reached advances to 3"
+  )
+}
+
+(
+  cd "${AUTO_DIR}/git"
+  git init -b main >/dev/null 2>&1
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  printf '.specify/.autoloop-state.json\n.specify/.team-implement-state.json\n' > .gitignore
+  printf 'def f(): return 1\n' > src/app.py
+  printf '## Phase 1: Setup\n- [X] T001 Init\n## Phase 2: Core\n- [ ] T002 Build\n- [ ] T003 Test\n' > specs/001/tasks.md
+  printf '%s\n' '- [x] Ready' > specs/001/checklists/ux.md
+  git add .
+  git commit -m "init" >/dev/null 2>&1
+  printf 'x = 1\n' > "${AUTO_DIR}/nongit/src/app.py"
+  printf '## Phase 1\n- [ ] T001 Open\n' > "${AUTO_DIR}/nongit/specs/001/tasks.md"
+  run_autoloop_bash_suite "Bash(Python)" "${AUTO_DIR}"
+)
+
+# Re-run with python3/python masked to verify pure Node.js fallback parity
+AUTO_NODE_DIR="${TMP_BASE}/autoloop_node"
+mkdir -p "${AUTO_NODE_DIR}/git/specs/001/checklists" "${AUTO_NODE_DIR}/git/src" "${AUTO_NODE_DIR}/git/.specify" "${AUTO_NODE_DIR}/nongit/specs/001" "${AUTO_NODE_DIR}/nongit/src" "${AUTO_NODE_DIR}/nongit/.specify"
+(
+  python3() { return 127; }
+  python() { return 127; }
+  cd "${AUTO_NODE_DIR}/git"
+  git init -b main >/dev/null 2>&1
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  printf '.specify/.autoloop-state.json\n.specify/.team-implement-state.json\n' > .gitignore
+  printf 'def f(): return 1\n' > src/app.py
+  printf '## Phase 1: Setup\n- [X] T001 Init\n## Phase 2: Core\n- [ ] T002 Build\n- [ ] T003 Test\n' > specs/001/tasks.md
+  printf '%s\n' '- [x] Ready' > specs/001/checklists/ux.md
+  git add .
+  git commit -m "init" >/dev/null 2>&1
+  printf 'x = 1\n' > "${AUTO_NODE_DIR}/nongit/src/app.py"
+  printf '## Phase 1\n- [ ] T001 Open\n' > "${AUTO_NODE_DIR}/nongit/specs/001/tasks.md"
+  run_autoloop_bash_suite "Bash(Node)" "${AUTO_NODE_DIR}"
+)
+
+echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 13 skills & --addon-only)..."
 INST_FULL="${TMP_BASE}/inst_full"
 "${REPO_ROOT}/install.sh" --target antigravity --config-root "${INST_FULL}" >/dev/null
 skill_count_full="$(find "${INST_FULL}/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')"
-assert_eq "$skill_count_full" "12" "install.sh default installs all 12 skills"
-grep -q '"version": "1.3.2"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+assert_eq "$skill_count_full" "13" "install.sh default installs all 13 skills"
+grep -q '"version": "1.4.0"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 
 INST_ADDON="${TMP_BASE}/inst_addon"
 mkdir -p "${INST_ADDON}/skills/speckit-specify"
@@ -1060,6 +1200,8 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 [ -d "${INST_ADDON}/skills/speckit-team-implement" ]
 [ -d "${INST_ADDON}/skills/speckit-discuss" ]
 [ -d "${INST_ADDON}/skills/speckit-council" ]
-grep -q '"version": "1.3.2"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+[ -d "${INST_ADDON}/skills/speckit-autoloop" ]
+[ -f "${INST_ADDON}/skills/speckit-autoloop/references/autoloop-protocol.md" ]
+grep -q '"version": "1.4.0"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 
 echo "[Bash] ALL BASH CHECKS PASSED!"

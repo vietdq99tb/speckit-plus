@@ -6,7 +6,7 @@ metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
   source_base: "templates/commands/implement.md"
-  version: "1.3.2"
+  version: "1.4.0"
 ---
 
 ## User Input
@@ -228,7 +228,7 @@ Report final Teamwork status to the user:
 - Summary of waves executed, parallel workers dispatched, branch/worktree integrations (if any), and reviewer/challenger catches resolved
 - `tasks.md` completion count (`[X]` / Total)
 - Build & test suite verification summary
-- Next recommended step: suggest running `/speckit-converge` if they want an independent post-implementation Spec Kit gap check.
+- Next recommended step: suggest running `/speckit-converge` for a one-shot independent post-implementation Spec Kit gap check, or `/speckit-autoloop --team` to alternate `/speckit-team-implement` and `/speckit-converge` automatically until `✅ Converged`.
 
 ## Done When
 

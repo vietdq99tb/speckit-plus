@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.3.2`)
+# SpecKit Plus (`v1.4.0`)
 
 > 🌐 **Ngôn ngữ / Language:** [English](./README.md) | **Tiếng Việt**
 
@@ -6,7 +6,7 @@
 
 ---
 
-## Điểm nhấn cốt lõi ở bản `v1.3.2`
+## Điểm nhấn cốt lõi ở bản `v1.4.0`
 
 1. **Thảo luận Socratic & Hội đồng Phản biện Đa Agent ở đầu phễu (`/speckit-discuss` & `/speckit-council`):**
    - Khảo sát mã nguồn thực tế, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `spec.md` hay `plan.md`.
@@ -20,6 +20,9 @@
    - Phân tách rõ 2 tầng cô lập không gian làm việc: **Chế độ mặc định khác file (`inherit`)** và **Chế độ tách nhánh/worktree cô lập (`branch` / `git worktree`)** kèm quy tắc bắt buộc **Orchestrator phải tích hợp (merge) thay đổi về nhánh chính trước khi `speckit-reviewer` kiểm định tổng thể**.
    - Ghi nhận `WAVE_BASE_SHA` (`git rev-parse HEAD`) trước mỗi wave, truyền `git diff <WAVE_BASE_SHA> HEAD` (kèm `git diff` working tree và file untracked qua `git ls-files --others --exclude-standard` ở chế độ `inherit`) cho `speckit-reviewer` (cấu hình `PYTHONDONTWRITEBYTECODE=1` và cache tạm), đồng thời đối chiếu **mã băm SHA-256** nội dung file, diff, `tasks.md` và toàn bộ file nguồn ngoài cache ở thư mục Non-Git (`GIT|NONE`) để chống chỉnh sửa ngầm.
    - Lưu trạng thái từng đợt (`dispatched | integrated | verified | completed`) vào `.specify/.team-implement-state.json` (kèm `worker_commits`/`integrated_workers`, kiểm tra lại toàn bộ commit worker đối với `HEAD`, bảo vệ `--abort` theo sở hữu wave + xung đột chưa phân giải, đối chiếu `git merge-base --is-ancestor` + `git cherry -v` + `git patch-id --verbatim` giữ khoảng trắng, báo lỗi xung đột tường minh, và kiểm tra dấu vết `verified_fingerprint` + `verified_head_sha` + `verified_uncommitted` trước khi đánh `[X]`); kết hợp nhánh `open_tasks_pending` ở `/speckit-converge` giữ nguyên `tasks.md` 0-byte mà không báo nhầm `Converged`.
+4. **Vòng lặp Khép kín Tự động Implement ↔ Converge (`/speckit-autoloop`):**
+   - Tự động luân phiên **Pha A** (`/speckit-implement` mặc định, hoặc thêm cờ `--team` để chạy `/speckit-team-implement`) và **Pha B** (`/speckit-converge` kiểm toán độc lập + chống nối trùng task `- [ ]` đang mở) cho tới khi đạt **`✅ Converged`** (`0` lỗ hổng và `0` task mở).
+   - Lưu trạng thái khôi phục tại `.specify/.autoloop-state.json` (kèm kiểm tra `.gitignore`), kiểm tra cổng `checklists/` một lần duy nhất trước Vòng 1, tự động bỏ qua Pha A ở Vòng 1 nếu `tasks.md` đã `[X]` hết để chạy thẳng `/speckit-converge`, và bảo vệ bằng 4 cầu chì an toàn: `human_decision_required` (không bao giờ tự xóa mã nguồn `unrequested` khi chưa hỏi người dùng), `stalled_no_progress` (đối chiếu mã băm SHA-256 `code_fingerprint` + tiến độ checkbox), `repeated_findings_oscillation` và `max_iterations_reached` (mặc định `5` vòng, tùy chỉnh bằng `--max-iterations <N>`).
 
 ---
 
@@ -40,26 +43,29 @@ flowchart TD
     Tasks --> Analyze["/speckit-analyze"]
     Analyze --> Impl["/speckit-implement<br/>(1 Agent — Ít task / Sửa nhỏ)"]
     Analyze --> TeamImpl["/speckit-team-implement<br/>(Workers song song -> Merge -> Reviewer độc lập)"]
+    Analyze --> AutoLoop["/speckit-autoloop [--team]<br/>(Vòng lặp tự động Implement ↔ Converge đến ✅ Converged)"]
     Impl --> Converge["/speckit-converge"]
     TeamImpl --> Converge
-    Converge -->|"Nếu còn task phát sinh"| TeamImpl
+    Converge -->|"Nếu còn task phát sinh / đang mở"| AutoLoop
+    AutoLoop -->|"✅ Converged"| Done["Sẵn sàng Review / Tạo PR"]
 ```
 
 ---
 
 ## Danh sách Thành phần
 
-### 1. Bộ mở rộng SpecKit Plus (`v1.3.2`)
-| Thành phần | Vai trò & Nâng cấp trong `v1.3.2` |
+### 1. Bộ mở rộng SpecKit Plus (`v1.4.0`)
+| Thành phần | Vai trò & Nâng cấp trong `v1.4.0` |
 | :--- | :--- |
 | **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo & `constitution.md`; lưu chỉ mục `index.json`, ghi đường dẫn lưu cụ thể ở Mục 7 và gắn `<FEATURE_DIR>/discussion.md`. |
 | **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor), ghi đường dẫn cụ thể ở Mục 7. |
 | **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`, chụp `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD`, kiểm tra toàn vẹn bằng **SHA-256**, lưu/khôi phục trạng thái `.specify/.team-implement-state.json` (kèm kiểm tra `.gitignore`) và kiểm định độc lập bởi `speckit-reviewer`. |
-| **`rules/AGENTS.md`** | Cầu nối tự động: phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge` và gợi ý song song `/speckit-implement` + `/speckit-team-implement`. |
+| **`/speckit-autoloop`** | Bộ điều khiển vòng lặp khép kín luân phiên chạy `/speckit-implement` (mặc định, hoặc `/speckit-team-implement` với `--team`) và `/speckit-converge` độc lập đến khi đạt `✅ Converged`, có lưu trạng thái `.specify/.autoloop-state.json`, theo dõi `code_fingerprint` SHA-256 và 4 cầu chì chống lặp vô hạn. |
+| **`rules/AGENTS.md`** | Cầu nối tự động: phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge` và gợi ý song song `/speckit-implement`, `/speckit-team-implement` và `/speckit-autoloop`. |
 
 ### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh`)
 Đóng gói kèm bản chuẩn UTF-8 **không BOM** của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge`), hỗ trợ **song song `.ps1` (Windows PowerShell) và `.sh` (macOS/Linux/Git Bash)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
-> **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.4.5+`) và muốn `specify init` tự quản lý 9 skill lõi theo bản mới nhất của GitHub, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 3 skill Plus + Cầu nối!
+> **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.4.5+`) và muốn `specify init` tự quản lý 9 skill lõi theo bản mới nhất của GitHub, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 4 skill Plus + Cầu nối!
 
 ---
 
@@ -79,10 +85,10 @@ uv tool install specify-cli --from git+https://github.com/github/spec-kit.git
 git clone https://github.com/vietdq99tb/speckit-plus.git
 cd speckit-plus
 
-# 1. Google Antigravity (mặc định — trọn bộ 12 skills + plugin speckit-bridge):
+# 1. Google Antigravity (mặc định — trọn bộ 13 skills + plugin speckit-bridge):
 .\install.ps1
 
-# Chỉ cài 3 skill Plus + cầu nối (để specify-cli quản lý 9 skill lõi):
+# Chỉ cài 4 skill Plus + cầu nối (để specify-cli quản lý 9 skill lõi):
 .\install.ps1 -AddonOnly
 
 # 2. Cài cho các công cụ AI khác (antigravity | codex | claude | cursor | workspace):

@@ -5,7 +5,7 @@ compatibility: "Cross-platform (Windows PowerShell & macOS/Linux Bash) and multi
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.3.2"
+  version: "1.4.0"
 ---
 
 ## User Input

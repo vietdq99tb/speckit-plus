@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement")
+$PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement", "speckit-autoloop")
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 if ($IsWindows -or ($env:OS -eq 'Windows_NT')) {
@@ -74,8 +74,8 @@ if ($Target -in @("antigravity", "agy")) {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.3.2",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and dual implementation recommender for SpecKit Plus.",
+  "version": "1.4.0",
+  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "author": {
     "name": "vietdq99tb",
     "url": "https://github.com/vietdq99tb"
@@ -125,4 +125,4 @@ else {
     Write-Host "[OK] Installed bridge rules block -> $AgentsFile"
 }
 
-Write-Host "`nSpecKit Plus v1.3.2 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.4.0 installation complete for target '$Target'!"

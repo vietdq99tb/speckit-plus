@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $OrchPath = Join-Path $RepoRoot 'skills\speckit-team-implement\references\teamwork-orchestration.md'
+$AutoProtoPath = Join-Path $RepoRoot 'skills\speckit-autoloop\references\autoloop-protocol.md'
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -38,6 +39,19 @@ $wantedPs = @($psBlocks | Where-Object {
 })
 Assert-True ($wantedPs.Count -ge 3) "Expected at least 3 PowerShell helper code blocks in teamwork-orchestration.md (found $($wantedPs.Count))"
 foreach ($blk in $wantedPs) {
+    . ([scriptblock]::Create($blk))
+}
+
+Write-Host "=== Loading PowerShell autoloop helpers from autoloop-protocol.md ==="
+$autoProtoText = [System.IO.File]::ReadAllText($AutoProtoPath, $Utf8NoBom)
+$autoPsBlocks = [regex]::Matches($autoProtoText, '(?s)```powershell\r?\n(.*?)```') | ForEach-Object { $_.Groups[1].Value }
+$wantedAutoPs = @($autoPsBlocks | Where-Object {
+    $_ -match 'function Get-AutoloopWorkspaceStatus' -or
+    $_ -match 'function Initialize-AutoloopState' -or
+    $_ -match 'function Step-AutoloopState'
+})
+Assert-True ($wantedAutoPs.Count -ge 2) "Expected at least 2 PowerShell helper blocks in autoloop-protocol.md (found $($wantedAutoPs.Count))"
+foreach ($blk in $wantedAutoPs) {
     . ([scriptblock]::Create($blk))
 }
 
@@ -860,6 +874,7 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $r5Dir '.venv\pyvenv.cfg'), "home=x", $Utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $r5Dir 'venv\pyvenv.cfg'), "home=y", $Utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $r5Dir '.specify\.team-implement-state.json'), "{}", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r5Dir '.specify\.autoloop-state.json'), "{}", $Utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $r5Dir '.specify\.worktrees\w1\f.py'), "x=1", $Utf8NoBom)
 
         $psSnap3 = Get-WaveReviewSnapshot -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py')
@@ -886,9 +901,141 @@ try {
     Assert-True ($teamSkillMd -match 'PYTHONDONTWRITEBYTECODE=1' -and $teamSkillMd -match 'PYTEST_ADDOPTS') "R5: speckit-team-implement SKILL.md mentions reviewer temp cache env"
 
     # ------------------------------------------------------------------
-    # R6: Version 1.3.2, UTF-8 no-BOM LF encoding, installers, agy strict
+    # v1.4.0 Autoloop: Workspace inspector, state machine, 4 circuit breakers
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] R6: Version 1.3.2, UTF-8 no-BOM LF, installers, agy validate --strict ==="
+    Write-Host "=== [PS1] v1.4.0 Autoloop: Inspector, parity with Bash, state machine & circuit breakers ==="
+    $autoBashBlocks = [regex]::Matches($autoProtoText, '(?s)```bash\r?\n(.*?)```') | ForEach-Object { $_.Groups[1].Value }
+    $autoWsBash = ($autoBashBlocks | Where-Object { $_ -match 'autoloop_workspace_status\(\)' } | Select-Object -First 1)
+    Assert-True (-not [string]::IsNullOrWhiteSpace($autoWsBash)) "v1.4.0: could not find autoloop_workspace_status bash block"
+    $autoWsScript = Join-Path $TempRoot 'run_autoloop_ws.sh'
+    [System.IO.File]::WriteAllText($autoWsScript, (($autoWsBash + "`nautoloop_workspace_status `"`$`@`"`n") -replace "`r`n", "`n"), $Utf8NoBom)
+    $autoWsScriptUnix = (& $gitBash -lc "cygpath -u '$($autoWsScript -replace "'", "'\''")'").Trim()
+
+    # 1. Git & Non-Git Workspace Inspector + PS1/Bash fingerprint parity
+    $autoGitDir = Join-Path $TempRoot 'autoloop_git'
+    New-Item -ItemType Directory -Force -Path (Join-Path $autoGitDir 'specs\001\checklists') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $autoGitDir 'src') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $autoGitDir '.specify') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $autoGitDir '.gitignore'), ".specify/.autoloop-state.json`n.specify/.team-implement-state.json`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $autoGitDir 'src\app.py'), "def f(): return 1`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $autoGitDir 'specs\001\tasks.md'), "## Phase 1: Setup`n- [X] T001 Init`n## Phase 2: Core`n- [ ] T002 Build`n- [ ] T003 Test`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $autoGitDir 'specs\001\checklists\ux.md'), "- [x] Ready`n", $Utf8NoBom)
+
+    Push-Location $autoGitDir
+    try {
+        Invoke-GitQuiet @('init', '-b', 'main')
+        Invoke-GitQuiet @('config', 'user.email', 'test@example.com')
+        Invoke-GitQuiet @('config', 'user.name', 'Test')
+        Invoke-GitQuiet @('add', '.')
+        Invoke-GitQuiet @('commit', '-m', 'init')
+
+        $ws1 = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $autoGitDir
+        Assert-Equal ($ws1.open_task_ids -join ',') 'T002,T003' "v1.4.0: open_task_ids parsed accurately"
+        Assert-Equal ($ws1.checked_task_ids -join ',') 'T001' "v1.4.0: checked_task_ids parsed accurately"
+        Assert-Equal $ws1.max_task_num 3 "v1.4.0: max_task_num parsed accurately"
+        Assert-Equal $ws1.max_phase_num 2 "v1.4.0: max_phase_num parsed accurately"
+
+        # Editing tasks.md, checklists, and .autoloop-state.json MUST NOT alter code_fingerprint
+        [System.IO.File]::WriteAllText((Join-Path $autoGitDir 'specs\001\tasks.md'), "## Phase 1: Setup`n- [X] T001 Init`n## Phase 2: Core`n- [X] T002 Build`n- [ ] T003 Test`n## Phase 3: Convergence`n- [ ] T004 Fix`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $autoGitDir 'specs\001\checklists\ux.md'), "- [ ] Reopen`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $autoGitDir '.specify\.autoloop-state.json'), "{`"k`":1}`n", $Utf8NoBom)
+        $ws2 = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $autoGitDir
+        Assert-Equal $ws2.code_fingerprint $ws1.code_fingerprint "v1.4.0(Git): editing tasks.md/checklists/autoloop-state does NOT change code_fingerprint"
+        Assert-Equal $ws2.max_task_num 4 "v1.4.0: max_task_num updates after append"
+        Assert-Equal $ws2.max_phase_num 3 "v1.4.0: max_phase_num updates after append"
+
+        # Editing src/app.py MUST change code_fingerprint
+        [System.IO.File]::WriteAllText((Join-Path $autoGitDir 'src\app.py'), "def f(): return 2`n", $Utf8NoBom)
+        $ws3 = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $autoGitDir
+        Assert-True ($ws3.code_fingerprint -cne $ws1.code_fingerprint) "v1.4.0(Git): editing src/app.py changes code_fingerprint"
+
+        # PS1 vs Bash code_fingerprint parity on Git repo
+        $autoGitUnix = (& $gitBash -lc "cygpath -u '$($autoGitDir -replace "'", "'\''")'").Trim()
+        $bashWsJson = ((& $gitBash -lc "'$autoWsScriptUnix' 'specs/001/tasks.md' '$autoGitUnix'") -join "`n") | ConvertFrom-Json
+        Assert-Equal $bashWsJson.code_fingerprint $ws3.code_fingerprint "v1.4.0(Git): PS1 and Bash code_fingerprint match 100%"
+    } finally { Pop-Location }
+
+    $autoNgDir = Join-Path $TempRoot 'autoloop_nongit'
+    New-Item -ItemType Directory -Force -Path (Join-Path $autoNgDir 'specs\001') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $autoNgDir 'src') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $autoNgDir '.specify') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $autoNgDir 'src\app.py'), "x = 1`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $autoNgDir 'specs\001\tasks.md'), "## Phase 1`n- [ ] T001 A`n", $Utf8NoBom)
+    $ng1 = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $autoNgDir
+    [System.IO.File]::WriteAllText((Join-Path $autoNgDir '.specify\.autoloop-state.json'), "{`"a`":1}`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $autoNgDir 'specs\001\tasks.md'), "## Phase 1`n- [X] T001 A`n", $Utf8NoBom)
+    $ng2 = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $autoNgDir
+    Assert-Equal $ng2.code_fingerprint $ng1.code_fingerprint "v1.4.0(Non-Git): tasks.md and .autoloop-state.json ignored in code_fingerprint"
+    [System.IO.File]::WriteAllText((Join-Path $autoNgDir 'src\app.py'), "x = 2`n", $Utf8NoBom)
+    $ng3 = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $autoNgDir
+    Assert-True ($ng3.code_fingerprint -cne $ng1.code_fingerprint) "v1.4.0(Non-Git): editing src/app.py changes code_fingerprint"
+    $autoNgUnix = (& $gitBash -lc "cygpath -u '$($autoNgDir -replace "'", "'\''")'").Trim()
+    $bashNgJson = ((& $gitBash -lc "'$autoWsScriptUnix' 'specs/001/tasks.md' '$autoNgUnix'") -join "`n") | ConvertFrom-Json
+    Assert-Equal $bashNgJson.code_fingerprint $ng3.code_fingerprint "v1.4.0(Non-Git): PS1 and Bash code_fingerprint match 100%"
+
+    # 2. Happy-path multi-iteration convergence (Iter 1 tasks_appended -> continue -> Iter 2 converged)
+    $stHappy = Join-Path $TempRoot 'autoloop_happy.json'
+    $initHappy = Initialize-AutoloopState -StatePath $stHappy -FeatureDir 'specs/001-auth' -TasksFile 'specs/001-auth/tasks.md' -ImplMode 'single' -MaxIterations 5
+    Assert-Equal $initHappy.current_iteration 1 "v1.4.0: fresh state starts at iteration 1"
+    $dec1 = Step-AutoloopState -StatePath $stHappy -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001','T002') -OpenAfterImplement @() -OpenAfterConverge @('T003') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-003')
+    Assert-Equal $dec1 'continue' "v1.4.0: tasks_appended with progress returns continue"
+    $dec2 = Step-AutoloopState -StatePath $stHappy -ConvergeOutcome 'converged' -OpenBefore @('T003') -OpenAfterImplement @() -OpenAfterConverge @() -CodeFingerprintBefore 'fp2' -CodeFingerprintAfter 'fp3' -FindingSignatures @()
+    Assert-Equal $dec2 'converged' "v1.4.0: converged with 0 open tasks & 0 findings returns converged"
+    $stHappyObj = [System.IO.File]::ReadAllText($stHappy, $Utf8NoBom) | ConvertFrom-Json
+    Assert-Equal $stHappyObj.status 'converged' "v1.4.0: happy path persists status=converged"
+
+    # 3. Iteration-1 zero-open-task fast-forward (OpenBefore = @() + tasks_appended -> continue, NOT stalled)
+    $stFf = Join-Path $TempRoot 'autoloop_ff.json'
+    Initialize-AutoloopState -StatePath $stFf -FeatureDir 'specs/002-ff' -TasksFile 'specs/002-ff/tasks.md' -ImplMode 'team' -MaxIterations 5 | Out-Null
+    $decFf = Step-AutoloopState -StatePath $stFf -ConvergeOutcome 'tasks_appended' -OpenBefore @() -OpenAfterImplement @() -OpenAfterConverge @('T010') -CodeFingerprintBefore 'fpA' -CodeFingerprintAfter 'fpA' -FindingSignatures @('partial|HIGH|US1/AC1')
+    Assert-Equal $decFf 'continue' "v1.4.0: Iteration 1 with 0 open tasks fast-forwards cleanly without false stall"
+
+    # 4. Invariant violation guard: cannot report converged when open tasks or findings remain
+    $threwInv = $false
+    try {
+        Step-AutoloopState -StatePath $stFf -ConvergeOutcome 'converged' -OpenBefore @('T010') -OpenAfterImplement @('T010') -OpenAfterConverge @('T010') -CodeFingerprintBefore 'fpA' -CodeFingerprintAfter 'fpB' -FindingSignatures @() | Out-Null
+    } catch { $threwInv = ($_.Exception.Message -match 'INVALID_CONVERGE_OUTCOME') }
+    Assert-True $threwInv "v1.4.0: Step-AutoloopState rejects converged when open tasks remain"
+
+    # 5. Circuit Breaker 1: human_decision_required (all findings are unrequested)
+    $stCb1 = Join-Path $TempRoot 'autoloop_cb1.json'
+    Initialize-AutoloopState -StatePath $stCb1 -FeatureDir 'specs/003-cb1' -TasksFile 'specs/003-cb1/tasks.md' -MaxIterations 5 | Out-Null
+    $decCb1 = Step-AutoloopState -StatePath $stCb1 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('unrequested|MEDIUM|src/extra.py')
+    Assert-Equal $decCb1 'halt:human_decision_required' "v1.4.0: CB1 halts when all remaining findings are unrequested"
+
+    # 6. Circuit Breaker 2: stalled_no_progress (open_before > 0, 0 completed, 0 code change)
+    $stCb2 = Join-Path $TempRoot 'autoloop_cb2.json'
+    Initialize-AutoloopState -StatePath $stCb2 -FeatureDir 'specs/004-cb2' -TasksFile 'specs/004-cb2/tasks.md' -MaxIterations 5 | Out-Null
+    $decCb2 = Step-AutoloopState -StatePath $stCb2 -ConvergeOutcome 'open_tasks_pending' -OpenBefore @('T001') -OpenAfterImplement @('T001') -OpenAfterConverge @('T001') -CodeFingerprintBefore 'fpSame' -CodeFingerprintAfter 'fpSame' -FindingSignatures @('missing|HIGH|FR-001')
+    Assert-Equal $decCb2 'halt:stalled_no_progress' "v1.4.0: CB2 halts on zero task completion and zero code change"
+
+    # 7. Circuit Breaker 3: repeated_findings_oscillation (identical finding_signatures across 2 consecutive passes)
+    $stCb3 = Join-Path $TempRoot 'autoloop_cb3.json'
+    Initialize-AutoloopState -StatePath $stCb3 -FeatureDir 'specs/005-cb3' -TasksFile 'specs/005-cb3/tasks.md' -MaxIterations 5 | Out-Null
+    $decCb3a = Step-AutoloopState -StatePath $stCb3 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-009')
+    Assert-Equal $decCb3a 'continue' "v1.4.0: CB3 pass 1 continues"
+    $decCb3b = Step-AutoloopState -StatePath $stCb3 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T002') -OpenAfterImplement @() -OpenAfterConverge @('T003') -CodeFingerprintBefore 'fp2' -CodeFingerprintAfter 'fp3' -FindingSignatures @('missing|HIGH|FR-009')
+    Assert-Equal $decCb3b 'halt:repeated_findings_oscillation' "v1.4.0: CB3 halts on repeated identical finding_signatures"
+
+    # 8. Circuit Breaker 4: max_iterations_reached + resume with higher MaxIterations
+    $stCb4 = Join-Path $TempRoot 'autoloop_cb4.json'
+    Initialize-AutoloopState -StatePath $stCb4 -FeatureDir 'specs/006-cb4' -TasksFile 'specs/006-cb4/tasks.md' -MaxIterations 2 | Out-Null
+    Assert-Equal (Step-AutoloopState -StatePath $stCb4 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-001')) 'continue' "v1.4.0: CB4 iter 1 continues"
+    Assert-Equal (Step-AutoloopState -StatePath $stCb4 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T002') -OpenAfterImplement @() -OpenAfterConverge @('T003') -CodeFingerprintBefore 'fp2' -CodeFingerprintAfter 'fp3' -FindingSignatures @('partial|MEDIUM|FR-002')) 'halt:max_iterations_reached' "v1.4.0: CB4 halts when current_iteration == max_iterations"
+    $resumedCb4 = Initialize-AutoloopState -StatePath $stCb4 -FeatureDir 'specs/006-cb4' -TasksFile 'specs/006-cb4/tasks.md' -MaxIterations 4
+    Assert-Equal $resumedCb4.current_iteration 3 "v1.4.0: resuming from max_iterations_reached with higher limit advances to iteration 3"
+
+    # 9. Cross-feature active-state protection
+    $threwOther = $false
+    try {
+        Initialize-AutoloopState -StatePath $stCb4 -FeatureDir 'specs/999-other' -TasksFile 'specs/999-other/tasks.md' | Out-Null
+    } catch { $threwOther = ($_.Exception.Message -match 'ACTIVE_OTHER_FEATURE') }
+    Assert-True $threwOther "v1.4.0: active running state for another feature throws unless -Reset is passed"
+
+    # ------------------------------------------------------------------
+    # R6: Version 1.4.0, UTF-8 no-BOM LF encoding, installers, agy strict
+    # ------------------------------------------------------------------
+    Write-Host "=== [PS1] R6: Version 1.4.0, UTF-8 no-BOM LF, installers, agy validate --strict ==="
     $allRepoFiles = Get-ChildItem -LiteralPath $RepoRoot -Recurse -File | Where-Object { $_.FullName -notmatch '\\\.git\\' }
     foreach ($rf in $allRepoFiles) {
         $bytes = [System.IO.File]::ReadAllBytes($rf.FullName)
@@ -897,39 +1044,46 @@ try {
         $text = $Utf8NoBom.GetString($bytes)
         Assert-True (-not $text.Contains("`r")) "R6: File contains CR/CRLF: $($rf.FullName)"
         if ($rf.Name -ne 'Verify-SpecKitPlus.ps1' -and $rf.Name -ne 'verify_bash.sh') {
-            Assert-True ($text -notmatch '1\.3\.[01]') "R6: Stale 1.3.0/1.3.1 reference found in $($rf.FullName)"
+            Assert-True ($text -notmatch '1\.3\.[012]') "R6: Stale 1.3.x reference found in $($rf.FullName)"
         }
     }
 
     $pluginJson = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'plugin.json'), $Utf8NoBom)
-    Assert-True ($pluginJson -match '"version":\s*"1\.3\.2"') "R6: plugin.json version is 1.3.2"
-    Assert-True ($agentsMd -match 'v1\.3\.2') "R6: rules/AGENTS.md version is v1.3.2"
-    Assert-True ($discussMd -match 'version:\s*"1\.3\.2"') "R6: speckit-discuss version is 1.3.2"
-    Assert-True ($councilMd -match 'version:\s*"1\.3\.2"') "R6: speckit-council version is 1.3.2"
-    Assert-True ($teamSkillMd -match 'version:\s*"1\.3\.2"') "R6: speckit-team-implement version is 1.3.2"
-    Assert-True ($orchText -match 'v1\.3\.2' -and $orchText -match '"version":\s*"1\.3\.2"') "R6: teamwork-orchestration.md version is 1.3.2"
+    $autoloopSkillMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-autoloop\SKILL.md'), $Utf8NoBom)
+    Assert-True ($pluginJson -match '"version":\s*"1\.4\.0"') "R6: plugin.json version is 1.4.0"
+    Assert-True ($agentsMd -match 'v1\.4\.0' -and $agentsMd -match '/speckit-autoloop') "R6: rules/AGENTS.md version is v1.4.0 and recommends /speckit-autoloop"
+    Assert-True ($discussMd -match 'version:\s*"1\.4\.0"') "R6: speckit-discuss version is 1.4.0"
+    Assert-True ($councilMd -match 'version:\s*"1\.4\.0"') "R6: speckit-council version is 1.4.0"
+    Assert-True ($teamSkillMd -match 'version:\s*"1\.4\.0"') "R6: speckit-team-implement version is 1.4.0"
+    Assert-True ($orchText -match 'v1\.4\.0' -and $orchText -match '"version":\s*"1\.4\.0"') "R6: teamwork-orchestration.md version is 1.4.0"
+    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.4\.0"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
+    Assert-True ($autoProtoText -match 'v1\.4\.0' -and $autoProtoText -match '"version":\s*"1\.4\.0"') "R6: autoloop-protocol.md version is 1.4.0"
 
     $readmeEn = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.md'), $Utf8NoBom)
     $readmeVi = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.vi.md'), $Utf8NoBom)
-    Assert-True ($readmeEn -match 'v1\.3\.2' -and $readmeEn -match '1\.4\.x' -and $readmeEn -match 'v1\.4\.5\+') "R6: README.md updates to v1.3.2 and preserves specify-cli 1.4.x / v1.4.5+"
-    Assert-True ($readmeVi -match 'v1\.3\.2' -and $readmeVi -match 'v1\.4\.5\+') "R6: README.vi.md updates to v1.3.2 and preserves specify-cli v1.4.5+"
+    Assert-True ($readmeEn -match 'v1\.4\.0' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '1\.4\.x' -and $readmeEn -match 'v1\.4\.5\+') "R6: README.md updates to v1.4.0, documents /speckit-autoloop, and preserves specify-cli 1.4.x / v1.4.5+"
+    Assert-True ($readmeVi -match 'v1\.4\.0' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match 'v1\.4\.5\+') "R6: README.vi.md updates to v1.4.0, documents /speckit-autoloop, and preserves specify-cli v1.4.5+"
 
-    # Test install.ps1 against isolated temp -ConfigRoot (default 12 skills & -AddonOnly)
+    # Test install.ps1 against isolated temp -ConfigRoot (default 13 skills & -AddonOnly)
     $psInstFull = Join-Path $TempRoot 'ps_inst_full'
     & (Join-Path $RepoRoot 'install.ps1') -Target antigravity -ConfigRoot $psInstFull | Out-Null
     $fullSkillCount = (Get-ChildItem -LiteralPath (Join-Path $psInstFull 'skills') -Directory -Filter 'speckit-*').Count
-    Assert-Equal $fullSkillCount 12 "R6: install.ps1 default installs 12 skills"
+    Assert-Equal $fullSkillCount 13 "R6: install.ps1 default installs 13 skills"
     $bridgeJson = [System.IO.File]::ReadAllText((Join-Path $psInstFull 'plugins\speckit-bridge\plugin.json'), $Utf8NoBom)
-    Assert-True ($bridgeJson -match '"version":\s*"1\.3\.2"') "R6: install.ps1 writes speckit-bridge version 1.3.2"
+    Assert-True ($bridgeJson -match '"version":\s*"1\.4\.0"') "R6: install.ps1 writes speckit-bridge version 1.4.0"
 
     $psInstAddon = Join-Path $TempRoot 'ps_inst_addon'
     New-Item -ItemType Directory -Force -Path (Join-Path $psInstAddon 'skills\speckit-specify') | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $psInstAddon 'skills\speckit-specify\SKILL.md'), "CORE_KEEP`n", $Utf8NoBom)
     & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target antigravity -ConfigRoot $psInstAddon | Out-Null
     Assert-Equal ([System.IO.File]::ReadAllText((Join-Path $psInstAddon 'skills\speckit-specify\SKILL.md'), $Utf8NoBom)) "CORE_KEEP`n" "R6: install.ps1 -AddonOnly preserves existing core skill"
-    Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-team-implement\SKILL.md')) "R6: install.ps1 -AddonOnly installs Plus skills"
+    Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-discuss\SKILL.md')) "R6: install.ps1 -AddonOnly installs speckit-discuss"
+    Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-council\SKILL.md')) "R6: install.ps1 -AddonOnly installs speckit-council"
+    Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-team-implement\SKILL.md')) "R6: install.ps1 -AddonOnly installs speckit-team-implement"
+    Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-autoloop\SKILL.md')) "R6: install.ps1 -AddonOnly installs speckit-autoloop"
+    Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-autoloop\references\autoloop-protocol.md')) "R6: install.ps1 -AddonOnly installs autoloop-protocol.md"
 
-    # Run Git Bash suite (tests Bash R1, R2, R3, R4, R5, and install.sh)
+    # Run Git Bash suite (tests Bash R1, R2, R3, R4, R5, v1.4.0 Autoloop, and install.sh)
     Write-Host "=== Running Git Bash test suite (tests/verify_bash.sh) ==="
     $bashTestUnix = (& $gitBash -lc "cygpath -u '$((Join-Path $RepoRoot 'tests\verify_bash.sh') -replace "'", "'\''")'").Trim()
     & $gitBash -lc "'$bashTestUnix'"
@@ -943,7 +1097,7 @@ try {
     & $agyExe plugin validate --strict (Join-Path $psInstAddon 'plugins\speckit-bridge')
     Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp speckit-bridge"
 
-    Write-Host "`nALL SPECKIT PLUS v1.3.2 VERIFICATION CHECKS PASSED!"
+    Write-Host "`nALL SPECKIT PLUS v1.4.0 VERIFICATION CHECKS PASSED!"
 } finally {
     Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

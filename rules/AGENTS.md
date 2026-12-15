@@ -1,6 +1,6 @@
-# SpecKit Plus Workflow Bridge Rules (v1.3.2)
+# SpecKit Plus Workflow Bridge Rules (v1.4.0)
 
-Global rules bridging `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, and the 9 core `speckit-*` skills across sessions without altering any core `SKILL.md` file.
+Global rules bridging `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, `/speckit-autoloop`, and the 9 core `speckit-*` skills across sessions without altering any core `SKILL.md` file.
 
 ## Rule 1: Per-Feature Discussion Binding & Auto-Load in `/speckit-specify` and `/speckit-plan`
 
@@ -40,17 +40,18 @@ Discussion briefs created by `/speckit-discuss` and `/speckit-council` live in `
   2. When a matching brief is found, inject **Section 6** (`Technical Notes (For /speckit-plan Only)`) plus any technical/architectural rationale under **`Council Debate Summary`** alongside `FEATURE_SPEC` (`spec.md`) and `.specify/memory/constitution.md`.
   3. If no matching brief or technical section exists, proceed normally.
 
-## Rule 2: Recommend Both `/speckit-implement` and `/speckit-team-implement` Side-by-Side
+## Rule 2: Recommend `/speckit-implement`, `/speckit-team-implement`, and `/speckit-autoloop` Side-by-Side
 
-Whenever `/speckit-tasks`, `/speckit-analyze`, or `/speckit-converge` finishes and presents next steps or completion output, automatically suggest **both** implementation paths side-by-side:
+Whenever `/speckit-tasks`, `/speckit-analyze`, or `/speckit-converge` finishes and presents next steps or completion output, automatically suggest the implementation paths side-by-side:
 
 - `/speckit-implement` — standard single-agent sequential execution of `tasks.md` (best for small/tightly-coupled task lists).
 - `/speckit-team-implement` — multi-agent Teamwork wave execution (`Orchestrator + parallel Workers + independent Reviewer/Challenger`, best for medium/large `[P]` and `[US#]` task lists).
+- `/speckit-autoloop` — closed-loop controller that automatically alternates `/speckit-implement` (or `/speckit-team-implement` with `--team`) and `/speckit-converge` until `✅ Converged` or a safety circuit-breaker triggers.
 
 Apply command-specific guardrails:
-- **After `/speckit-tasks`**: Always include both `/speckit-implement` and `/speckit-team-implement` in next steps.
-- **After `/speckit-analyze`**: Present both side-by-side; if `CRITICAL` issues were detected, state clearly that `CRITICAL` issues must be resolved before running either command.
-- **After `/speckit-converge`**: Present both side-by-side when `tasks_appended` or `open_tasks_pending` (unchecked `- [ ]` tasks remain in `tasks.md`); when `converged` (0 actionable gaps remaining), respect the `converged` result without suggesting further implementation.
+- **After `/speckit-tasks`**: Always include `/speckit-implement`, `/speckit-team-implement`, and `/speckit-autoloop` in next steps.
+- **After `/speckit-analyze`**: Present them side-by-side; if `CRITICAL` issues were detected, state clearly that `CRITICAL` issues must be resolved before running any implementation command.
+- **After `/speckit-converge`**: Present them side-by-side when `tasks_appended` or `open_tasks_pending` (unchecked `- [ ]` tasks remain in `tasks.md`); when `converged` (0 actionable gaps remaining), respect the `converged` result without suggesting further implementation.
 
 ## Rule 3: Deduplicate Open Tasks in `/speckit-converge`
 

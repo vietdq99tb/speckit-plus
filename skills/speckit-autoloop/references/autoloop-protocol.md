@@ -1,0 +1,1407 @@
+# Closed-Loop Implement ↔ Converge Protocol (`v1.4.0`)
+
+This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), and deterministic circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`) for `/speckit-autoloop`.
+
+---
+
+## 1. Loop State Schema (`.specify/.autoloop-state.json`)
+
+```json
+{
+  "version": "1.4.0",
+  "feature_dir": "specs/001-example-feature",
+  "tasks_file": "specs/001-example-feature/tasks.md",
+  "impl_mode": "single",
+  "max_iterations": 5,
+  "current_iteration": 1,
+  "status": "running",
+  "halt_reason": null,
+  "updated_at": "2026-12-15T09:00:00Z",
+  "history": [
+    {
+      "iteration": 1,
+      "open_before": ["T001", "T002"],
+      "completed_in_implement": ["T001", "T002"],
+      "open_after_implement": [],
+      "appended_in_converge": ["T003"],
+      "open_after_converge": ["T003"],
+      "code_fingerprint_before": "a1b2c3...",
+      "code_fingerprint_after": "d4e5f6...",
+      "code_changed": true,
+      "converge_outcome": "tasks_appended",
+      "finding_signatures": ["missing|HIGH|FR-003"]
+    }
+  ]
+}
+```
+
+- `impl_mode`: `"single"` (`/speckit-implement`, default) or `"team"` (`/speckit-team-implement`, enabled by `--team`).
+- `status`: `"running"` | `"converged"` | `"halted"`.
+- `halt_reason`: `null` | `"implement_blocked"` | `"team_wave_blocked"` | `"human_decision_required"` | `"stalled_no_progress"` | `"repeated_findings_oscillation"` | `"max_iterations_reached"`.
+
+---
+
+## 2. Cross-OS `.gitignore` Preflight
+
+Run once before creating `.specify/.autoloop-state.json` when inside a Git repository. Include `.specify/.team-implement-state.json` and `.specify/.worktrees/` whenever `--team` (`impl_mode = "team"`) is active.
+
+- **PowerShell 5.1+**:
+  ```powershell
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+      $repoRoot = (git rev-parse --show-toplevel 2>$null)
+      $inGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
+  } finally { $ErrorActionPreference = $prevEap }
+  if ($inGit) {
+      $repoRoot = $repoRoot.Trim()
+      $entries = @('.specify/.autoloop-state.json')
+      if ($ImplMode -eq 'team') {
+          $entries += @('.specify/.team-implement-state.json', '.specify/.worktrees/')
+      }
+      $prevEap2 = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+          foreach ($entry in $entries) {
+              git -C $repoRoot ls-files --error-unmatch -- $entry 2>$null | Out-Null
+              if ($LASTEXITCODE -eq 0) {
+                  git -C $repoRoot rm -r --cached --ignore-unmatch -- $entry | Out-Null
+              }
+          }
+          $need = @()
+          foreach ($entry in $entries) {
+              git -C $repoRoot check-ignore -q -- $entry 2>$null
+              if ($LASTEXITCODE -ne 0) { $need += $entry }
+          }
+      } finally { $ErrorActionPreference = $prevEap2 }
+      if ($need.Count -gt 0) {
+          $gi = Join-Path $repoRoot '.gitignore'
+          $raw = if (Test-Path -LiteralPath $gi) { [System.IO.File]::ReadAllBytes($gi) } else { [byte[]]@() }
+          $lines = if ($raw.Length -gt 0) { @(Get-Content -LiteralPath $gi -Encoding UTF8) } else { @() }
+          $toAppend = @($need | Where-Object { $lines -notcontains $_ })
+          if ($toAppend.Count -gt 0) {
+              $prefix = if ($raw.Length -gt 0 -and $raw[$raw.Length - 1] -ne 10) { "`n" } else { "" }
+              [System.IO.File]::AppendAllText($gi, ($prefix + ($toAppend -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding $false))
+          }
+      }
+      foreach ($entry in $entries) {
+          git -C $repoRoot check-ignore -q -- $entry
+          if ($LASTEXITCODE -ne 0) { throw "GITIGNORE PREFLIGHT FAILED: $entry is not ignored by Git" }
+      }
+  }
+  ```
+
+- **Bash (Linux / macOS / Git Bash)**:
+  ```bash
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    (
+      cd "$(git rev-parse --show-toplevel)"
+      entries=('.specify/.autoloop-state.json')
+      if [ "${IMPL_MODE:-single}" = "team" ]; then
+        entries+=('.specify/.team-implement-state.json' '.specify/.worktrees/')
+      fi
+      for entry in "${entries[@]}"; do
+        if git ls-files --error-unmatch -- "$entry" >/dev/null 2>&1; then
+          git rm -r --cached --ignore-unmatch -- "$entry" >/dev/null
+        fi
+        if ! git check-ignore -q -- "$entry" 2>/dev/null; then
+          touch .gitignore
+          if ! tr -d '\r' < .gitignore | grep -qxF -- "$entry"; then
+            if [ -s .gitignore ] && [ -n "$(tail -c 1 .gitignore)" ]; then
+              printf '\n' >> .gitignore
+            fi
+            printf '%s\n' "$entry" >> .gitignore
+          fi
+        fi
+        git check-ignore -q -- "$entry" || { echo "GITIGNORE PREFLIGHT FAILED: $entry" >&2; exit 1; }
+      done
+    )
+  fi
+  ```
+
+---
+
+## 3. Cross-OS Workspace & `tasks.md` Inspector
+
+Computes open/checked task IDs, highest `T###` and `Phase N` numbers, and a deterministic SHA-256 `code_fingerprint` that **excludes** `tasks.md`, sibling `checklists/`, `.specify/.autoloop-state.json`, `.specify/.team-implement-state.json`, `.specify/.worktrees/`, and standard cache/dependency directories. Editing only `tasks.md` or loop state files never mutates `code_fingerprint`, while editing, staging, committing, creating, or deleting application/test code always mutates `code_fingerprint`.
+
+### PowerShell 5.1+ (`Get-AutoloopWorkspaceStatus`)
+
+```powershell
+function Get-AutoloopWorkspaceStatus {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TasksPath,
+        [string]$RepoRoot = (Get-Location).Path,
+        [switch]$AsJson
+    )
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $isWin = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.Platform -eq 'Win32NT')
+    $pathCmp = if ($isWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    function Normalize-Rel([string]$P) {
+        if ([string]::IsNullOrWhiteSpace($P)) { return '' }
+        $n = $P.Replace('\', '/')
+        while ($n.StartsWith('./', [System.StringComparison]::Ordinal)) { $n = $n.Substring(2) }
+        return $n.TrimEnd('/')
+    }
+    function Get-BytesSha256([byte[]]$Data) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hash = $sha.ComputeHash($Data)
+            return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    }
+    function Get-FileSha256OrMissing([string]$FullPath) {
+        if (Test-Path -LiteralPath $FullPath -PathType Leaf) {
+            return (Get-FileHash -LiteralPath $FullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        return 'MISSING'
+    }
+    function Get-GitRawBytes([string]$GitDir, [string[]]$GitArgs) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'git'
+        $allArgs = @('-C', $GitDir) + $GitArgs
+        $psi.Arguments = (($allArgs | ForEach-Object {
+            if ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"') + '"' } else { $_ }
+        }) -join ' ')
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $ms = New-Object System.IO.MemoryStream
+        $proc.StandardOutput.BaseStream.CopyTo($ms)
+        $errTask = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        return [pscustomobject]@{ ExitCode = $proc.ExitCode; Bytes = $ms.ToArray(); StdErr = $errTask }
+    }
+
+    $rootFull = [System.IO.Path]::GetFullPath($RepoRoot)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $gitCheck = (git -C $rootFull rev-parse --is-inside-work-tree 2>$null)
+        $isGit = ($LASTEXITCODE -eq 0 -and ($gitCheck -join '').Trim() -eq 'true')
+        $baseDir = if ($isGit) {
+            [System.IO.Path]::GetFullPath((git -C $rootFull rev-parse --show-toplevel 2>$null).Trim())
+        } else {
+            $rootFull
+        }
+    } finally { $ErrorActionPreference = $prevEap }
+
+    $tasksFull = if ([System.IO.Path]::IsPathRooted($TasksPath)) {
+        [System.IO.Path]::GetFullPath($TasksPath)
+    } else {
+        [System.IO.Path]::GetFullPath((Join-Path $baseDir $TasksPath))
+    }
+    if (-not (Test-Path -LiteralPath $tasksFull -PathType Leaf)) {
+        throw "Tasks file not found: $tasksFull"
+    }
+
+    $openIds = New-Object System.Collections.Generic.List[string]
+    $checkedIds = New-Object System.Collections.Generic.List[string]
+    $maxTaskNum = 0
+    $maxPhaseNum = 0
+    $rawTasks = [System.IO.File]::ReadAllText($tasksFull, $utf8NoBom)
+    $taskLines = $rawTasks -split "`r?`n"
+    for ($i = 0; $i -lt $taskLines.Length; $i++) {
+        $line = $taskLines[$i]
+        $lineNum = $i + 1
+        if ($line -match '^\s*-\s*\[ \]\s*(.*)$') {
+            $body = $Matches[1]
+            if ($body -match '\b(T\d+)\b') { $openIds.Add($Matches[1]) } else { $openIds.Add("L$lineNum") }
+        } elseif ($line -match '^\s*-\s*\[[xX]\]\s*(.*)$') {
+            $body = $Matches[1]
+            if ($body -match '\b(T\d+)\b') { $checkedIds.Add($Matches[1]) } else { $checkedIds.Add("L$lineNum") }
+        }
+        foreach ($tm in [regex]::Matches($line, '\bT(\d+)\b')) {
+            $n = [int]$tm.Groups[1].Value
+            if ($n -gt $maxTaskNum) { $maxTaskNum = $n }
+        }
+        if ($line -match '^(?i)##+\s+Phase\s+(\d+)\b') {
+            $pn = [int]$Matches[1]
+            if ($pn -gt $maxPhaseNum) { $maxPhaseNum = $pn }
+        }
+    }
+
+    $baseNorm = $baseDir.Replace('\', '/').TrimEnd('/')
+    $tasksNorm = $tasksFull.Replace('\', '/')
+    $tasksRel = ''
+    if ($tasksNorm.StartsWith($baseNorm + '/', $pathCmp)) {
+        $tasksRel = $tasksNorm.Substring($baseNorm.Length + 1)
+    }
+    $checklistsRel = ''
+    if ($tasksRel) {
+        $tasksDirRel = if ($tasksRel.Contains('/')) { $tasksRel.Substring(0, $tasksRel.LastIndexOf('/')) } else { '' }
+        $checklistsRel = if ($tasksDirRel) { "$tasksDirRel/checklists" } else { 'checklists' }
+    }
+
+    $excludedDirNames = @('.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', 'node_modules', '.venv', 'venv')
+    function Test-IsExcludedPath([string]$Rel) {
+        $r = Normalize-Rel $Rel
+        if ([string]::IsNullOrWhiteSpace($r)) { return $true }
+        if ($tasksRel -and ($r -ceq $tasksRel)) { return $true }
+        if ($checklistsRel -and ($r -ceq $checklistsRel -or $r.StartsWith($checklistsRel + '/', [System.StringComparison]::Ordinal))) { return $true }
+        if ($r -ceq '.specify/.autoloop-state.json' -or $r -ceq '.specify/.team-implement-state.json') { return $true }
+        if ($r -ceq '.specify/.worktrees' -or $r.StartsWith('.specify/.worktrees/', [System.StringComparison]::Ordinal)) { return $true }
+        if ($r.EndsWith('.pyc', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        foreach ($seg in ($r -split '/')) {
+            if ($excludedDirNames -contains $seg) { return $true }
+        }
+        return $false
+    }
+
+    $fpLines = New-Object System.Collections.Generic.List[string]
+    if ($isGit) {
+        $headRes = Get-GitRawBytes $baseDir @('rev-parse', '--verify', '--quiet', 'HEAD')
+        $headTxt = [System.Text.Encoding]::UTF8.GetString($headRes.Bytes).Trim()
+        if ($headRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($headTxt)) {
+            $fpLines.Add("HEAD|$headTxt")
+        } else {
+            $fpLines.Add("HEAD|UNBORN")
+        }
+
+        $idxMap = @{}
+        $lsIdx = Get-GitRawBytes $baseDir @('-c', 'core.quotepath=false', 'ls-files', '-s', '-z')
+        if ($lsIdx.ExitCode -eq 0 -and $lsIdx.Bytes.Length -gt 0) {
+            foreach ($rec in ([System.Text.Encoding]::UTF8.GetString($lsIdx.Bytes) -split "`0")) {
+                if ([string]::IsNullOrEmpty($rec)) { continue }
+                $tabIdx = $rec.IndexOf("`t")
+                if ($tabIdx -lt 0) { continue }
+                $metaParts = ($rec.Substring(0, $tabIdx) -split '\s+')
+                $pRel = Normalize-Rel ($rec.Substring($tabIdx + 1))
+                if ($metaParts.Length -ge 3) {
+                    $entryVal = "$($metaParts[2]):$($metaParts[1])"
+                    if ($idxMap.ContainsKey($pRel)) { $idxMap[$pRel] = $idxMap[$pRel] + ',' + $entryVal } else { $idxMap[$pRel] = $entryVal }
+                }
+            }
+        }
+
+        $candSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach ($cmdArgs in @(
+            @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z'),
+            @('-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '-z'),
+            @('-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard', '-z')
+        )) {
+            $res = Get-GitRawBytes $baseDir $cmdArgs
+            if ($res.ExitCode -eq 0 -and $res.Bytes.Length -gt 0) {
+                foreach ($p in ([System.Text.Encoding]::UTF8.GetString($res.Bytes) -split "`0")) {
+                    $n = Normalize-Rel $p
+                    if (-not (Test-IsExcludedPath $n)) { [void]$candSet.Add($n) }
+                }
+            }
+        }
+        [string[]]$sortedPaths = @($candSet)
+        [Array]::Sort($sortedPaths, [System.StringComparer]::Ordinal)
+        foreach ($rel in $sortedPaths) {
+            $wtHash = Get-FileSha256OrMissing (Join-Path $baseDir ($rel.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+            $idxVal = if ($idxMap.ContainsKey($rel)) { $idxMap[$rel] } else { 'NONE' }
+            $fpLines.Add("FILE|$rel|$wtHash|$idxVal")
+        }
+    } else {
+        $fpLines.Add("GIT|NONE")
+        $rootPrefix = $baseDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        $fileSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        $stack = New-Object System.Collections.Generic.Stack[string]
+        $stack.Push($baseDir)
+        while ($stack.Count -gt 0) {
+            $curr = $stack.Pop()
+            foreach ($sub in (Get-ChildItem -LiteralPath $curr -Directory -Force -ErrorAction SilentlyContinue)) {
+                $relDir = Normalize-Rel ($sub.FullName.Substring($rootPrefix.Length))
+                if ($excludedDirNames -contains $sub.Name) { continue }
+                if ($relDir -ceq '.specify/.worktrees' -or $relDir.StartsWith('.specify/.worktrees/', [System.StringComparison]::Ordinal)) { continue }
+                $stack.Push($sub.FullName)
+            }
+            foreach ($item in (Get-ChildItem -LiteralPath $curr -File -Force -ErrorAction SilentlyContinue)) {
+                $rel = Normalize-Rel ($item.FullName.Substring($rootPrefix.Length))
+                if (-not (Test-IsExcludedPath $rel)) { [void]$fileSet.Add($rel) }
+            }
+        }
+        [string[]]$sortedPaths = @($fileSet)
+        [Array]::Sort($sortedPaths, [System.StringComparer]::Ordinal)
+        foreach ($rel in $sortedPaths) {
+            $wtHash = Get-FileSha256OrMissing (Join-Path $baseDir ($rel.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+            $fpLines.Add("FILE|$rel|$wtHash")
+        }
+    }
+
+    $fpHash = Get-BytesSha256 ($utf8NoBom.GetBytes(($fpLines -join "`n")))
+    $result = [ordered]@{
+        open_task_ids    = [string[]]@($openIds.ToArray())
+        checked_task_ids = [string[]]@($checkedIds.ToArray())
+        open_count       = $openIds.Count
+        checked_count    = $checkedIds.Count
+        max_task_num     = $maxTaskNum
+        max_phase_num    = $maxPhaseNum
+        code_fingerprint = $fpHash
+    }
+    if ($AsJson) {
+        return ($result | ConvertTo-Json -Depth 10 -Compress)
+    }
+    return [pscustomobject]$result
+}
+```
+
+### Bash (`autoloop_workspace_status` — Linux / macOS / Git Bash, Python 3 or Node fallback)
+
+```bash
+autoloop_workspace_status() {
+  local tasks_path="${1:?Usage: autoloop_workspace_status <tasks_path> [repo_root]}"
+  local repo_root="${2:-$(pwd)}"
+
+  local rt="" rt_is_win=0
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+    rt="python3"
+    if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+    rt="python"
+    if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    rt="node"
+    if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform==="win32"?0:1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  else
+    echo "Error: python3, python, or node is required for autoloop_workspace_status." >&2
+    return 1
+  fi
+
+  local tasks_arg="$tasks_path" root_arg="$repo_root"
+  if [ "$rt_is_win" -eq 1 ]; then
+    tasks_arg="$(cygpath -w "$tasks_path")"
+    root_arg="$(cygpath -w "$repo_root")"
+  fi
+
+  if [ "$rt" = "node" ]; then
+    if ! node - "$tasks_arg" "$root_arg" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const cp = require("child_process");
+
+const [tasksInput, repoInput] = process.argv.slice(2);
+const isWin = process.platform === "win32";
+const normRel = (p) => {
+  if (!p) return "";
+  let n = p.replace(/\\/g, "/");
+  while (n.startsWith("./")) n = n.slice(2);
+  return n.replace(/\/+$/, "");
+};
+const sha256Bytes = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+const sha256File = (full) => {
+  try {
+    const st = fs.statSync(full);
+    if (!st.isFile()) return "MISSING";
+    return sha256Bytes(fs.readFileSync(full));
+  } catch {
+    return "MISSING";
+  }
+};
+const runGit = (cwd, args) => {
+  const res = cp.spawnSync("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
+  return { code: res.status === null ? 1 : res.status, buf: res.stdout || Buffer.alloc(0) };
+};
+
+const rootFull = path.resolve(repoInput);
+const gitCheck = runGit(rootFull, ["rev-parse", "--is-inside-work-tree"]);
+const isGit = gitCheck.code === 0 && gitCheck.buf.toString("utf8").trim() === "true";
+const baseDir = isGit ? path.resolve(runGit(rootFull, ["rev-parse", "--show-toplevel"]).buf.toString("utf8").trim()) : rootFull;
+const tasksFull = path.isAbsolute(tasksInput) ? path.resolve(tasksInput) : path.resolve(baseDir, tasksInput);
+if (!fs.existsSync(tasksFull) || !fs.statSync(tasksFull).isFile()) {
+  console.error(`Tasks file not found: ${tasksFull}`);
+  process.exit(1);
+}
+
+const openIds = [];
+const checkedIds = [];
+let maxTaskNum = 0;
+let maxPhaseNum = 0;
+const lines = fs.readFileSync(tasksFull, "utf8").split(/\r?\n/);
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  const lineNum = i + 1;
+  let m = line.match(/^\s*-\s*\[ \]\s*(.*)$/);
+  if (m) {
+    const tm = m[1].match(/\b(T\d+)\b/);
+    openIds.push(tm ? tm[1] : `L${lineNum}`);
+  } else {
+    m = line.match(/^\s*-\s*\[[xX]\]\s*(.*)$/);
+    if (m) {
+      const tm = m[1].match(/\b(T\d+)\b/);
+      checkedIds.push(tm ? tm[1] : `L${lineNum}`);
+    }
+  }
+  for (const tm of line.matchAll(/\bT(\d+)\b/g)) {
+    const n = parseInt(tm[1], 10);
+    if (n > maxTaskNum) maxTaskNum = n;
+  }
+  const pm = line.match(/^##+\s+Phase\s+(\d+)\b/i);
+  if (pm) {
+    const pn = parseInt(pm[1], 10);
+    if (pn > maxPhaseNum) maxPhaseNum = pn;
+  }
+}
+
+const baseNorm = baseDir.replace(/\\/g, "/").replace(/\/+$/, "");
+const tasksNorm = tasksFull.replace(/\\/g, "/");
+let tasksRel = "";
+if (isWin ? tasksNorm.toLowerCase().startsWith((baseNorm + "/").toLowerCase()) : tasksNorm.startsWith(baseNorm + "/")) {
+  tasksRel = tasksNorm.slice(baseNorm.length + 1);
+}
+let checklistsRel = "";
+if (tasksRel) {
+  const slash = tasksRel.lastIndexOf("/");
+  const tasksDirRel = slash >= 0 ? tasksRel.slice(0, slash) : "";
+  checklistsRel = tasksDirRel ? `${tasksDirRel}/checklists` : "checklists";
+}
+const excludedDirs = new Set([".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"]);
+const isExcluded = (rel) => {
+  const r = normRel(rel);
+  if (!r) return true;
+  if (tasksRel && r === tasksRel) return true;
+  if (checklistsRel && (r === checklistsRel || r.startsWith(checklistsRel + "/"))) return true;
+  if (r === ".specify/.autoloop-state.json" || r === ".specify/.team-implement-state.json") return true;
+  if (r === ".specify/.worktrees" || r.startsWith(".specify/.worktrees/")) return true;
+  if (r.toLowerCase().endsWith(".pyc")) return true;
+  for (const seg of r.split("/")) {
+    if (excludedDirs.has(seg)) return true;
+  }
+  return false;
+};
+const cmpOrd = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const fpLines = [];
+if (isGit) {
+  const headRes = runGit(baseDir, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const headTxt = headRes.buf.toString("utf8").trim();
+  fpLines.push(headRes.code === 0 && headTxt ? `HEAD|${headTxt}` : "HEAD|UNBORN");
+
+  const idxMap = new Map();
+  const lsIdx = runGit(baseDir, ["-c", "core.quotepath=false", "ls-files", "-s", "-z"]);
+  if (lsIdx.code === 0 && lsIdx.buf.length > 0) {
+    for (const rec of lsIdx.buf.toString("utf8").split("\0")) {
+      if (!rec) continue;
+      const tab = rec.indexOf("\t");
+      if (tab < 0) continue;
+      const parts = rec.slice(0, tab).trim().split(/\s+/);
+      const pRel = normRel(rec.slice(tab + 1));
+      if (parts.length >= 3) {
+        const val = `${parts[2]}:${parts[1]}`;
+        idxMap.set(pRel, idxMap.has(pRel) ? `${idxMap.get(pRel)},${val}` : val);
+      }
+    }
+  }
+  const cand = new Set();
+  for (const args of [
+    ["-c", "core.quotepath=false", "diff", "--name-only", "-z"],
+    ["-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z"],
+    ["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"],
+  ]) {
+    const r = runGit(baseDir, args);
+    if (r.code === 0 && r.buf.length > 0) {
+      for (const p of r.buf.toString("utf8").split("\0")) {
+        const n = normRel(p);
+        if (!isExcluded(n)) cand.add(n);
+      }
+    }
+  }
+  for (const rel of Array.from(cand).sort(cmpOrd)) {
+    const wtHash = sha256File(path.join(baseDir, ...rel.split("/")));
+    const idxVal = idxMap.has(rel) ? idxMap.get(rel) : "NONE";
+    fpLines.push(`FILE|${rel}|${wtHash}|${idxVal}`);
+  }
+} else {
+  fpLines.push("GIT|NONE");
+  const files = new Set();
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      const rel = normRel(path.relative(baseDir, full));
+      if (ent.isDirectory()) {
+        if (excludedDirs.has(ent.name)) continue;
+        if (rel === ".specify/.worktrees" || rel.startsWith(".specify/.worktrees/")) continue;
+        walk(full);
+      } else if (ent.isFile()) {
+        if (!isExcluded(rel)) files.add(rel);
+      }
+    }
+  };
+  walk(baseDir);
+  for (const rel of Array.from(files).sort(cmpOrd)) {
+    const wtHash = sha256File(path.join(baseDir, ...rel.split("/")));
+    fpLines.push(`FILE|${rel}|${wtHash}`);
+  }
+}
+
+const fpHash = sha256Bytes(Buffer.from(fpLines.join("\n"), "utf8"));
+process.stdout.write(JSON.stringify({
+  open_task_ids: openIds,
+  checked_task_ids: checkedIds,
+  open_count: openIds.length,
+  checked_count: checkedIds.length,
+  max_task_num: maxTaskNum,
+  max_phase_num: maxPhaseNum,
+  code_fingerprint: fpHash,
+}) + "\n");
+JS
+    then
+      return 1
+    fi
+  else
+    if ! "$rt" - "$tasks_arg" "$root_arg" <<'PY'
+import hashlib, json, os, re, subprocess, sys
+
+tasks_input, repo_input = sys.argv[1:3]
+is_win = (sys.platform == "win32")
+
+def norm_rel(p):
+    if not p:
+        return ""
+    n = p.replace("\\", "/")
+    while n.startswith("./"):
+        n = n[2:]
+    return n.rstrip("/")
+
+def sha256_file(full):
+    if not os.path.isfile(full):
+        return "MISSING"
+    h = hashlib.sha256()
+    with open(full, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def run_git(cwd, args):
+    p = subprocess.run(["git", "-C", cwd] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return p.returncode, p.stdout
+
+root_full = os.path.abspath(repo_input)
+rc, out = run_git(root_full, ["rev-parse", "--is-inside-work-tree"])
+is_git = (rc == 0 and out.decode("utf-8", errors="replace").strip() == "true")
+if is_git:
+    _, top_out = run_git(root_full, ["rev-parse", "--show-toplevel"])
+    base_dir = os.path.abspath(top_out.decode("utf-8", errors="replace").strip())
+else:
+    base_dir = root_full
+
+tasks_full = os.path.abspath(tasks_input) if os.path.isabs(tasks_input) else os.path.abspath(os.path.join(base_dir, tasks_input))
+if not os.path.isfile(tasks_full):
+    sys.stderr.write(f"Tasks file not found: {tasks_full}\n")
+    sys.exit(1)
+
+open_ids, checked_ids = [], []
+max_task_num, max_phase_num = 0, 0
+with open(tasks_full, "r", encoding="utf-8") as fh:
+    raw = fh.read()
+for idx, line in enumerate(re.split(r"\r?\n", raw), start=1):
+    m = re.match(r"^\s*-\s*\[ \]\s*(.*)$", line)
+    if m:
+        tm = re.search(r"\b(T\d+)\b", m.group(1))
+        open_ids.append(tm.group(1) if tm else f"L{idx}")
+    else:
+        m = re.match(r"^\s*-\s*\[[xX]\]\s*(.*)$", line)
+        if m:
+            tm = re.search(r"\b(T\d+)\b", m.group(1))
+            checked_ids.append(tm.group(1) if tm else f"L{idx}")
+    for tm in re.finditer(r"\bT(\d+)\b", line):
+        n = int(tm.group(1))
+        if n > max_task_num:
+            max_task_num = n
+    pm = re.match(r"^##+\s+Phase\s+(\d+)\b", line, re.I)
+    if pm:
+        pn = int(pm.group(1))
+        if pn > max_phase_num:
+            max_phase_num = pn
+
+base_norm = base_dir.replace("\\", "/").rstrip("/")
+tasks_norm = tasks_full.replace("\\", "/")
+tasks_rel = ""
+if is_win:
+    if tasks_norm.lower().startswith((base_norm + "/").lower()):
+        tasks_rel = tasks_norm[len(base_norm) + 1:]
+else:
+    if tasks_norm.startswith(base_norm + "/"):
+        tasks_rel = tasks_norm[len(base_norm) + 1:]
+
+checklists_rel = ""
+if tasks_rel:
+    slash = tasks_rel.rfind("/")
+    tasks_dir_rel = tasks_rel[:slash] if slash >= 0 else ""
+    checklists_rel = f"{tasks_dir_rel}/checklists" if tasks_dir_rel else "checklists"
+
+excluded_dirs = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"}
+
+def is_excluded(rel):
+    r = norm_rel(rel)
+    if not r:
+        return True
+    if tasks_rel and r == tasks_rel:
+        return True
+    if checklists_rel and (r == checklists_rel or r.startswith(checklists_rel + "/")):
+        return True
+    if r in (".specify/.autoloop-state.json", ".specify/.team-implement-state.json"):
+        return True
+    if r == ".specify/.worktrees" or r.startswith(".specify/.worktrees/"):
+        return True
+    if r.lower().endswith(".pyc"):
+        return True
+    for seg in r.split("/"):
+        if seg in excluded_dirs:
+            return True
+    return False
+
+fp_lines = []
+if is_git:
+    rc_h, out_h = run_git(base_dir, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    head_txt = out_h.decode("utf-8", errors="replace").strip()
+    fp_lines.append(f"HEAD|{head_txt}" if rc_h == 0 and head_txt else "HEAD|UNBORN")
+
+    idx_map = {}
+    rc_i, out_i = run_git(base_dir, ["-c", "core.quotepath=false", "ls-files", "-s", "-z"])
+    if rc_i == 0 and out_i:
+        for rec in out_i.decode("utf-8", errors="surrogateescape").split("\0"):
+            if not rec or "\t" not in rec:
+                continue
+            meta, p_raw = rec.split("\t", 1)
+            parts = meta.strip().split()
+            p_rel = norm_rel(p_raw)
+            if len(parts) >= 3:
+                val = f"{parts[2]}:{parts[1]}"
+                idx_map[p_rel] = f"{idx_map[p_rel]},{val}" if p_rel in idx_map else val
+
+    cand = set()
+    for args in (
+        ["-c", "core.quotepath=false", "diff", "--name-only", "-z"],
+        ["-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z"],
+        ["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"],
+    ):
+        rc_c, out_c = run_git(base_dir, args)
+        if rc_c == 0 and out_c:
+            for p_raw in out_c.decode("utf-8", errors="surrogateescape").split("\0"):
+                n = norm_rel(p_raw)
+                if not is_excluded(n):
+                    cand.add(n)
+    for rel in sorted(cand):
+        wt_hash = sha256_file(os.path.join(base_dir, *rel.split("/")))
+        idx_val = idx_map.get(rel, "NONE")
+        fp_lines.append(f"FILE|{rel}|{wt_hash}|{idx_val}")
+else:
+    fp_lines.append("GIT|NONE")
+    files = set()
+    for dirpath, dirnames, filenames in os.walk(base_dir):
+        rel_dir = norm_rel(os.path.relpath(dirpath, base_dir))
+        if rel_dir == ".":
+            rel_dir = ""
+        kept = []
+        for d in dirnames:
+            sub_rel = f"{rel_dir}/{d}" if rel_dir else d
+            if d in excluded_dirs:
+                continue
+            if sub_rel == ".specify/.worktrees" or sub_rel.startswith(".specify/.worktrees/"):
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+        for f in filenames:
+            rel = f"{rel_dir}/{f}" if rel_dir else f
+            if not is_excluded(rel):
+                files.add(rel)
+    for rel in sorted(files):
+        wt_hash = sha256_file(os.path.join(base_dir, *rel.split("/")))
+        fp_lines.append(f"FILE|{rel}|{wt_hash}")
+
+fp_hash = hashlib.sha256("\n".join(fp_lines).encode("utf-8")).hexdigest()
+sys.stdout.write(json.dumps({
+    "open_task_ids": open_ids,
+    "checked_task_ids": checked_ids,
+    "open_count": len(open_ids),
+    "checked_count": len(checked_ids),
+    "max_task_num": max_task_num,
+    "max_phase_num": max_phase_num,
+    "code_fingerprint": fp_hash,
+}) + "\n")
+PY
+    then
+      return 1
+    fi
+  fi
+}
+```
+
+---
+
+## 4. Cross-OS Loop State & Circuit-Breaker Engine
+
+### Decision Priority Order (Identical Across PowerShell, Python, and Node)
+1. **Invariant Guard (Bridge Rule 3)**:
+   - Reject `converged` when `open_after_converge` or `finding_signatures` is non-empty (`INVALID_CONVERGE_OUTCOME`).
+   - Reject `tasks_appended` or `open_tasks_pending` when both `open_after_converge` and `finding_signatures` are empty (`INVALID_CONVERGE_OUTCOME`).
+2. **`converged`** -> set `status = "converged"`, `halt_reason = null`, return `"converged"`.
+3. **Circuit Breaker 1 (`human_decision_required`)**: when `finding_signatures` is non-empty and every signature starts with `"unrequested|"` -> set `status = "halted"`, `halt_reason = "human_decision_required"`, return `"halt:human_decision_required"`.
+4. **Circuit Breaker 2 (`stalled_no_progress`)**: when `open_before` is non-empty AND `completed_in_implement` is empty AND `code_fingerprint_before == code_fingerprint_after` -> set `status = "halted"`, `halt_reason = "stalled_no_progress"`, return `"halt:stalled_no_progress"`.
+5. **Circuit Breaker 3 (`repeated_findings_oscillation`)**: when `history.length >= 2` AND `finding_signatures` is non-empty AND equals the immediately preceding iteration's `finding_signatures` -> set `status = "halted"`, `halt_reason = "repeated_findings_oscillation"`, return `"halt:repeated_findings_oscillation"`.
+6. **Circuit Breaker 4 (`max_iterations_reached`)**: when `current_iteration >= max_iterations` -> set `status = "halted"`, `halt_reason = "max_iterations_reached"`, return `"halt:max_iterations_reached"`.
+7. **Continue**: increment `current_iteration += 1`, set `status = "running"`, `halt_reason = null`, return `"continue"`.
+
+### PowerShell 5.1+ (`Initialize-AutoloopState`, `Step-AutoloopState`)
+
+```powershell
+function Initialize-AutoloopState {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$StatePath,
+        [Parameter(Mandatory = $true)][string]$FeatureDir,
+        [Parameter(Mandatory = $true)][string]$TasksFile,
+        [ValidateSet('single', 'team')][string]$ImplMode = 'single',
+        [int]$MaxIterations = 5,
+        [switch]$Reset
+    )
+    if ($MaxIterations -lt 1) { throw "MaxIterations must be >= 1 (got $MaxIterations)" }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    function Normalize-PathRel([string]$P) {
+        $n = $P.Replace('\', '/')
+        while ($n.StartsWith('./', [System.StringComparison]::Ordinal)) { $n = $n.Substring(2) }
+        return $n.TrimEnd('/')
+    }
+    $normFeature = Normalize-PathRel $FeatureDir
+    $normTasks = Normalize-PathRel $TasksFile
+    $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+
+    $parent = Split-Path -Parent $StatePath
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+
+    if ((Test-Path -LiteralPath $StatePath -PathType Leaf) -and (-not $Reset)) {
+        $existing = [System.IO.File]::ReadAllText($StatePath, $utf8NoBom) | ConvertFrom-Json
+        $existingFeat = Normalize-PathRel ([string]$existing.feature_dir)
+        $existingStatus = [string]$existing.status
+        if ($existingFeat -cne $normFeature -and $existingStatus -ceq 'running') {
+            throw "ACTIVE_OTHER_FEATURE: An active autoloop state exists for '$existingFeat'. Pass -Reset or complete that feature first."
+        }
+        if ($existingFeat -ceq $normFeature -and ($existingStatus -ceq 'running' -or $existingStatus -ceq 'halted')) {
+            $hist = @($existing.history | Where-Object { $null -ne $_ })
+            $curIter = [int]$existing.current_iteration
+            if ($existingStatus -ceq 'halted' -and ([string]$existing.halt_reason -ceq 'max_iterations_reached') -and ($MaxIterations -gt $hist.Count)) {
+                $curIter = $hist.Count + 1
+            } elseif ($curIter -lt 1) {
+                $curIter = 1
+            }
+            $resumed = [ordered]@{
+                version           = '1.4.0'
+                feature_dir       = $normFeature
+                tasks_file        = $normTasks
+                impl_mode         = $ImplMode
+                max_iterations    = $MaxIterations
+                current_iteration = $curIter
+                status            = 'running'
+                halt_reason       = $null
+                updated_at        = $nowUtc
+                history           = [object[]]@($hist)
+            }
+            $jsonOut = (($resumed | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
+            [System.IO.File]::WriteAllText($StatePath, $jsonOut, $utf8NoBom)
+            return [pscustomobject]$resumed
+        }
+    }
+
+    $fresh = [ordered]@{
+        version           = '1.4.0'
+        feature_dir       = $normFeature
+        tasks_file        = $normTasks
+        impl_mode         = $ImplMode
+        max_iterations    = $MaxIterations
+        current_iteration = 1
+        status            = 'running'
+        halt_reason       = $null
+        updated_at        = $nowUtc
+        history           = [object[]]@()
+    }
+    $jsonOut = (($fresh | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
+    [System.IO.File]::WriteAllText($StatePath, $jsonOut, $utf8NoBom)
+    return [pscustomobject]$fresh
+}
+
+function Step-AutoloopState {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$StatePath,
+        [Parameter(Mandatory = $true)][string]$ConvergeOutcome,
+        [string[]]$OpenBefore = @(),
+        [string[]]$OpenAfterImplement = @(),
+        [string[]]$OpenAfterConverge = @(),
+        [Parameter(Mandatory = $true)][string]$CodeFingerprintBefore,
+        [Parameter(Mandatory = $true)][string]$CodeFingerprintAfter,
+        [string[]]$FindingSignatures = @()
+    )
+    if (@('converged', 'tasks_appended', 'open_tasks_pending') -notcontains $ConvergeOutcome) {
+        throw "INVALID_CONVERGE_OUTCOME: unsupported outcome '$ConvergeOutcome'"
+    }
+    if (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+        throw "State file not found: $StatePath"
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $st = [System.IO.File]::ReadAllText($StatePath, $utf8NoBom) | ConvertFrom-Json
+
+    $ob = @($OpenBefore | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $oai = @($OpenAfterImplement | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $oac = @($OpenAfterConverge | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
+    $sigSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($s in @($FindingSignatures)) {
+        if (-not [string]::IsNullOrWhiteSpace($s)) { [void]$sigSet.Add($s.Trim()) }
+    }
+    [string[]]$canonicalSigs = @($sigSet)
+    [Array]::Sort($canonicalSigs, [System.StringComparer]::Ordinal)
+
+    if ($ConvergeOutcome -ceq 'converged' -and ($canonicalSigs.Length -gt 0 -or $oac.Length -gt 0)) {
+        throw "INVALID_CONVERGE_OUTCOME: cannot report converged while actionable findings or open [- [ ]] tasks remain"
+    }
+    if ($ConvergeOutcome -cne 'converged' -and $canonicalSigs.Length -eq 0 -and $oac.Length -eq 0) {
+        throw "INVALID_CONVERGE_OUTCOME: non-converged outcome requires remaining open tasks or findings"
+    }
+
+    $oaiSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($x in $oai) { [void]$oaiSet.Add($x) }
+    $completed = @($ob | Where-Object { -not $oaiSet.Contains($_) })
+    $appended = @($oac | Where-Object { -not $oaiSet.Contains($_) })
+    $codeChanged = ($CodeFingerprintBefore -cne $CodeFingerprintAfter)
+
+    $histList = New-Object System.Collections.Generic.List[object]
+    foreach ($h in @($st.history | Where-Object { $null -ne $_ })) { $histList.Add($h) }
+
+    $curIter = [int]$st.current_iteration
+    $maxIter = [int]$st.max_iterations
+    $entry = [ordered]@{
+        iteration               = $curIter
+        open_before             = [string[]]@($ob)
+        completed_in_implement  = [string[]]@($completed)
+        open_after_implement    = [string[]]@($oai)
+        appended_in_converge    = [string[]]@($appended)
+        open_after_converge     = [string[]]@($oac)
+        code_fingerprint_before = $CodeFingerprintBefore
+        code_fingerprint_after  = $CodeFingerprintAfter
+        code_changed            = $codeChanged
+        converge_outcome        = $ConvergeOutcome
+        finding_signatures      = [string[]]@($canonicalSigs)
+    }
+    $histList.Add([pscustomobject]$entry)
+
+    $decision = 'continue'
+    $newStatus = 'running'
+    $haltReason = $null
+    $nextIter = $curIter
+
+    if ($ConvergeOutcome -ceq 'converged') {
+        $decision = 'converged'
+        $newStatus = 'converged'
+        $haltReason = $null
+    } elseif ($canonicalSigs.Length -gt 0 -and (@($canonicalSigs | Where-Object { -not $_.StartsWith('unrequested|', [System.StringComparison]::Ordinal) }).Length -eq 0)) {
+        $decision = 'halt:human_decision_required'
+        $newStatus = 'halted'
+        $haltReason = 'human_decision_required'
+    } elseif ($ob.Length -gt 0 -and $completed.Length -eq 0 -and (-not $codeChanged)) {
+        $decision = 'halt:stalled_no_progress'
+        $newStatus = 'halted'
+        $haltReason = 'stalled_no_progress'
+    } else {
+        $repeated = $false
+        if ($histList.Count -ge 2 -and $canonicalSigs.Length -gt 0) {
+            $prevEntry = $histList[$histList.Count - 2]
+            $prevSigs = @($prevEntry.finding_signatures | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if (($prevSigs -join "`n") -ceq ($canonicalSigs -join "`n")) {
+                $repeated = $true
+            }
+        }
+        if ($repeated) {
+            $decision = 'halt:repeated_findings_oscillation'
+            $newStatus = 'halted'
+            $haltReason = 'repeated_findings_oscillation'
+        } elseif ($curIter -ge $maxIter) {
+            $decision = 'halt:max_iterations_reached'
+            $newStatus = 'halted'
+            $haltReason = 'max_iterations_reached'
+        } else {
+            $decision = 'continue'
+            $newStatus = 'running'
+            $haltReason = $null
+            $nextIter = $curIter + 1
+        }
+    }
+
+    $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $updated = [ordered]@{
+        version           = '1.4.0'
+        feature_dir       = [string]$st.feature_dir
+        tasks_file        = [string]$st.tasks_file
+        impl_mode         = [string]$st.impl_mode
+        max_iterations    = $maxIter
+        current_iteration = $nextIter
+        status            = $newStatus
+        halt_reason       = $haltReason
+        updated_at        = $nowUtc
+        history           = [object[]]@($histList.ToArray())
+    }
+    $jsonOut = (($updated | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
+    [System.IO.File]::WriteAllText($StatePath, $jsonOut, $utf8NoBom)
+    return $decision
+}
+```
+
+### Bash (`autoloop_init_state`, `autoloop_step_state` — Python 3 or Node fallback)
+
+```bash
+autoloop_init_state() {
+  local reset_flag=0
+  local pos_args=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reset) reset_flag=1; shift ;;
+      *) pos_args+=("$1"); shift ;;
+    esac
+  done
+  local state_path="${pos_args[0]:?Usage: autoloop_init_state <state_path> <feature_dir> <tasks_file> [impl_mode] [max_iterations] [--reset]}"
+  local feature_dir="${pos_args[1]:?Missing feature_dir}"
+  local tasks_file="${pos_args[2]:?Missing tasks_file}"
+  local impl_mode="${pos_args[3]:-single}"
+  local max_iterations="${pos_args[4]:-5}"
+
+  local rt="" rt_is_win=0
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+    rt="python3"
+    if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+    rt="python"
+    if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    rt="node"
+    if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform==="win32"?0:1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  else
+    echo "Error: python3, python, or node is required for autoloop_init_state." >&2
+    return 1
+  fi
+
+  local state_arg="$state_path"
+  if [ "$rt_is_win" -eq 1 ]; then
+    state_arg="$(cygpath -w "$state_path")"
+  fi
+
+  if [ "$rt" = "node" ]; then
+    if ! node - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$reset_flag" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [sp, featIn, tasksIn, mode, maxStr, resetStr] = process.argv.slice(2);
+if (mode !== "single" && mode !== "team") {
+  console.error(`Invalid impl_mode: ${mode}`);
+  process.exit(1);
+}
+if (!/^[0-9]+$/.test(maxStr) || parseInt(maxStr, 10) < 1) {
+  console.error(`MaxIterations must be >= 1 (got ${maxStr})`);
+  process.exit(1);
+}
+const maxIter = parseInt(maxStr, 10);
+const reset = resetStr === "1";
+const normRel = (p) => {
+  let n = String(p || "").replace(/\\/g, "/");
+  while (n.startsWith("./")) n = n.slice(2);
+  return n.replace(/\/+$/, "");
+};
+const normFeat = normRel(featIn);
+const normTasks = normRel(tasksIn);
+const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+fs.mkdirSync(path.dirname(path.resolve(sp)), { recursive: true });
+
+if (fs.existsSync(sp) && !reset) {
+  const ex = JSON.parse(fs.readFileSync(sp, "utf8"));
+  const exFeat = normRel(ex.feature_dir);
+  const exStatus = String(ex.status || "");
+  if (exFeat !== normFeat && exStatus === "running") {
+    console.error(`ACTIVE_OTHER_FEATURE: An active autoloop state exists for '${exFeat}'. Pass --reset or complete that feature first.`);
+    process.exit(1);
+  }
+  if (exFeat === normFeat && (exStatus === "running" || exStatus === "halted")) {
+    const hist = Array.isArray(ex.history) ? ex.history : [];
+    let curIter = parseInt(ex.current_iteration, 10) || 1;
+    if (exStatus === "halted" && ex.halt_reason === "max_iterations_reached" && maxIter > hist.length) {
+      curIter = hist.length + 1;
+    }
+    const resumed = {
+      version: "1.4.0",
+      feature_dir: normFeat,
+      tasks_file: normTasks,
+      impl_mode: mode,
+      max_iterations: maxIter,
+      current_iteration: curIter,
+      status: "running",
+      halt_reason: null,
+      updated_at: nowUtc,
+      history: hist,
+    };
+    fs.writeFileSync(sp, JSON.stringify(resumed, null, 2) + "\n", "utf8");
+    process.stdout.write(JSON.stringify(resumed) + "\n");
+    process.exit(0);
+  }
+}
+
+const fresh = {
+  version: "1.4.0",
+  feature_dir: normFeat,
+  tasks_file: normTasks,
+  impl_mode: mode,
+  max_iterations: maxIter,
+  current_iteration: 1,
+  status: "running",
+  halt_reason: null,
+  updated_at: nowUtc,
+  history: [],
+};
+fs.writeFileSync(sp, JSON.stringify(fresh, null, 2) + "\n", "utf8");
+process.stdout.write(JSON.stringify(fresh) + "\n");
+JS
+    then
+      return 1
+    fi
+  else
+    if ! "$rt" - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$reset_flag" <<'PY'
+import datetime, json, os, sys
+
+sp, feat_in, tasks_in, mode, max_str, reset_str = sys.argv[1:7]
+if mode not in ("single", "team"):
+    sys.stderr.write(f"Invalid impl_mode: {mode}\n")
+    sys.exit(1)
+if not max_str.isdigit() or int(max_str) < 1:
+    sys.stderr.write(f"MaxIterations must be >= 1 (got {max_str})\n")
+    sys.exit(1)
+max_iter = int(max_str)
+reset = (reset_str == "1")
+
+def norm_rel(p):
+    n = str(p or "").replace("\\", "/")
+    while n.startswith("./"):
+        n = n[2:]
+    return n.rstrip("/")
+
+norm_feat = norm_rel(feat_in)
+norm_tasks = norm_rel(tasks_in)
+now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+os.makedirs(os.path.dirname(os.path.abspath(sp)), exist_ok=True)
+
+if os.path.isfile(sp) and not reset:
+    with open(sp, "r", encoding="utf-8") as fh:
+        ex = json.load(fh)
+    ex_feat = norm_rel(ex.get("feature_dir", ""))
+    ex_status = str(ex.get("status", ""))
+    if ex_feat != norm_feat and ex_status == "running":
+        sys.stderr.write(f"ACTIVE_OTHER_FEATURE: An active autoloop state exists for '{ex_feat}'. Pass --reset or complete that feature first.\n")
+        sys.exit(1)
+    if ex_feat == norm_feat and ex_status in ("running", "halted"):
+        hist = ex.get("history") if isinstance(ex.get("history"), list) else []
+        cur_iter = int(ex.get("current_iteration") or 1)
+        if ex_status == "halted" and ex.get("halt_reason") == "max_iterations_reached" and max_iter > len(hist):
+            cur_iter = len(hist) + 1
+        resumed = {
+            "version": "1.4.0",
+            "feature_dir": norm_feat,
+            "tasks_file": norm_tasks,
+            "impl_mode": mode,
+            "max_iterations": max_iter,
+            "current_iteration": cur_iter,
+            "status": "running",
+            "halt_reason": None,
+            "updated_at": now_utc,
+            "history": hist,
+        }
+        with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(resumed, fh, indent=2)
+            fh.write("\n")
+        sys.stdout.write(json.dumps(resumed) + "\n")
+        sys.exit(0)
+
+fresh = {
+    "version": "1.4.0",
+    "feature_dir": norm_feat,
+    "tasks_file": norm_tasks,
+    "impl_mode": mode,
+    "max_iterations": max_iter,
+    "current_iteration": 1,
+    "status": "running",
+    "halt_reason": None,
+    "updated_at": now_utc,
+    "history": [],
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(fresh, fh, indent=2)
+    fh.write("\n")
+sys.stdout.write(json.dumps(fresh) + "\n")
+PY
+    then
+      return 1
+    fi
+  fi
+}
+
+autoloop_step_state() {
+  local state_path="${1:?Usage: autoloop_step_state <state_path> <converge_outcome> <open_before_json> <open_after_impl_json> <open_after_conv_json> <fp_before> <fp_after> <finding_sigs_json>}"
+  local outcome="${2:?Missing converge_outcome}"
+  local ob_json="${3:?Missing open_before_json}"
+  local oai_json="${4:?Missing open_after_impl_json}"
+  local oac_json="${5:?Missing open_after_conv_json}"
+  local fp_before="${6:?Missing fp_before}"
+  local fp_after="${7:?Missing fp_after}"
+  local sigs_json="${8:?Missing finding_sigs_json}"
+
+  local rt="" rt_is_win=0
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+    rt="python3"
+    if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+    rt="python"
+    if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    rt="node"
+    if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform==="win32"?0:1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  else
+    echo "Error: python3, python, or node is required for autoloop_step_state." >&2
+    return 1
+  fi
+
+  local state_arg="$state_path"
+  if [ "$rt_is_win" -eq 1 ]; then
+    state_arg="$(cygpath -w "$state_path")"
+  fi
+
+  if [ "$rt" = "node" ]; then
+    if ! node - "$state_arg" "$outcome" "$ob_json" "$oai_json" "$oac_json" "$fp_before" "$fp_after" "$sigs_json" <<'JS'
+const fs = require("fs");
+const [sp, outcome, obStr, oaiStr, oacStr, fpB, fpA, sigStr] = process.argv.slice(2);
+if (!["converged", "tasks_appended", "open_tasks_pending"].includes(outcome)) {
+  console.error(`INVALID_CONVERGE_OUTCOME: unsupported outcome '${outcome}'`);
+  process.exit(1);
+}
+if (!fs.existsSync(sp)) {
+  console.error(`State file not found: ${sp}`);
+  process.exit(1);
+}
+const st = JSON.parse(fs.readFileSync(sp, "utf8"));
+const cleanArr = (raw) => (Array.isArray(raw) ? raw : []).map((x) => String(x || "").trim()).filter(Boolean);
+const ob = cleanArr(JSON.parse(obStr));
+const oai = cleanArr(JSON.parse(oaiStr));
+const oac = cleanArr(JSON.parse(oacStr));
+const cmpOrd = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const canonicalSigs = Array.from(new Set(cleanArr(JSON.parse(sigStr)))).sort(cmpOrd);
+
+if (outcome === "converged" && (canonicalSigs.length > 0 || oac.length > 0)) {
+  console.error("INVALID_CONVERGE_OUTCOME: cannot report converged while actionable findings or open [- [ ]] tasks remain");
+  process.exit(1);
+}
+if (outcome !== "converged" && canonicalSigs.length === 0 && oac.length === 0) {
+  console.error("INVALID_CONVERGE_OUTCOME: non-converged outcome requires remaining open tasks or findings");
+  process.exit(1);
+}
+
+const oaiSet = new Set(oai);
+const completed = ob.filter((x) => !oaiSet.has(x));
+const appended = oac.filter((x) => !oaiSet.has(x));
+const codeChanged = fpB !== fpA;
+const hist = Array.isArray(st.history) ? st.history.slice() : [];
+const curIter = parseInt(st.current_iteration, 10);
+const maxIter = parseInt(st.max_iterations, 10);
+
+hist.push({
+  iteration: curIter,
+  open_before: ob,
+  completed_in_implement: completed,
+  open_after_implement: oai,
+  appended_in_converge: appended,
+  open_after_converge: oac,
+  code_fingerprint_before: fpB,
+  code_fingerprint_after: fpA,
+  code_changed: codeChanged,
+  converge_outcome: outcome,
+  finding_signatures: canonicalSigs,
+});
+
+let decision = "continue";
+let newStatus = "running";
+let haltReason = null;
+let nextIter = curIter;
+
+if (outcome === "converged") {
+  decision = "converged";
+  newStatus = "converged";
+} else if (canonicalSigs.length > 0 && canonicalSigs.every((s) => s.startsWith("unrequested|"))) {
+  decision = "halt:human_decision_required";
+  newStatus = "halted";
+  haltReason = "human_decision_required";
+} else if (ob.length > 0 && completed.length === 0 && !codeChanged) {
+  decision = "halt:stalled_no_progress";
+  newStatus = "halted";
+  haltReason = "stalled_no_progress";
+} else {
+  let repeated = false;
+  if (hist.length >= 2 && canonicalSigs.length > 0) {
+    const prevSigs = cleanArr(hist[hist.length - 2].finding_signatures);
+    if (prevSigs.join("\n") === canonicalSigs.join("\n")) repeated = true;
+  }
+  if (repeated) {
+    decision = "halt:repeated_findings_oscillation";
+    newStatus = "halted";
+    haltReason = "repeated_findings_oscillation";
+  } else if (curIter >= maxIter) {
+    decision = "halt:max_iterations_reached";
+    newStatus = "halted";
+    haltReason = "max_iterations_reached";
+  } else {
+    decision = "continue";
+    newStatus = "running";
+    nextIter = curIter + 1;
+  }
+}
+
+const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+const updated = {
+  version: "1.4.0",
+  feature_dir: st.feature_dir,
+  tasks_file: st.tasks_file,
+  impl_mode: st.impl_mode,
+  max_iterations: maxIter,
+  current_iteration: nextIter,
+  status: newStatus,
+  halt_reason: haltReason,
+  updated_at: nowUtc,
+  history: hist,
+};
+fs.writeFileSync(sp, JSON.stringify(updated, null, 2) + "\n", "utf8");
+process.stdout.write(decision + "\n");
+JS
+    then
+      return 1
+    fi
+  else
+    if ! "$rt" - "$state_arg" "$outcome" "$ob_json" "$oai_json" "$oac_json" "$fp_before" "$fp_after" "$sigs_json" <<'PY'
+import datetime, json, os, sys
+
+sp, outcome, ob_str, oai_str, oac_str, fp_b, fp_a, sig_str = sys.argv[1:9]
+if outcome not in ("converged", "tasks_appended", "open_tasks_pending"):
+    sys.stderr.write(f"INVALID_CONVERGE_OUTCOME: unsupported outcome '{outcome}'\n")
+    sys.exit(1)
+if not os.path.isfile(sp):
+    sys.stderr.write(f"State file not found: {sp}\n")
+    sys.exit(1)
+
+with open(sp, "r", encoding="utf-8") as fh:
+    st = json.load(fh)
+
+def clean_arr(raw):
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if str(x or "").strip()]
+
+ob = clean_arr(json.loads(ob_str))
+oai = clean_arr(json.loads(oai_str))
+oac = clean_arr(json.loads(oac_str))
+canonical_sigs = sorted(set(clean_arr(json.loads(sig_str))))
+
+if outcome == "converged" and (canonical_sigs or oac):
+    sys.stderr.write("INVALID_CONVERGE_OUTCOME: cannot report converged while actionable findings or open [- [ ]] tasks remain\n")
+    sys.exit(1)
+if outcome != "converged" and not canonical_sigs and not oac:
+    sys.stderr.write("INVALID_CONVERGE_OUTCOME: non-converged outcome requires remaining open tasks or findings\n")
+    sys.exit(1)
+
+oai_set = set(oai)
+completed = [x for x in ob if x not in oai_set]
+appended = [x for x in oac if x not in oai_set]
+code_changed = (fp_b != fp_a)
+hist = list(st.get("history") or [])
+cur_iter = int(st["current_iteration"])
+max_iter = int(st["max_iterations"])
+
+hist.append({
+    "iteration": cur_iter,
+    "open_before": ob,
+    "completed_in_implement": completed,
+    "open_after_implement": oai,
+    "appended_in_converge": appended,
+    "open_after_converge": oac,
+    "code_fingerprint_before": fp_b,
+    "code_fingerprint_after": fp_a,
+    "code_changed": code_changed,
+    "converge_outcome": outcome,
+    "finding_signatures": canonical_sigs,
+})
+
+decision = "continue"
+new_status = "running"
+halt_reason = None
+next_iter = cur_iter
+
+if outcome == "converged":
+    decision = "converged"
+    new_status = "converged"
+elif canonical_sigs and all(s.startswith("unrequested|") for s in canonical_sigs):
+    decision = "halt:human_decision_required"
+    new_status = "halted"
+    halt_reason = "human_decision_required"
+elif ob and not completed and not code_changed:
+    decision = "halt:stalled_no_progress"
+    new_status = "halted"
+    halt_reason = "stalled_no_progress"
+else:
+    repeated = False
+    if len(hist) >= 2 and canonical_sigs:
+        prev_sigs = clean_arr(hist[-2].get("finding_signatures"))
+        if prev_sigs == canonical_sigs:
+            repeated = True
+    if repeated:
+        decision = "halt:repeated_findings_oscillation"
+        new_status = "halted"
+        halt_reason = "repeated_findings_oscillation"
+    elif cur_iter >= max_iter:
+        decision = "halt:max_iterations_reached"
+        new_status = "halted"
+        halt_reason = "max_iterations_reached"
+    else:
+        decision = "continue"
+        new_status = "running"
+        next_iter = cur_iter + 1
+
+now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+updated = {
+    "version": "1.4.0",
+    "feature_dir": st["feature_dir"],
+    "tasks_file": st["tasks_file"],
+    "impl_mode": st["impl_mode"],
+    "max_iterations": max_iter,
+    "current_iteration": next_iter,
+    "status": new_status,
+    "halt_reason": halt_reason,
+    "updated_at": now_utc,
+    "history": hist,
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(updated, fh, indent=2)
+    fh.write("\n")
+sys.stdout.write(decision + "\n")
+PY
+    then
+      return 1
+    fi
+  fi
+}
+```

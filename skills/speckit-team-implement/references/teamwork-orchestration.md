@@ -1,4 +1,4 @@
-# Multi-Provider Teamwork Orchestration Protocol (`v1.3.2`)
+# Multi-Provider Teamwork Orchestration Protocol (`v1.4.0`)
 
 This reference defines specialist prompts, cross-OS SHA-256 non-mutation guards, cross-provider AI agent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`, `Copilot`), workspace isolation semantics (`inherit` vs `branch` vs `share` / `git worktree`), mandatory merge-before-review rules, and resumable wave state persistence.
 
@@ -224,7 +224,7 @@ function Get-WaveReviewSnapshot {
             }
             foreach ($item in (Get-ChildItem -LiteralPath $currDir -File -Force -ErrorAction SilentlyContinue)) {
                 $rel = $item.FullName.Substring($rootPrefix.Length).Replace('\', '/')
-                if ($rel -eq '.specify/.team-implement-state.json') { continue }
+                if ($rel -eq '.specify/.team-implement-state.json' -or $rel -eq '.specify/.autoloop-state.json') { continue }
                 if ($item.Name -ilike '*.pyc') { continue }
                 if ($tasksCanExclude -and ($rel -eq $tasksRel)) { continue }
                 $dirList.Add($rel)
@@ -382,7 +382,7 @@ wave_review_snapshot() {
     tmp_found="$(
       find . \
         \( -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' -o -path './.specify/.worktrees' \) -prune \
-        -o -type f ! -iname '*.pyc' ! -path './.specify/.team-implement-state.json' -print \
+        -o -type f ! -iname '*.pyc' ! -path './.specify/.team-implement-state.json' ! -path './.specify/.autoloop-state.json' -print \
         | sed 's|^\./||' | LC_ALL=C sort
     )"
     if [ -n "$tmp_found" ]; then
@@ -1744,7 +1744,7 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
 ### 4.2 Wave State Schema (`.specify/.team-implement-state.json`)
 ```json
 {
-  "version": "1.3.2",
+  "version": "1.4.0",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "isolation_mode": "branch",

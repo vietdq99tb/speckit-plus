@@ -55,7 +55,7 @@ for skill_path in "${REPO_ROOT}/skills/"speckit-*; do
   skill_name="$(basename "${skill_path}")"
   if [[ "${ADDON_ONLY}" == "true" ]]; then
     case "${skill_name}" in
-      speckit-discuss|speckit-council|speckit-team-implement) ;;
+      speckit-discuss|speckit-council|speckit-team-implement|speckit-autoloop) ;;
       *) echo "[SKIP] Core skill preserved: ${skill_name}"; continue ;;
     esac
   fi
@@ -72,8 +72,8 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.3.2",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and dual implementation recommender for SpecKit Plus.",
+  "version": "1.4.0",
+  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "author": {
     "name": "vietdq99tb",
     "url": "https://github.com/vietdq99tb"
@@ -167,4 +167,4 @@ JS
   echo "[OK] Installed bridge rules block -> ${AGENTS_FILE}"
 fi
 
-echo "SpecKit Plus v1.3.2 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.4.0 installation complete for target '${TARGET}'!"
