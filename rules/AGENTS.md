@@ -1,4 +1,4 @@
-# SpecKit Plus Workflow Bridge Rules (v1.5.0)
+# SpecKit Plus Workflow Bridge Rules (v1.5.1)
 
 Global rules bridging `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, `/speckit-autoloop`, and the 9 core `speckit-*` skills across sessions without altering any core `SKILL.md` file.
 
@@ -46,7 +46,7 @@ Whenever `/speckit-tasks`, `/speckit-analyze`, or `/speckit-converge` finishes a
 
 - `/speckit-implement` — standard single-agent sequential execution of `tasks.md` (best for small/tightly-coupled task lists).
 - `/speckit-team-implement` — multi-agent Teamwork wave execution (`Orchestrator + parallel Workers + independent Reviewer/Challenger`, best for medium/large `[P]` and `[US#]` task lists).
-- `/speckit-autoloop` — closed-loop controller that automatically alternates `/speckit-implement` (or `/speckit-team-implement` with `--team`) and `/speckit-converge` until `✅ Converged` or a safety circuit-breaker triggers.
+- `/speckit-autoloop` — 3-agent closed-loop controller (`Pure Loop Controller` + fresh `speckit-implementer` or `/speckit-team-implement` with `--team` + brand-new blind `speckit-converge-auditor` with default 2-pass confirmation gate) that alternates implement and converge until `✅ Converged` or a safety circuit-breaker triggers.
 
 Apply command-specific guardrails:
 - **After `/speckit-tasks`**: Always include `/speckit-implement`, `/speckit-team-implement`, and `/speckit-autoloop` in next steps.

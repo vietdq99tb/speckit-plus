@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.5.0`)
+# SpecKit Plus (`v1.5.1`)
 
 > 🌐 **Ngôn ngữ / Language:** [English](./README.md) | **Tiếng Việt**
 
@@ -6,7 +6,7 @@
 
 ---
 
-## Điểm nhấn cốt lõi ở bản `v1.5.0`
+## Điểm nhấn cốt lõi ở bản `v1.5.1`
 
 1. **Thảo luận Socratic & Hội đồng Phản biện Đa Agent ở đầu phễu (`/speckit-discuss` & `/speckit-council`):**
    - Khảo sát mã nguồn thực tế, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `spec.md` hay `plan.md`.
@@ -20,9 +20,10 @@
    - Phân tách rõ 2 tầng cô lập không gian làm việc: **Chế độ mặc định khác file (`inherit`)** và **Chế độ tách nhánh/worktree cô lập (`branch` / `git worktree`)** kèm quy tắc bắt buộc **Orchestrator phải tích hợp (merge) thay đổi về nhánh chính trước khi `speckit-reviewer` kiểm định tổng thể**.
    - Ghi nhận `WAVE_BASE_SHA` (`git rev-parse HEAD`) trước mỗi wave, truyền `git diff <WAVE_BASE_SHA> HEAD` (kèm `git diff` working tree và file untracked qua `git ls-files --others --exclude-standard` ở chế độ `inherit`) cho `speckit-reviewer` (cấu hình `PYTHONDONTWRITEBYTECODE=1` và cache tạm), đồng thời đối chiếu **mã băm SHA-256** nội dung file, diff, `tasks.md` và toàn bộ file nguồn ngoài cache ở thư mục Non-Git (`GIT|NONE`) để chống chỉnh sửa ngầm.
    - Lưu trạng thái từng đợt (`dispatched | integrated | verified | completed`) vào `.specify/.team-implement-state.json` (kèm `worker_commits`/`integrated_workers`, kiểm tra lại toàn bộ commit worker đối với `HEAD`, bảo vệ `--abort` theo sở hữu wave + xung đột chưa phân giải, đối chiếu `git merge-base --is-ancestor` + `git cherry -v` + `git patch-id --verbatim` giữ khoảng trắng, báo lỗi xung đột tường minh, và kiểm tra dấu vết `verified_fingerprint` + `verified_head_sha` + `verified_uncommitted` trước khi đánh `[X]`); kết hợp nhánh `open_tasks_pending` ở `/speckit-converge` giữ nguyên `tasks.md` 0-byte mà không báo nhầm `Converged`.
-4. **Vòng lặp Khép kín Tự động Implement ↔ Converge (`/speckit-autoloop`):**
-   - Tự động luân phiên **Pha A** (`/speckit-implement` mặc định, hoặc thêm cờ `--team` để chạy `/speckit-team-implement`) và **Pha B** (`/speckit-converge` kiểm toán độc lập + chống nối trùng task `- [ ]` đang mở) cho tới khi đạt **`✅ Converged`** (`0` lỗ hổng và `0` task mở).
-   - Lưu trạng thái khôi phục tại `.specify/.autoloop-state.json` (kèm kiểm tra `.gitignore`), kiểm tra cổng `checklists/` một lần duy nhất trước Vòng 1, tự động bỏ qua Pha A ở Vòng 1 nếu `tasks.md` đã `[X]` hết để chạy thẳng `/speckit-converge`, và bảo vệ bằng 4 cầu chì an toàn: `human_decision_required` (không bao giờ tự xóa mã nguồn `unrequested` khi chưa hỏi người dùng), `stalled_no_progress` (đối chiếu mã băm SHA-256 `code_fingerprint` + tiến độ checkbox), `repeated_findings_oscillation` và `max_iterations_reached` (mặc định `5` vòng, tùy chỉnh bằng `--max-iterations <N>`).
+4. **Vòng lặp Khép kín 3-Agent Implement ↔ Converge (`/speckit-autoloop`):**
+   - Tách biệt hoàn toàn **3 vai trò AI Agent độc lập** để triệt tiêu thiên kiến tác giả và phình context: **Pure Loop Controller** (main agent — không trực tiếp sửa code ứng dụng khi nền tảng hỗ trợ subagent, quản lý `.specify/.autoloop-state.json`, trực tiếp chạy cổng Build/Lint/Test, khóa SHA-256 không biến đổi cho Pha B và cấm tự ý gạt bỏ finding của Auditor), **Fresh Implementer** (`speckit-implementer` khởi tạo mới mỗi vòng theo mặc định, hoặc `/speckit-team-implement` khi có `--team`), và **Brand-New Blind Convergence Auditor** (`speckit-converge-auditor` khởi tạo mới tinh mỗi lượt, mù hoàn toàn báo cáo/diff Pha A, kiểm toán toàn bộ `spec.md` + `Edge Cases`, `plan.md`, `data-model.md`, `contracts/`, `constitution.md` và mọi task `[X]` cũ theo Ma trận Bằng chứng `file:line`).
+   - Áp dụng mặc định **Cổng Xác nhận 2 lớp (2-Pass Cold-Start Confirmation Gate)** (`required_confirmations = 2`, hỗ trợ `--fast` để tắt): chỉ chốt `✅ Converged` khi **2 lượt Auditor mù độc lập liên tiếp** cùng cho `0` lỗ hổng trên cùng một `code_fingerprint` kèm build/test xanh; nếu lượt 2 phát hiện thêm lỗi → tự động nối task vào `tasks.md` và chạy tiếp vòng kế!
+   - Lưu trạng thái khôi phục tại `.specify/.autoloop-state.json` (kèm preflight `.gitignore`), theo dõi `tasks_sha256` & `checklists_sha256` chống sửa ngầm ở Pha B, dùng chữ ký lỗi 4 trường `<gap-type>|<severity>|<source-ref>|<gap-key>` tránh dừng sớm giả khi thu hẹp dần yêu cầu `partial`, cùng 4 cầu chì an toàn (`human_decision_required`, `stalled_no_progress`, `repeated_findings_oscillation`, `max_iterations_reached`).
 5. **Đồng bộ đầy đủ GitHub Spec Kit `v1.5.0` (Upstream `v1.4.1`–`v1.5.0`):**
    - **Trích dẫn ràng buộc trường chuẩn từ `data-model.md` & Phân tích sai lệch:** `/speckit-tasks` trích dẫn trực tiếp `data-model.md` cùng `Entity.field` (bao gồm ràng buộc gắn trong kiểu dữ liệu) thay vì sao chép nguyên văn ràng buộc chưa đổi; `/speckit-analyze` kiểm tra bảng bao phủ `Constrained-Field Coverage` và gắn mức `HIGH` cho trích dẫn thiếu/không phân giải được hoặc ràng buộc mâu thuẫn (upstream `#5458`); `/speckit-team-implement` và `/speckit-autoloop` truyền & đối chiếu đầy đủ ràng buộc `Entity.field` giữa Worker và Reviewer.
    - **Bắt buộc có `spec.md` trước khi tạo checklist:** `/speckit-checklist` bật cờ `-RequireSpec` / `--require-spec` trên cả PowerShell, Bash và Python, đồng thời nạp `plan.md` như tài liệu ngữ cảnh bắt buộc (upstream `#5785`).
@@ -60,13 +61,13 @@ flowchart TD
 
 ## Danh sách Thành phần
 
-### 1. Bộ mở rộng SpecKit Plus (`v1.5.0`)
-| Thành phần | Vai trò & Nâng cấp trong `v1.5.0` |
+### 1. Bộ mở rộng SpecKit Plus (`v1.5.1`)
+| Thành phần | Vai trò & Nâng cấp trong `v1.5.1` |
 | :--- | :--- |
 | **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo & `constitution.md`; lưu chỉ mục `index.json`, ghi đường dẫn lưu cụ thể ở Mục 7 và gắn `<FEATURE_DIR>/discussion.md`. |
 | **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor), ghi đường dẫn cụ thể ở Mục 7. |
 | **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`/`.py`, truyền & kiểm định ràng buộc chuẩn `data-model.md` `Entity.field`, chụp `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD`, kiểm tra toàn vẹn bằng **SHA-256**, lưu/khôi phục trạng thái `.specify/.team-implement-state.json` (kèm kiểm tra `.gitignore`) và kiểm định độc lập bởi `speckit-reviewer`. |
-| **`/speckit-autoloop`** | Bộ điều khiển vòng lặp khép kín luân phiên chạy `/speckit-implement` (mặc định, hoặc `/speckit-team-implement` với `--team`) và `/speckit-converge` độc lập đến khi đạt `✅ Converged`, hỗ trợ `.ps1`/`.sh`/`.py`, lưu trạng thái `.specify/.autoloop-state.json`, theo dõi `code_fingerprint` SHA-256 và 4 cầu chì chống lặp vô hạn. |
+| **`/speckit-autoloop`** | Bộ điều khiển vòng lặp khép kín **3-Agent** (`Pure Loop Controller` + `speckit-implementer` mới / `/speckit-team-implement` với `--team` + `speckit-converge-auditor` mù mới tinh) kèm **Cổng Xác nhận 2 lớp** mặc định (`--fast` để tắt), cổng Build/Test, khóa SHA-256 chống sửa ngầm, chữ ký lỗi 4 trường và 4 cầu chì an toàn. |
 | **`rules/AGENTS.md`** | Cầu nối tự động: phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge` và gợi ý song song `/speckit-implement`, `/speckit-team-implement` và `/speckit-autoloop`. |
 
 ### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh` / `.py`)

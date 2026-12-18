@@ -1,6 +1,6 @@
-# Closed-Loop Implement ↔ Converge Protocol (`v1.5.0`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.5.1`)
 
-This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), and deterministic circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`) for `/speckit-autoloop`.
+This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
 ---
 
@@ -8,18 +8,22 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
   "max_iterations": 5,
+  "required_confirmations": 2,
+  "consecutive_clean_audits": 0,
+  "confirmed_code_fingerprint": null,
   "current_iteration": 1,
   "status": "running",
   "halt_reason": null,
-  "updated_at": "2026-12-15T09:00:00Z",
+  "updated_at": "2026-12-18T07:30:00Z",
   "history": [
     {
       "iteration": 1,
+      "pass_type": "primary",
       "open_before": ["T001", "T002"],
       "completed_in_implement": ["T001", "T002"],
       "open_after_implement": [],
@@ -29,15 +33,18 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
       "code_fingerprint_after": "d4e5f6...",
       "code_changed": true,
       "converge_outcome": "tasks_appended",
-      "finding_signatures": ["missing|HIGH|FR-003"]
+      "finding_signatures": ["missing|HIGH|FR-003|missing-rate-limit-header"]
     }
   ]
 }
 ```
 
-- `impl_mode`: `"single"` (`/speckit-implement`, default) or `"team"` (`/speckit-team-implement`, enabled by `--team`).
-- `status`: `"running"` | `"converged"` | `"halted"`.
-- `halt_reason`: `null` | `"implement_blocked"` | `"team_wave_blocked"` | `"human_decision_required"` | `"stalled_no_progress"` | `"repeated_findings_oscillation"` | `"max_iterations_reached"`.
+- `impl_mode`: `"single"` (`speckit-implementer` following `/speckit-implement`, default) or `"team"` (`/speckit-team-implement`, enabled by `--team`).
+- `required_confirmations`: `2` by default (2 consecutive blind cold-start `speckit-converge-auditor` passes with `0` findings on the exact same `code_fingerprint` before concluding `✅ Converged`), or `1` when `--fast` is passed.
+- `consecutive_clean_audits`: count of consecutive `converged` blind audits on `confirmed_code_fingerprint`. Resets to `0` on any non-`converged` pass, or resets to `1` if `code_fingerprint` changes between clean passes.
+- `status`: `"running"` | `"awaiting_confirmation"` | `"converged"` | `"halted"`.
+- `halt_reason`: `null` | `"implement_blocked"` | `"team_wave_blocked"` | `"audit_mutation_violation"` | `"human_decision_required"` | `"stalled_no_progress"` | `"repeated_findings_oscillation"` | `"max_iterations_reached"`.
+- `finding_signatures`: sorted unique canonical 4-field strings `<gap-type>|<severity>|<source-ref>|<gap-key>` (e.g., `partial|HIGH|FR-003|missing-retry-backoff`). Narrowing a multi-part `partial` requirement produces a distinct `<gap-key>` so forward progress is never mistaken for oscillation.
 
 ---
 
@@ -122,9 +129,15 @@ Run once before creating `.specify/.autoloop-state.json` when inside a Git repos
 
 ---
 
-## 3. Cross-OS Workspace & `tasks.md` Inspector
+## 3. Cross-OS Workspace, `tasks.md` & Audit Non-Mutation Inspector
 
-Computes open/checked task IDs, highest `T###` and `Phase N` numbers, and a deterministic SHA-256 `code_fingerprint` that **excludes** `tasks.md`, sibling `checklists/`, `.specify/.autoloop-state.json`, `.specify/.team-implement-state.json`, `.specify/.worktrees/`, and standard cache/dependency directories. Editing only `tasks.md` or loop state files never mutates `code_fingerprint`, while editing, staging, committing, creating, or deleting application/test code always mutates `code_fingerprint`.
+Computes:
+- Open/checked task IDs and highest `T###` / `Phase N` numbers,
+- `code_fingerprint`: deterministic SHA-256 of workspace code **excluding** `tasks.md`, sibling `checklists/`, `.specify/.autoloop-state.json`, `.specify/.team-implement-state.json`, `.specify/.worktrees/`, and standard cache/dependency directories,
+- `tasks_sha256`: raw SHA-256 hex of `tasks.md`, and
+- `checklists_sha256`: SHA-256 hex of sorted `<filename>|<sha256>` lines across sibling `checklists/*.md` (or `"NONE"` when absent/empty).
+
+**Phase B Audit Non-Mutation Guard**: Before and immediately after invoking `speckit-converge-auditor`, the Controller compares `(code_fingerprint, tasks_sha256, checklists_sha256)`. Any mismatch proves the Auditor mutated workspace code, `tasks.md`, or checklists and immediately triggers `audit_mutation_violation`.
 
 ### PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Get-AutoloopWorkspaceStatus`)
 
@@ -200,11 +213,28 @@ function Get-AutoloopWorkspaceStatus {
         throw "Tasks file not found: $tasksFull"
     }
 
+    $tasksSha256 = Get-FileSha256OrMissing $tasksFull
+    $tasksParent = Split-Path -Parent $tasksFull
+    $checklistsDir = if ($tasksParent) { Join-Path $tasksParent 'checklists' } else { Join-Path $baseDir 'checklists' }
+    $checklistsSha256 = 'NONE'
+    if (Test-Path -LiteralPath $checklistsDir -PathType Container) {
+        [string[]]$clNames = @(Get-ChildItem -LiteralPath $checklistsDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name.EndsWith('.md', [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -ExpandProperty Name)
+        if ($clNames.Length -gt 0) {
+            [Array]::Sort($clNames, [System.StringComparer]::Ordinal)
+            $clLines = New-Object System.Collections.Generic.List[string]
+            foreach ($clName in $clNames) {
+                $clLines.Add("$clName|" + (Get-FileSha256OrMissing (Join-Path $checklistsDir $clName)))
+            }
+            $checklistsSha256 = Get-BytesSha256 ($utf8NoBom.GetBytes(($clLines -join "`n")))
+        }
+    }
+
     $openIds = New-Object System.Collections.Generic.List[string]
     $checkedIds = New-Object System.Collections.Generic.List[string]
     $maxTaskNum = 0
     $maxPhaseNum = 0
     $rawTasks = [System.IO.File]::ReadAllText($tasksFull, $utf8NoBom)
+    if ($rawTasks.Length -gt 0 -and $rawTasks[0] -eq [char]0xFEFF) { $rawTasks = $rawTasks.Substring(1) }
     $taskLines = $rawTasks -split "`r?`n"
     for ($i = 0; $i -lt $taskLines.Length; $i++) {
         $line = $taskLines[$i]
@@ -329,13 +359,15 @@ function Get-AutoloopWorkspaceStatus {
 
     $fpHash = Get-BytesSha256 ($utf8NoBom.GetBytes(($fpLines -join "`n")))
     $result = [ordered]@{
-        open_task_ids    = [string[]]@($openIds.ToArray())
-        checked_task_ids = [string[]]@($checkedIds.ToArray())
-        open_count       = $openIds.Count
-        checked_count    = $checkedIds.Count
-        max_task_num     = $maxTaskNum
-        max_phase_num    = $maxPhaseNum
-        code_fingerprint = $fpHash
+        open_task_ids     = [string[]]@($openIds.ToArray())
+        checked_task_ids  = [string[]]@($checkedIds.ToArray())
+        open_count        = $openIds.Count
+        checked_count     = $checkedIds.Count
+        max_task_num      = $maxTaskNum
+        max_phase_num     = $maxPhaseNum
+        code_fingerprint  = $fpHash
+        tasks_sha256      = $tasksSha256
+        checklists_sha256 = $checklistsSha256
     }
     if ($AsJson) {
         $json = $result | ConvertTo-Json -Depth 10 -Compress
@@ -408,6 +440,7 @@ const runGit = (cwd, args) => {
   const res = cp.spawnSync("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
   return { code: res.status === null ? 1 : res.status, buf: res.stdout || Buffer.alloc(0) };
 };
+const cmpOrd = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const rootFull = path.resolve(repoInput);
 const gitCheck = runGit(rootFull, ["rev-parse", "--is-inside-work-tree"]);
@@ -417,6 +450,20 @@ const tasksFull = path.isAbsolute(tasksInput) ? path.resolve(tasksInput) : path.
 if (!fs.existsSync(tasksFull) || !fs.statSync(tasksFull).isFile()) {
   console.error(`Tasks file not found: ${tasksFull}`);
   process.exit(1);
+}
+
+const tasksSha256 = sha256File(tasksFull);
+const checklistsDir = path.join(path.dirname(tasksFull), "checklists");
+let checklistsSha256 = "NONE";
+if (fs.existsSync(checklistsDir) && fs.statSync(checklistsDir).isDirectory()) {
+  const clNames = fs.readdirSync(checklistsDir, { withFileTypes: true })
+    .filter((ent) => ent.isFile() && ent.name.toLowerCase().endsWith(".md"))
+    .map((ent) => ent.name)
+    .sort(cmpOrd);
+  if (clNames.length > 0) {
+    const clLines = clNames.map((name) => `${name}|${sha256File(path.join(checklistsDir, name))}`);
+    checklistsSha256 = sha256Bytes(Buffer.from(clLines.join("\n"), "utf8"));
+  }
 }
 
 const openIds = [];
@@ -475,7 +522,6 @@ const isExcluded = (rel) => {
   }
   return false;
 };
-const cmpOrd = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const fpLines = [];
 if (isGit) {
   const headRes = runGit(baseDir, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -548,6 +594,8 @@ process.stdout.write(JSON.stringify({
   max_task_num: maxTaskNum,
   max_phase_num: maxPhaseNum,
   code_fingerprint: fpHash,
+  tasks_sha256: tasksSha256,
+  checklists_sha256: checklistsSha256,
 }) + "\n");
 JS
     then
@@ -594,6 +642,18 @@ tasks_full = os.path.abspath(tasks_input) if os.path.isabs(tasks_input) else os.
 if not os.path.isfile(tasks_full):
     sys.stderr.write(f"Tasks file not found: {tasks_full}\n")
     sys.exit(1)
+
+tasks_sha256 = sha256_file(tasks_full)
+checklists_dir = os.path.join(os.path.dirname(tasks_full), "checklists")
+checklists_sha256 = "NONE"
+if os.path.isdir(checklists_dir):
+    cl_names = sorted(
+        f for f in os.listdir(checklists_dir)
+        if f.lower().endswith(".md") and os.path.isfile(os.path.join(checklists_dir, f))
+    )
+    if cl_names:
+        cl_lines = [f"{name}|{sha256_file(os.path.join(checklists_dir, name))}" for name in cl_names]
+        checklists_sha256 = hashlib.sha256("\n".join(cl_lines).encode("utf-8")).hexdigest()
 
 open_ids, checked_ids = [], []
 max_task_num, max_phase_num = 0, 0
@@ -724,6 +784,8 @@ sys.stdout.write(json.dumps({
     "max_task_num": max_task_num,
     "max_phase_num": max_phase_num,
     "code_fingerprint": fp_hash,
+    "tasks_sha256": tasks_sha256,
+    "checklists_sha256": checklists_sha256,
 }) + "\n")
 PY
     then
@@ -735,18 +797,22 @@ PY
 
 ---
 
-## 4. Cross-OS Loop State & Circuit-Breaker Engine
+## 4. Cross-OS Loop State, 2-Pass Confirmation Gate & Circuit-Breaker Engine
 
 ### Decision Priority Order (Identical Across PowerShell, Python, and Node)
 1. **Invariant Guard (Bridge Rule 3)**:
    - Reject `converged` when `open_after_converge` or `finding_signatures` is non-empty (`INVALID_CONVERGE_OUTCOME`).
    - Reject `tasks_appended` or `open_tasks_pending` when both `open_after_converge` and `finding_signatures` are empty (`INVALID_CONVERGE_OUTCOME`).
-2. **`converged`** -> set `status = "converged"`, `halt_reason = null`, return `"converged"`.
-3. **Circuit Breaker 1 (`human_decision_required`)**: when `finding_signatures` is non-empty and every signature starts with `"unrequested|"` -> set `status = "halted"`, `halt_reason = "human_decision_required"`, return `"halt:human_decision_required"`.
-4. **Circuit Breaker 2 (`stalled_no_progress`)**: when `open_before` is non-empty AND `completed_in_implement` is empty AND `code_fingerprint_before == code_fingerprint_after` -> set `status = "halted"`, `halt_reason = "stalled_no_progress"`, return `"halt:stalled_no_progress"`.
-5. **Circuit Breaker 3 (`repeated_findings_oscillation`)**: when `history.length >= 2` AND `finding_signatures` is non-empty AND equals the immediately preceding iteration's `finding_signatures` -> set `status = "halted"`, `halt_reason = "repeated_findings_oscillation"`, return `"halt:repeated_findings_oscillation"`.
-6. **Circuit Breaker 4 (`max_iterations_reached`)**: when `current_iteration >= max_iterations` -> set `status = "halted"`, `halt_reason = "max_iterations_reached"`, return `"halt:max_iterations_reached"`.
-7. **Continue**: increment `current_iteration += 1`, set `status = "running"`, `halt_reason = null`, return `"continue"`.
+2. **`converged` + Cold-Start Confirmation Gate**:
+   - If prior `status == "awaiting_confirmation"` AND `confirmed_code_fingerprint == code_fingerprint_after` AND prior `consecutive_clean_audits >= 1`: increment `consecutive_clean_audits += 1`; otherwise set `consecutive_clean_audits = 1` and `confirmed_code_fingerprint = code_fingerprint_after`.
+   - If `consecutive_clean_audits >= required_confirmations` (default `2`, or `1` with `--fast`): set `status = "converged"`, `halt_reason = null`, return `"converged"`.
+   - Else: set `status = "awaiting_confirmation"`, `halt_reason = null`, keep `current_iteration` unchanged (confirmation audit does NOT consume a `max_iterations` slot), return `"confirm_required"`.
+3. **Non-`converged` (`tasks_appended` / `open_tasks_pending`)** -> reset `consecutive_clean_audits = 0`, `confirmed_code_fingerprint = null`, then evaluate:
+   - **Circuit Breaker 1 (`human_decision_required`)**: when `finding_signatures` is non-empty and every signature starts with `"unrequested|"` -> `status = "halted"`, `halt_reason = "human_decision_required"`, return `"halt:human_decision_required"`.
+   - **Circuit Breaker 2 (`stalled_no_progress`)**: when `open_before` is non-empty AND `completed_in_implement` is empty AND `code_fingerprint_before == code_fingerprint_after` -> `status = "halted"`, `halt_reason = "stalled_no_progress"`, return `"halt:stalled_no_progress"`. *(Because confirmation passes skip Phase A with `open_before = []`, CB2 never falsely trips when Confirmation Auditor #2 catches missed gaps.)*
+   - **Circuit Breaker 3 (`repeated_findings_oscillation`)**: locate the last history entry belonging to the **immediately preceding iteration** (`entry.iteration == current_iteration - 1`). If it exists and its `finding_signatures` equals current `finding_signatures` (both non-empty) -> `status = "halted"`, `halt_reason = "repeated_findings_oscillation"`, return `"halt:repeated_findings_oscillation"`.
+   - **Circuit Breaker 4 (`max_iterations_reached`)**: when `current_iteration >= max_iterations` -> `status = "halted"`, `halt_reason = "max_iterations_reached"`, return `"halt:max_iterations_reached"`.
+   - **Continue**: increment `current_iteration += 1`, set `status = "running"`, `halt_reason = null`, return `"continue"`.
 
 ### PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Initialize-AutoloopState`, `Step-AutoloopState`)
 
@@ -759,9 +825,13 @@ function Initialize-AutoloopState {
         [Parameter(Mandatory = $true)][string]$TasksFile,
         [ValidateSet('single', 'team')][string]$ImplMode = 'single',
         [int]$MaxIterations = 5,
+        [int]$RequiredConfirmations = 2,
+        [switch]$Fast,
         [switch]$Reset
     )
+    if ($Fast) { $RequiredConfirmations = 1 }
     if ($MaxIterations -lt 1) { throw "MaxIterations must be >= 1 (got $MaxIterations)" }
+    if ($RequiredConfirmations -lt 1) { throw "RequiredConfirmations must be >= 1 (got $RequiredConfirmations)" }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     function Normalize-PathRel([string]$P) {
         $n = $P.Replace('\', '/')
@@ -779,31 +849,45 @@ function Initialize-AutoloopState {
     }
 
     if ((Test-Path -LiteralPath $stateFull -PathType Leaf) -and (-not $Reset)) {
-        $existing = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
+        $rawEx = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom)
+        if ($rawEx.Length -gt 0 -and $rawEx[0] -eq [char]0xFEFF) { $rawEx = $rawEx.Substring(1) }
+        $existing = $rawEx | ConvertFrom-Json
         $existingFeat = Normalize-PathRel ([string]$existing.feature_dir)
         $existingStatus = [string]$existing.status
-        if ($existingFeat -cne $normFeature -and $existingStatus -ceq 'running') {
+        if ($existingFeat -cne $normFeature -and ($existingStatus -ceq 'running' -or $existingStatus -ceq 'awaiting_confirmation')) {
             throw "ACTIVE_OTHER_FEATURE: An active autoloop state exists for '$existingFeat'. Pass -Reset or complete that feature first."
         }
-        if ($existingFeat -ceq $normFeature -and ($existingStatus -ceq 'running' -or $existingStatus -ceq 'halted')) {
+        if ($existingFeat -ceq $normFeature -and ($existingStatus -ceq 'running' -or $existingStatus -ceq 'awaiting_confirmation' -or $existingStatus -ceq 'halted')) {
             $hist = @($existing.history | Where-Object { $null -ne $_ })
             $curIter = [int]$existing.current_iteration
-            if ($existingStatus -ceq 'halted' -and ([string]$existing.halt_reason -ceq 'max_iterations_reached') -and ($MaxIterations -gt $hist.Count)) {
-                $curIter = $hist.Count + 1
+            $maxHistIter = 0
+            foreach ($h in $hist) {
+                $hi = [int]$h.iteration
+                if ($hi -gt $maxHistIter) { $maxHistIter = $hi }
+            }
+            if ($existingStatus -ceq 'halted' -and ([string]$existing.halt_reason -ceq 'max_iterations_reached') -and ($MaxIterations -gt $maxHistIter)) {
+                $curIter = $maxHistIter + 1
             } elseif ($curIter -lt 1) {
                 $curIter = 1
             }
+            $keepConfirm = ($existingStatus -ceq 'awaiting_confirmation')
+            $resumedStatus = if ($keepConfirm) { 'awaiting_confirmation' } else { 'running' }
+            $resumedClean = if ($keepConfirm -and $null -ne $existing.consecutive_clean_audits) { [int]$existing.consecutive_clean_audits } else { 0 }
+            $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumed = [ordered]@{
-                version           = '1.5.0'
-                feature_dir       = $normFeature
-                tasks_file        = $normTasks
-                impl_mode         = $ImplMode
-                max_iterations    = $MaxIterations
-                current_iteration = $curIter
-                status            = 'running'
-                halt_reason       = $null
-                updated_at        = $nowUtc
-                history           = [object[]]@($hist)
+                version                    = '1.5.1'
+                feature_dir                = $normFeature
+                tasks_file                 = $normTasks
+                impl_mode                  = $ImplMode
+                max_iterations             = $MaxIterations
+                required_confirmations     = $RequiredConfirmations
+                consecutive_clean_audits   = $resumedClean
+                confirmed_code_fingerprint = $resumedFp
+                current_iteration          = $curIter
+                status                     = $resumedStatus
+                halt_reason                = $null
+                updated_at                 = $nowUtc
+                history                    = [object[]]@($hist)
             }
             $jsonOut = (($resumed | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
             [System.IO.File]::WriteAllText($stateFull, $jsonOut, $utf8NoBom)
@@ -812,16 +896,19 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version           = '1.5.0'
-        feature_dir       = $normFeature
-        tasks_file        = $normTasks
-        impl_mode         = $ImplMode
-        max_iterations    = $MaxIterations
-        current_iteration = 1
-        status            = 'running'
-        halt_reason       = $null
-        updated_at        = $nowUtc
-        history           = [object[]]@()
+        version                    = '1.5.1'
+        feature_dir                = $normFeature
+        tasks_file                 = $normTasks
+        impl_mode                  = $ImplMode
+        max_iterations             = $MaxIterations
+        required_confirmations     = $RequiredConfirmations
+        consecutive_clean_audits   = 0
+        confirmed_code_fingerprint = $null
+        current_iteration          = 1
+        status                     = 'running'
+        halt_reason                = $null
+        updated_at                 = $nowUtc
+        history                    = [object[]]@()
     }
     $jsonOut = (($fresh | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
     [System.IO.File]::WriteAllText($stateFull, $jsonOut, $utf8NoBom)
@@ -848,7 +935,9 @@ function Step-AutoloopState {
         throw "State file not found: $StatePath"
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $st = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
+    $rawSt = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom)
+    if ($rawSt.Length -gt 0 -and $rawSt[0] -eq [char]0xFEFF) { $rawSt = $rawSt.Substring(1) }
+    $st = $rawSt | ConvertFrom-Json
 
     $ob = @($OpenBefore | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $oai = @($OpenAfterImplement | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -879,8 +968,15 @@ function Step-AutoloopState {
 
     $curIter = [int]$st.current_iteration
     $maxIter = [int]$st.max_iterations
+    $reqConf = if ($null -ne $st.required_confirmations -and [int]$st.required_confirmations -ge 1) { [int]$st.required_confirmations } else { 2 }
+    $prevClean = if ($null -ne $st.consecutive_clean_audits) { [int]$st.consecutive_clean_audits } else { 0 }
+    $prevConfirmedFp = [string]$st.confirmed_code_fingerprint
+    $prevStatus = [string]$st.status
+    $passType = if ($prevStatus -ceq 'awaiting_confirmation') { 'confirmation' } else { 'primary' }
+
     $entry = [ordered]@{
         iteration               = $curIter
+        pass_type               = $passType
         open_before             = [string[]]@($ob)
         completed_in_implement  = [string[]]@($completed)
         open_after_implement    = [string[]]@($oai)
@@ -898,11 +994,26 @@ function Step-AutoloopState {
     $newStatus = 'running'
     $haltReason = $null
     $nextIter = $curIter
+    $newClean = 0
+    $newConfirmedFp = $null
 
     if ($ConvergeOutcome -ceq 'converged') {
-        $decision = 'converged'
-        $newStatus = 'converged'
-        $haltReason = $null
+        if ($prevStatus -ceq 'awaiting_confirmation' -and $prevClean -ge 1 -and (-not [string]::IsNullOrWhiteSpace($prevConfirmedFp)) -and ($prevConfirmedFp -ceq $CodeFingerprintAfter)) {
+            $newClean = $prevClean + 1
+        } else {
+            $newClean = 1
+        }
+        $newConfirmedFp = $CodeFingerprintAfter
+        if ($newClean -ge $reqConf) {
+            $decision = 'converged'
+            $newStatus = 'converged'
+            $haltReason = $null
+        } else {
+            $decision = 'confirm_required'
+            $newStatus = 'awaiting_confirmation'
+            $haltReason = $null
+            $nextIter = $curIter
+        }
     } elseif ($canonicalSigs.Length -gt 0 -and (@($canonicalSigs | Where-Object { -not $_.StartsWith('unrequested|', [System.StringComparison]::Ordinal) }).Length -eq 0)) {
         $decision = 'halt:human_decision_required'
         $newStatus = 'halted'
@@ -913,11 +1024,19 @@ function Step-AutoloopState {
         $haltReason = 'stalled_no_progress'
     } else {
         $repeated = $false
-        if ($histList.Count -ge 2 -and $canonicalSigs.Length -gt 0) {
-            $prevEntry = $histList[$histList.Count - 2]
-            $prevSigs = @($prevEntry.finding_signatures | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            if (($prevSigs -join "`n") -ceq ($canonicalSigs -join "`n")) {
-                $repeated = $true
+        if ($curIter -gt 1 -and $canonicalSigs.Length -gt 0) {
+            $prevIterEntry = $null
+            for ($idx = $histList.Count - 2; $idx -ge 0; $idx--) {
+                if ([int]$histList[$idx].iteration -eq ($curIter - 1)) {
+                    $prevIterEntry = $histList[$idx]
+                    break
+                }
+            }
+            if ($null -ne $prevIterEntry) {
+                $prevSigs = @($prevIterEntry.finding_signatures | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                if ($prevSigs.Length -gt 0 -and (($prevSigs -join "`n") -ceq ($canonicalSigs -join "`n"))) {
+                    $repeated = $true
+                }
             }
         }
         if ($repeated) {
@@ -938,16 +1057,19 @@ function Step-AutoloopState {
 
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $updated = [ordered]@{
-        version           = '1.5.0'
-        feature_dir       = [string]$st.feature_dir
-        tasks_file        = [string]$st.tasks_file
-        impl_mode         = [string]$st.impl_mode
-        max_iterations    = $maxIter
-        current_iteration = $nextIter
-        status            = $newStatus
-        halt_reason       = $haltReason
-        updated_at        = $nowUtc
-        history           = [object[]]@($histList.ToArray())
+        version                    = '1.5.1'
+        feature_dir                = [string]$st.feature_dir
+        tasks_file                 = [string]$st.tasks_file
+        impl_mode                  = [string]$st.impl_mode
+        max_iterations             = $maxIter
+        required_confirmations     = $reqConf
+        consecutive_clean_audits   = $newClean
+        confirmed_code_fingerprint = $newConfirmedFp
+        current_iteration          = $nextIter
+        status                     = $newStatus
+        halt_reason                = $haltReason
+        updated_at                 = $nowUtc
+        history                    = [object[]]@($histList.ToArray())
     }
     $jsonOut = (($updated | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
     [System.IO.File]::WriteAllText($stateFull, $jsonOut, $utf8NoBom)
@@ -960,18 +1082,24 @@ function Step-AutoloopState {
 ```bash
 autoloop_init_state() {
   local reset_flag=0
+  local fast_flag=0
   local pos_args=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reset) reset_flag=1; shift ;;
+      --fast) fast_flag=1; shift ;;
       *) pos_args+=("$1"); shift ;;
     esac
   done
-  local state_path="${pos_args[0]:?Usage: autoloop_init_state <state_path> <feature_dir> <tasks_file> [impl_mode] [max_iterations] [--reset]}"
+  local state_path="${pos_args[0]:?Usage: autoloop_init_state <state_path> <feature_dir> <tasks_file> [impl_mode] [max_iterations] [required_confirmations] [--fast] [--reset]}"
   local feature_dir="${pos_args[1]:?Missing feature_dir}"
   local tasks_file="${pos_args[2]:?Missing tasks_file}"
   local impl_mode="${pos_args[3]:-single}"
   local max_iterations="${pos_args[4]:-5}"
+  local req_confirm="${pos_args[5]:-2}"
+  if [ "$fast_flag" -eq 1 ]; then
+    req_confirm="1"
+  fi
 
   local rt="" rt_is_win=0
   if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
@@ -1000,10 +1128,10 @@ autoloop_init_state() {
   fi
 
   if [ "$rt" = "node" ]; then
-    if ! node - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$reset_flag" <<'JS'
+    if ! node - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" <<'JS'
 const fs = require("fs");
 const path = require("path");
-const [sp, featIn, tasksIn, mode, maxStr, resetStr] = process.argv.slice(2);
+const [sp, featIn, tasksIn, mode, maxStr, reqStr, resetStr] = process.argv.slice(2);
 if (mode !== "single" && mode !== "team") {
   console.error(`Invalid impl_mode: ${mode}`);
   process.exit(1);
@@ -1012,7 +1140,12 @@ if (!/^[0-9]+$/.test(maxStr) || parseInt(maxStr, 10) < 1) {
   console.error(`MaxIterations must be >= 1 (got ${maxStr})`);
   process.exit(1);
 }
+if (!/^[0-9]+$/.test(reqStr) || parseInt(reqStr, 10) < 1) {
+  console.error(`RequiredConfirmations must be >= 1 (got ${reqStr})`);
+  process.exit(1);
+}
 const maxIter = parseInt(maxStr, 10);
+const reqConf = parseInt(reqStr, 10);
 const reset = resetStr === "1";
 const normRel = (p) => {
   let n = String(p || "").replace(/\\/g, "/");
@@ -1028,24 +1161,33 @@ if (fs.existsSync(sp) && !reset) {
   const ex = JSON.parse(fs.readFileSync(sp, "utf8").replace(/^\uFEFF/, ""));
   const exFeat = normRel(ex.feature_dir);
   const exStatus = String(ex.status || "");
-  if (exFeat !== normFeat && exStatus === "running") {
+  if (exFeat !== normFeat && (exStatus === "running" || exStatus === "awaiting_confirmation")) {
     console.error(`ACTIVE_OTHER_FEATURE: An active autoloop state exists for '${exFeat}'. Pass --reset or complete that feature first.`);
     process.exit(1);
   }
-  if (exFeat === normFeat && (exStatus === "running" || exStatus === "halted")) {
+  if (exFeat === normFeat && (exStatus === "running" || exStatus === "awaiting_confirmation" || exStatus === "halted")) {
     const hist = Array.isArray(ex.history) ? ex.history : [];
     let curIter = parseInt(ex.current_iteration, 10) || 1;
-    if (exStatus === "halted" && ex.halt_reason === "max_iterations_reached" && maxIter > hist.length) {
-      curIter = hist.length + 1;
+    let maxHistIter = 0;
+    for (const h of hist) {
+      const hi = parseInt(h && h.iteration, 10) || 0;
+      if (hi > maxHistIter) maxHistIter = hi;
     }
+    if (exStatus === "halted" && ex.halt_reason === "max_iterations_reached" && maxIter > maxHistIter) {
+      curIter = maxHistIter + 1;
+    }
+    const keepConfirm = exStatus === "awaiting_confirmation";
     const resumed = {
-      version: "1.5.0",
+      version: "1.5.1",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
       max_iterations: maxIter,
+      required_confirmations: reqConf,
+      consecutive_clean_audits: keepConfirm ? (parseInt(ex.consecutive_clean_audits, 10) || 0) : 0,
+      confirmed_code_fingerprint: keepConfirm ? (ex.confirmed_code_fingerprint || null) : null,
       current_iteration: curIter,
-      status: "running",
+      status: keepConfirm ? "awaiting_confirmation" : "running",
       halt_reason: null,
       updated_at: nowUtc,
       history: hist,
@@ -1057,11 +1199,14 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.5.0",
+  version: "1.5.1",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
   max_iterations: maxIter,
+  required_confirmations: reqConf,
+  consecutive_clean_audits: 0,
+  confirmed_code_fingerprint: null,
   current_iteration: 1,
   status: "running",
   halt_reason: null,
@@ -1075,17 +1220,21 @@ JS
       return 1
     fi
   else
-    if ! "$rt" - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$reset_flag" <<'PY'
+    if ! "$rt" - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" <<'PY'
 import datetime, json, os, sys
 
-sp, feat_in, tasks_in, mode, max_str, reset_str = sys.argv[1:7]
+sp, feat_in, tasks_in, mode, max_str, req_str, reset_str = sys.argv[1:8]
 if mode not in ("single", "team"):
     sys.stderr.write(f"Invalid impl_mode: {mode}\n")
     sys.exit(1)
 if not max_str.isdigit() or int(max_str) < 1:
     sys.stderr.write(f"MaxIterations must be >= 1 (got {max_str})\n")
     sys.exit(1)
+if not req_str.isdigit() or int(req_str) < 1:
+    sys.stderr.write(f"RequiredConfirmations must be >= 1 (got {req_str})\n")
+    sys.exit(1)
 max_iter = int(max_str)
+req_conf = int(req_str)
 reset = (reset_str == "1")
 
 def norm_rel(p):
@@ -1104,22 +1253,27 @@ if os.path.isfile(sp) and not reset:
         ex = json.load(fh)
     ex_feat = norm_rel(ex.get("feature_dir", ""))
     ex_status = str(ex.get("status", ""))
-    if ex_feat != norm_feat and ex_status == "running":
+    if ex_feat != norm_feat and ex_status in ("running", "awaiting_confirmation"):
         sys.stderr.write(f"ACTIVE_OTHER_FEATURE: An active autoloop state exists for '{ex_feat}'. Pass --reset or complete that feature first.\n")
         sys.exit(1)
-    if ex_feat == norm_feat and ex_status in ("running", "halted"):
+    if ex_feat == norm_feat and ex_status in ("running", "awaiting_confirmation", "halted"):
         hist = ex.get("history") if isinstance(ex.get("history"), list) else []
         cur_iter = int(ex.get("current_iteration") or 1)
-        if ex_status == "halted" and ex.get("halt_reason") == "max_iterations_reached" and max_iter > len(hist):
-            cur_iter = len(hist) + 1
+        max_hist_iter = max((int(h.get("iteration") or 0) for h in hist if isinstance(h, dict)), default=0)
+        if ex_status == "halted" and ex.get("halt_reason") == "max_iterations_reached" and max_iter > max_hist_iter:
+            cur_iter = max_hist_iter + 1
+        keep_confirm = (ex_status == "awaiting_confirmation")
         resumed = {
-            "version": "1.5.0",
+            "version": "1.5.1",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
             "max_iterations": max_iter,
+            "required_confirmations": req_conf,
+            "consecutive_clean_audits": int(ex.get("consecutive_clean_audits") or 0) if keep_confirm else 0,
+            "confirmed_code_fingerprint": ex.get("confirmed_code_fingerprint") if keep_confirm else None,
             "current_iteration": cur_iter,
-            "status": "running",
+            "status": "awaiting_confirmation" if keep_confirm else "running",
             "halt_reason": None,
             "updated_at": now_utc,
             "history": hist,
@@ -1131,11 +1285,14 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.5.0",
+    "version": "1.5.1",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
     "max_iterations": max_iter,
+    "required_confirmations": req_conf,
+    "consecutive_clean_audits": 0,
+    "confirmed_code_fingerprint": None,
     "current_iteration": 1,
     "status": "running",
     "halt_reason": None,
@@ -1225,9 +1382,15 @@ const codeChanged = fpB !== fpA;
 const hist = Array.isArray(st.history) ? st.history.slice() : [];
 const curIter = parseInt(st.current_iteration, 10);
 const maxIter = parseInt(st.max_iterations, 10);
+const reqConf = (Number.isInteger(st.required_confirmations) && st.required_confirmations >= 1) ? st.required_confirmations : 2;
+const prevClean = Number.isInteger(st.consecutive_clean_audits) ? st.consecutive_clean_audits : 0;
+const prevConfirmedFp = st.confirmed_code_fingerprint ? String(st.confirmed_code_fingerprint) : "";
+const prevStatus = String(st.status || "");
+const passType = prevStatus === "awaiting_confirmation" ? "confirmation" : "primary";
 
 hist.push({
   iteration: curIter,
+  pass_type: passType,
   open_before: ob,
   completed_in_implement: completed,
   open_after_implement: oai,
@@ -1244,10 +1407,24 @@ let decision = "continue";
 let newStatus = "running";
 let haltReason = null;
 let nextIter = curIter;
+let newClean = 0;
+let newConfirmedFp = null;
 
 if (outcome === "converged") {
-  decision = "converged";
-  newStatus = "converged";
+  if (prevStatus === "awaiting_confirmation" && prevClean >= 1 && prevConfirmedFp && prevConfirmedFp === fpA) {
+    newClean = prevClean + 1;
+  } else {
+    newClean = 1;
+  }
+  newConfirmedFp = fpA;
+  if (newClean >= reqConf) {
+    decision = "converged";
+    newStatus = "converged";
+  } else {
+    decision = "confirm_required";
+    newStatus = "awaiting_confirmation";
+    nextIter = curIter;
+  }
 } else if (canonicalSigs.length > 0 && canonicalSigs.every((s) => s.startsWith("unrequested|"))) {
   decision = "halt:human_decision_required";
   newStatus = "halted";
@@ -1258,9 +1435,18 @@ if (outcome === "converged") {
   haltReason = "stalled_no_progress";
 } else {
   let repeated = false;
-  if (hist.length >= 2 && canonicalSigs.length > 0) {
-    const prevSigs = cleanArr(hist[hist.length - 2].finding_signatures);
-    if (prevSigs.join("\n") === canonicalSigs.join("\n")) repeated = true;
+  if (curIter > 1 && canonicalSigs.length > 0) {
+    let prevIterEntry = null;
+    for (let i = hist.length - 2; i >= 0; i--) {
+      if (parseInt(hist[i].iteration, 10) === curIter - 1) {
+        prevIterEntry = hist[i];
+        break;
+      }
+    }
+    if (prevIterEntry) {
+      const prevSigs = cleanArr(prevIterEntry.finding_signatures);
+      if (prevSigs.length > 0 && prevSigs.join("\n") === canonicalSigs.join("\n")) repeated = true;
+    }
   }
   if (repeated) {
     decision = "halt:repeated_findings_oscillation";
@@ -1279,11 +1465,14 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.5.0",
+  version: "1.5.1",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
   max_iterations: maxIter,
+  required_confirmations: reqConf,
+  consecutive_clean_audits: newClean,
+  confirmed_code_fingerprint: newConfirmedFp,
   current_iteration: nextIter,
   status: newStatus,
   halt_reason: haltReason,
@@ -1335,9 +1524,17 @@ code_changed = (fp_b != fp_a)
 hist = list(st.get("history") or [])
 cur_iter = int(st["current_iteration"])
 max_iter = int(st["max_iterations"])
+raw_req = st.get("required_confirmations")
+req_conf = int(raw_req) if isinstance(raw_req, int) and raw_req >= 1 else 2
+raw_clean = st.get("consecutive_clean_audits")
+prev_clean = int(raw_clean) if isinstance(raw_clean, int) and raw_clean >= 0 else 0
+prev_confirmed_fp = str(st.get("confirmed_code_fingerprint") or "")
+prev_status = str(st.get("status") or "")
+pass_type = "confirmation" if prev_status == "awaiting_confirmation" else "primary"
 
 hist.append({
     "iteration": cur_iter,
+    "pass_type": pass_type,
     "open_before": ob,
     "completed_in_implement": completed,
     "open_after_implement": oai,
@@ -1354,10 +1551,22 @@ decision = "continue"
 new_status = "running"
 halt_reason = None
 next_iter = cur_iter
+new_clean = 0
+new_confirmed_fp = None
 
 if outcome == "converged":
-    decision = "converged"
-    new_status = "converged"
+    if prev_status == "awaiting_confirmation" and prev_clean >= 1 and prev_confirmed_fp and prev_confirmed_fp == fp_a:
+        new_clean = prev_clean + 1
+    else:
+        new_clean = 1
+    new_confirmed_fp = fp_a
+    if new_clean >= req_conf:
+        decision = "converged"
+        new_status = "converged"
+    else:
+        decision = "confirm_required"
+        new_status = "awaiting_confirmation"
+        next_iter = cur_iter
 elif canonical_sigs and all(s.startswith("unrequested|") for s in canonical_sigs):
     decision = "halt:human_decision_required"
     new_status = "halted"
@@ -1368,10 +1577,16 @@ elif ob and not completed and not code_changed:
     halt_reason = "stalled_no_progress"
 else:
     repeated = False
-    if len(hist) >= 2 and canonical_sigs:
-        prev_sigs = clean_arr(hist[-2].get("finding_signatures"))
-        if prev_sigs == canonical_sigs:
-            repeated = True
+    if cur_iter > 1 and canonical_sigs:
+        prev_iter_entry = None
+        for idx in range(len(hist) - 2, -1, -1):
+            if int(hist[idx].get("iteration") or 0) == cur_iter - 1:
+                prev_iter_entry = hist[idx]
+                break
+        if prev_iter_entry is not None:
+            prev_sigs = clean_arr(prev_iter_entry.get("finding_signatures"))
+            if prev_sigs and prev_sigs == canonical_sigs:
+                repeated = True
     if repeated:
         decision = "halt:repeated_findings_oscillation"
         new_status = "halted"
@@ -1387,11 +1602,14 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.5.0",
+    "version": "1.5.1",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
     "max_iterations": max_iter,
+    "required_confirmations": req_conf,
+    "consecutive_clean_audits": new_clean,
+    "confirmed_code_fingerprint": new_confirmed_fp,
     "current_iteration": next_iter,
     "status": new_status,
     "halt_reason": halt_reason,
@@ -1408,4 +1626,88 @@ PY
     fi
   fi
 }
+```
+
+---
+
+## 5. Multi-Provider 3-Agent Orchestration & Specialist Prompts
+
+`/speckit-autoloop` eliminates author confirmation bias and context-window fatigue by strictly separating **Loop Control**, **Implementation**, and **Cold-Start Blind Auditing** across 3 distinct agent roles:
+
+| AI Platform | Role 1 — Pure Loop Controller | Role 2 — Fresh Implementer (`speckit-implementer`) | Role 3 — Fresh Blind Auditor (`speckit-converge-auditor`) |
+| :--- | :--- | :--- | :--- |
+| **Google Antigravity (`agy`)** | Main agent (NEVER edits app code directly; owns `.specify/.autoloop-state.json`, build/test gate, SHA-256 non-mutation guard, and append-only `tasks.md` Convergence writes) | `define_subagent(Name="speckit-implementer", EnableWriteTools=true)` + **fresh `invoke_subagent`** per iteration (`Workspace: "inherit"`), or `/speckit-team-implement` for `--team` | `define_subagent(Name="speckit-converge-auditor", EnableWriteTools=false)` + **brand-new `invoke_subagent`** every audit & confirmation pass (NEVER reuse via `send_message`) |
+| **Claude Code** | Main agent | Fresh `Task(subagent_type="general-purpose")` per iteration (or `/speckit-team-implement` for `--team`) | Brand-new read-only `Task(subagent_type="Explore")` (or read-only `general-purpose` with zero write calls + Controller SHA-256 guard) per audit & confirmation pass |
+| **Codex CLI / Cursor / Copilot** | Main agent | Fresh subagent/background task per iteration (or `/speckit-team-implement` for `--team`); on runtimes with zero subagent support, execute Phase A cleanly and re-read all files from disk for Phase B | Brand-new fresh-context read-only subagent per audit & confirmation pass; on runtimes without subagents, perform a cold-start full disk re-read using Prompt B's Evidence Matrix |
+
+### Prompt Template A — `speckit-implementer` (Phase A Single-Agent Executor)
+
+```text
+You are a fresh Spec Kit Implementation Agent executing Iteration <k> of /speckit-autoloop.
+Your ONLY job is to execute all currently unchecked `- [ ]` tasks in TASKS following /speckit-implement rules.
+
+ARTIFACTS (absolute paths):
+- REPO_ROOT: <REPO_ROOT>
+- SPEC: <SPEC>
+- PLAN: <PLAN>
+- TASKS: <TASKS>
+- DATA_MODEL: <DATA_MODEL or "none">
+- CONTRACTS: <CONTRACTS_DIR or "none">
+- CONSTITUTION: <CONSTITUTION or "none">
+
+STRICT RULES:
+1. Read TASKS, PLAN, SPEC, and all available optional design docs (data-model.md for canonical Entity.field constraints including type-encoded constraints, contracts/, research.md, discussion.md, quickstart.md, constitution.md).
+2. Execute ONLY unchecked `- [ ]` tasks in phase & dependency order with TDD discipline (write/update tests before or alongside implementation).
+3. NEVER modify spec.md, plan.md, data-model.md, contracts/, or checklists/*.md.
+4. NEVER auto-delete pre-existing user code solely to satisfy an `unrequested` convergence task unless the Controller explicitly passed user authorization; leave such tasks unchecked and report them.
+5. Run the project's build, lint, typecheck, and test suite locally before marking any task `- [X]`.
+6. Mark ONLY genuinely completed and verified tasks as `- [X]` in TASKS. Do NOT run /speckit-converge and do NOT declare convergence.
+7. Return a concise report: Completed Task IDs, Still-Open/Blocked Task IDs (with exact error output if blocked), Files Created/Modified, and Test Commands + Exit Codes.
+```
+
+### Prompt Template B — `speckit-converge-auditor` (Phase B Blind Cold-Start Auditor)
+
+**CRITICAL CONTROLLER ISOLATION RULES**:
+- NEVER pass Phase A's implementer report, summary, commit messages, `git diff`, or prior iteration history into Prompt B.
+- NEVER tell the auditor whether this is a primary audit or a confirmation pass, and NEVER mention that a prior auditor found 0 gaps.
+- Pass ONLY the cold-start artifact paths below plus objective Controller build/lint/test failure logs (if the Controller's build/test gate failed; omit or write `PASS` if all checks passed).
+
+```text
+You are an independent, adversarial Spec Kit Convergence Auditor performing a COLD-START audit identical to a standalone /speckit-converge run.
+You have ZERO knowledge of prior implementation sessions. Treat the live codebase on disk as untrusted.
+
+ARTIFACTS (absolute paths):
+- REPO_ROOT: <REPO_ROOT>
+- SPEC: <SPEC>
+- PLAN: <PLAN>
+- TASKS: <TASKS>
+- DATA_MODEL: <DATA_MODEL or "none">
+- CONTRACTS: <CONTRACTS_DIR or "none">
+- CONSTITUTION: <CONSTITUTION or "none">
+- CONTROLLER_VERIFICATION_GATE: <"PASS (<commands>)" or verbatim failing build/lint/typecheck/test output>
+
+STRICT OPERATING RULES:
+1. READ-ONLY: NEVER create, modify, or delete any file (including tasks.md, checklists/*.md, or source code).
+2. NO GIT HISTORY / NO DIFF SHORTCUTS: Assess the present state of code on disk relative to the artifacts — do not rely on `[X]` checkboxes (completion claims are NOT evidence).
+3. BUILD THE FULL INTENT INVENTORY:
+   - Every Functional Requirement (`FR-###`) in SPEC
+   - Every buildable Success Criterion (`SC-###`) in SPEC (exclude post-launch business KPIs)
+   - Every User Story Acceptance Scenario (`US#/AC#`) AND every `Edge Case` in SPEC
+   - Every architecture/stack decision, technical constraint, and named touch-point in PLAN
+   - Every canonical constrained `Entity.field` (including type-encoded constraints) in DATA_MODEL (if present)
+   - Every API/interface/schema requirement in CONTRACTS (if present)
+   - Every `MUST`/`SHOULD` principle in CONSTITUTION (if present and not an unfilled template)
+   - Every existing task `T###` in TASKS regardless of `[X]` checkbox state (assess resulting behavior for corrective chains)
+4. BUILD THE FULL CODE-SCOPE MAP: Inspect ALL files named in PLAN and TASKS PLUS keyword search across REPO_ROOT for concepts in SPEC/DATA_MODEL/CONTRACTS. Also check for `unrequested` extra code outside stated intent.
+5. MANDATORY ITEM-BY-ITEM TRACEABILITY EVIDENCE MATRIX (Default-to-Finding):
+   - For EVERY item in your Intent Inventory, inspect actual code/tests on disk and cite exact `file:line` evidence.
+   - If an item lacks concrete `file:line` code evidence, only partially satisfies edge cases/constraints, contradicts stated intent/constitution, or fails CONTROLLER_VERIFICATION_GATE, you MUST emit a structured Finding.
+   - Never assume an item is satisfied without reading the implementing file lines on disk.
+6. OUTPUT FORMAT (Required):
+   - Section 1 — `## Traceability Evidence Matrix` (`| Source | Status (OK/GAP) | File:Line Evidence | Notes |`)
+   - Section 2 — `## Convergence Findings` (`| ID | Gap Type | Severity | Source | Gap Key | Evidence | Remaining Work |`)
+     - `Gap Type`: `missing` | `partial` | `contradicts` | `unrequested`
+     - `Severity`: `CRITICAL` (Constitution MUST violation or blocks P1 baseline) | `HIGH` | `MEDIUM` | `LOW`
+     - `Gap Key`: concise kebab-case slug describing the specific defect within `Source` (e.g., `missing-empty-email-validation`), used to form `<gap-type>|<severity>|<source-ref>|<gap-key>`
+   - Section 3 — `## Audit Verdict`: strictly `ZERO_GAPS` (ONLY if every inventory item has verified `file:line` proof, `CONTROLLER_VERIFICATION_GATE` passed, and 0 findings exist) OR `GAPS_FOUND (<count>)`.
 ```

@@ -1081,10 +1081,13 @@ run_autoloop_bash_suite() {
     local hash1="${fp1##*|}"
 
     printf '## Phase 1\n- [X] T001 Init\n## Phase 2\n- [X] T002 Build\n- [ ] T003 Test\n## Phase 3: Convergence\n- [ ] T004 Fix\n' > specs/001/tasks.md
+    printf '%s\n' '- [ ] Reopen' > specs/001/checklists/ux.md
     printf '{"k":1}\n' > .specify/.autoloop-state.json
     ws2="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
     fp2="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$ws2" | tr -d '\r')"
     assert_eq "$fp2" "$hash1" "${label}(Git): tasks.md and .autoloop-state.json do not change code_fingerprint"
+    tsha_diff="$(node -e 'const a=JSON.parse(process.argv[1]), b=JSON.parse(process.argv[2]); console.log((a.tasks_sha256!==b.tasks_sha256)+"|"+(a.checklists_sha256!==b.checklists_sha256));' "$ws1" "$ws2" | tr -d '\r')"
+    assert_eq "$tsha_diff" "true|true" "${label}(Git): tasks_sha256 and checklists_sha256 detect edits to tasks.md and checklists"
 
     printf 'def f(): return 99\n' > src/app.py
     ws3="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
@@ -1111,11 +1114,35 @@ run_autoloop_bash_suite() {
       exit 1
     fi
 
-    # State machine & circuit breakers
+    # State machine: default 2-pass confirmation gate, --fast mode, missed-gap recovery, mutation reset, 4-field narrowing, & circuit breakers
     local st_h="${base}/st_happy.json"
     autoloop_init_state "$st_h" "specs/001" "specs/001/tasks.md" "single" 5 >/dev/null
-    assert_eq "$(autoloop_step_state "$st_h" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-001"]')" "continue" "${label}: happy pass 1 continues"
-    assert_eq "$(autoloop_step_state "$st_h" "converged" '["T002"]' '[]' '[]' "fp2" "fp3" '[]')" "converged" "${label}: happy pass 2 converges"
+    assert_eq "$(autoloop_step_state "$st_h" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-001|missing-guard"]')" "continue" "${label}: happy pass 1 continues"
+    assert_eq "$(autoloop_step_state "$st_h" "converged" '["T002"]' '[]' '[]' "fp2" "fp3" '[]')" "confirm_required" "${label}: happy primary clean audit requires confirmation pass"
+    assert_eq "$(autoloop_step_state "$st_h" "converged" '[]' '[]' '[]' "fp3" "fp3" '[]')" "converged" "${label}: happy 2nd blind audit on same fp converges"
+
+    local st_fast="${base}/st_fast.json"
+    autoloop_init_state "$st_fast" "specs/001f" "specs/001f/tasks.md" "single" 5 --fast >/dev/null
+    assert_eq "$(autoloop_step_state "$st_fast" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: --fast converges on first clean audit"
+
+    local st_heal="${base}/st_heal.json"
+    autoloop_init_state "$st_heal" "specs/001h" "specs/001h/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_heal" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "confirm_required" "${label}: heal primary clean returns confirm_required"
+    assert_eq "$(autoloop_step_state "$st_heal" "tasks_appended" '[]' '[]' '["T002"]' "fp2" "fp2" '["missing|HIGH|FR-008|missing-edge"]')" "continue" "${label}: confirmation pass catching missed gap continues without false stall"
+
+    local st_mut="${base}/st_mut.json"
+    autoloop_init_state "$st_mut" "specs/001m" "specs/001m/tasks.md" "single" 2 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_mut" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["partial|HIGH|FR-003|missing-retry"]')" "continue" "${label}: mut iter 1 continues"
+    assert_eq "$(autoloop_step_state "$st_mut" "converged" '["T002"]' '[]' '[]' "fp2" "fp3" '[]')" "confirm_required" "${label}: mut iter 2 primary clean requests confirm without max_iter halt"
+    assert_eq "$(autoloop_step_state "$st_mut" "converged" '[]' '[]' '[]' "fp3" "fp4" '[]')" "confirm_required" "${label}: mut code change fp3->fp4 resets confirmation count"
+    assert_eq "$(autoloop_step_state "$st_mut" "converged" '[]' '[]' '[]' "fp4" "fp4" '[]')" "converged" "${label}: mut 2nd clean pass on fp4 converges on max_iter boundary"
+
+    local st_nar="${base}/st_narrow.json"
+    autoloop_init_state "$st_nar" "specs/001n" "specs/001n/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_nar" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["partial|HIGH|FR-003|missing-retry"]')" "continue" "${label}: 4-field iter 1 continues"
+    assert_eq "$(autoloop_step_state "$st_nar" "tasks_appended" '["T002"]' '[]' '["T003"]' "fp2" "fp3" '["partial|HIGH|FR-003|missing-backoff"]')" "continue" "${label}: 4-field narrowed gap-key continues"
+    assert_eq "$(autoloop_step_state "$st_nar" "converged" '["T003"]' '[]' '[]' "fp3" "fp4" '[]')" "confirm_required" "${label}: 4-field iter 3 primary clean requests confirmation"
+    assert_eq "$(autoloop_step_state "$st_nar" "tasks_appended" '[]' '[]' '["T004"]' "fp4" "fp4" '["partial|HIGH|FR-003|missing-backoff"]')" "halt:repeated_findings_oscillation" "${label}: confirmation catching repeated iter 2 gap halts oscillation"
 
     local st_ff="${base}/st_ff.json"
     autoloop_init_state "$st_ff" "specs/002" "specs/002/tasks.md" "team" 5 >/dev/null
@@ -1202,10 +1229,10 @@ run_bom_suite() {
   ws_out="$(autoloop_workspace_status "specs/001/tasks.md" "${base}")"
   assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.max_phase_num + "|" + o.open_task_ids.join(","));' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
 
-  # Write UTF-8 BOM autoloop state, then step it -> must parse and emit version 1.5.0 without BOM
-  printf '\xef\xbb\xbf{"version":"1.5.0","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-15T00:00:00Z","history":[]}\n' > "${auto_st}"
+  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.5.1 without BOM
+  printf '\xef\xbb\xbf{"version":"1.5.1","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
   assert_eq "$(autoloop_step_state "$auto_st" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: autoloop_step_state reads BOM state JSON"
-  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.5.0" "${label}: autoloop_step_state rewrites BOM-free version 1.5.0"
+  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.5.1" "${label}: autoloop_step_state rewrites BOM-free version 1.5.1"
 
   # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo
   (
@@ -1265,7 +1292,7 @@ printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
   chmod +x "${NO_NODE_BIN}/node"
   PATH="${NO_NODE_BIN}:${CLEAN_NO_NODE_PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.5.1"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.1 bridge"
 
 printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
 (
@@ -1277,7 +1304,7 @@ printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
   chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
   PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.5.0"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node forced, no python3/python) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.0 bridge"
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.5.1"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node forced, no python3/python) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.1 bridge"
 
 # Bash .gitignore preflight UTF-8 BOM line-1 test (autoloop + teamwork)
 GI_BOM_REPO="${TMP_BASE}/gi_bom_repo"
@@ -1302,23 +1329,23 @@ mkdir -p "${GI_BOM_REPO}"
 BRACKET_SH="${TMP_BASE}/bracket_targets[v1.5]"
 mkdir -p "${BRACKET_SH}/ws[v1.5]"
 "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.5]" >/dev/null
-grep -q '"version": "1.5.0"' "${BRACKET_SH}/cfg_agy[v1.5]/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.5.1"' "${BRACKET_SH}/cfg_agy[v1.5]/plugins/speckit-bridge/plugin.json"
 "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.5]" >/dev/null
-grep -q 'v1.5.0' "${BRACKET_SH}/cfg_codex[v1.5]/AGENTS.md"
+grep -q 'v1.5.1' "${BRACKET_SH}/cfg_codex[v1.5]/AGENTS.md"
 "${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.5]" >/dev/null
-grep -q 'v1.5.0' "${BRACKET_SH}/cfg_claude[v1.5]/rules/speckit-bridge.md"
+grep -q 'v1.5.1' "${BRACKET_SH}/cfg_claude[v1.5]/rules/speckit-bridge.md"
 "${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.5]" >/dev/null
 grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
-grep -q 'v1.5.0' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
+grep -q 'v1.5.1' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
 "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.5]" >/dev/null
-grep -q 'v1.5.0' "${BRACKET_SH}/ws[v1.5]/AGENTS.md"
+grep -q 'v1.5.1' "${BRACKET_SH}/ws[v1.5]/AGENTS.md"
 
 echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 13 skills & --addon-only)..."
 INST_FULL="${TMP_BASE}/inst_full"
 "${REPO_ROOT}/install.sh" --target antigravity --config-root "${INST_FULL}" >/dev/null
 skill_count_full="$(find "${INST_FULL}/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')"
 assert_eq "$skill_count_full" "13" "install.sh default installs all 13 skills"
-grep -q '"version": "1.5.0"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.5.1"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 
 INST_ADDON="${TMP_BASE}/inst_addon"
 mkdir -p "${INST_ADDON}/skills/speckit-specify"
@@ -1330,6 +1357,6 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 [ -d "${INST_ADDON}/skills/speckit-council" ]
 [ -d "${INST_ADDON}/skills/speckit-autoloop" ]
 [ -f "${INST_ADDON}/skills/speckit-autoloop/references/autoloop-protocol.md" ]
-grep -q '"version": "1.5.0"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.5.1"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 
 echo "[Bash] ALL BASH CHECKS PASSED!"
