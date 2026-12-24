@@ -4,6 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORCH_MD="${REPO_ROOT}/skills/speckit-team-implement/references/teamwork-orchestration.md"
 AUTO_PROTO_MD="${REPO_ROOT}/skills/speckit-autoloop/references/autoloop-protocol.md"
+GRAPH_PROTO_MD="${REPO_ROOT}/addons/speckit-graph/skills/speckit-graph/references/graph-protocol.md"
 
 # Extract Bash helper functions directly from teamwork-orchestration.md
 PY_BIN=""
@@ -31,12 +32,14 @@ host_path() {
 
 ORCH_MD_PY="$(host_path "$ORCH_MD")"
 AUTO_PROTO_MD_PY="$(host_path "$AUTO_PROTO_MD")"
+GRAPH_PROTO_MD_PY="$(host_path "$GRAPH_PROTO_MD")"
 
 HELPERS_SH="$(mktemp)"
 AUTO_HELPERS_SH="$(mktemp)"
+GRAPH_HELPERS_SH="$(mktemp)"
 TMP_BASE="$(mktemp -d)"
 cleanup() {
-  rm -f "${HELPERS_SH}" "${AUTO_HELPERS_SH}"
+  rm -f "${HELPERS_SH}" "${AUTO_HELPERS_SH}" "${GRAPH_HELPERS_SH}"
   rm -rf "${TMP_BASE}"
 }
 trap cleanup EXIT
@@ -63,10 +66,23 @@ if len(selected) < 2:
 sys.stdout.write("\n".join(selected) + "\n")
 PY
 
+"$PY_BIN" - "$GRAPH_PROTO_MD_PY" <<'PY' > "${GRAPH_HELPERS_SH}"
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+blocks = re.findall(r"^```bash\r?\n(.*?)^```[ \t]*\r?$", text, re.S | re.M)
+wanted_tokens = ("speckit_graph_resolve_mode()", "speckit_graph_local_scout()", "speckit_graph_local_impact()", "speckit_graph_apply_tasks()")
+selected = [b for b in blocks if all(tok in b for tok in wanted_tokens)]
+if len(selected) < 1:
+    raise SystemExit(f"Expected bash helper block in graph-protocol.md, found {len(selected)}")
+sys.stdout.write("\n".join(selected) + "\n")
+PY
+
 # shellcheck source=/dev/null
 source "${HELPERS_SH}"
 # shellcheck source=/dev/null
 source "${AUTO_HELPERS_SH}"
+# shellcheck source=/dev/null
+source "${GRAPH_HELPERS_SH}"
 
 assert_eq() {
   local actual="$1" expected="$2" msg="$3"
@@ -1229,10 +1245,10 @@ run_bom_suite() {
   ws_out="$(autoloop_workspace_status "specs/001/tasks.md" "${base}")"
   assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.max_phase_num + "|" + o.open_task_ids.join(","));' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
 
-  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.5.1 without BOM
-  printf '\xef\xbb\xbf{"version":"1.5.1","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
+  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.6.0 without BOM
+  printf '\xef\xbb\xbf{"version":"1.6.0","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
   assert_eq "$(autoloop_step_state "$auto_st" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: autoloop_step_state reads BOM state JSON"
-  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.5.1" "${label}: autoloop_step_state rewrites BOM-free version 1.5.1"
+  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.6.0" "${label}: autoloop_step_state rewrites BOM-free version 1.6.0"
 
   # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo
   (
@@ -1292,7 +1308,7 @@ printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
   chmod +x "${NO_NODE_BIN}/node"
   PATH="${NO_NODE_BIN}:${CLEAN_NO_NODE_PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.5.1"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.1 bridge"
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.6.0"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.6.0 bridge"
 
 printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
 (
@@ -1304,7 +1320,7 @@ printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
   chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
   PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.5.1"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node forced, no python3/python) strips UTF-8 BOM from existing AGENTS.md and writes v1.5.1 bridge"
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.6.0"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node forced, no python3/python) strips UTF-8 BOM from existing AGENTS.md and writes v1.6.0 bridge"
 
 # Bash .gitignore preflight UTF-8 BOM line-1 test (autoloop + teamwork)
 GI_BOM_REPO="${TMP_BASE}/gi_bom_repo"
@@ -1329,23 +1345,25 @@ mkdir -p "${GI_BOM_REPO}"
 BRACKET_SH="${TMP_BASE}/bracket_targets[v1.5]"
 mkdir -p "${BRACKET_SH}/ws[v1.5]"
 "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.5]" >/dev/null
-grep -q '"version": "1.5.1"' "${BRACKET_SH}/cfg_agy[v1.5]/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.6.0"' "${BRACKET_SH}/cfg_agy[v1.5]/plugins/speckit-bridge/plugin.json"
 "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.5]" >/dev/null
-grep -q 'v1.5.1' "${BRACKET_SH}/cfg_codex[v1.5]/AGENTS.md"
+grep -q 'v1.6.0' "${BRACKET_SH}/cfg_codex[v1.5]/AGENTS.md"
 "${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.5]" >/dev/null
-grep -q 'v1.5.1' "${BRACKET_SH}/cfg_claude[v1.5]/rules/speckit-bridge.md"
+grep -q 'v1.6.0' "${BRACKET_SH}/cfg_claude[v1.5]/rules/speckit-bridge.md"
 "${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.5]" >/dev/null
 grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
-grep -q 'v1.5.1' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
+grep -q 'v1.6.0' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
 "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.5]" >/dev/null
-grep -q 'v1.5.1' "${BRACKET_SH}/ws[v1.5]/AGENTS.md"
+grep -q 'v1.6.0' "${BRACKET_SH}/ws[v1.5]/AGENTS.md"
 
 echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 13 skills & --addon-only)..."
 INST_FULL="${TMP_BASE}/inst_full"
 "${REPO_ROOT}/install.sh" --target antigravity --config-root "${INST_FULL}" >/dev/null
 skill_count_full="$(find "${INST_FULL}/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')"
 assert_eq "$skill_count_full" "13" "install.sh default installs all 13 skills"
-grep -q '"version": "1.5.1"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+[ ! -e "${INST_FULL}/plugins/speckit-graph" ]
+[ ! -e "${INST_FULL}/skills/speckit-graph" ]
+grep -q '"version": "1.6.0"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 
 INST_ADDON="${TMP_BASE}/inst_addon"
 mkdir -p "${INST_ADDON}/skills/speckit-specify"
@@ -1357,6 +1375,301 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 [ -d "${INST_ADDON}/skills/speckit-council" ]
 [ -d "${INST_ADDON}/skills/speckit-autoloop" ]
 [ -f "${INST_ADDON}/skills/speckit-autoloop/references/autoloop-protocol.md" ]
-grep -q '"version": "1.5.1"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+[ ! -e "${INST_ADDON}/plugins/speckit-graph" ]
+[ ! -e "${INST_ADDON}/skills/speckit-graph" ]
+grep -q '"version": "1.6.0"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+
+echo "[Bash] Testing v1.6.0 speckit-graph helpers (Python 3 + Node fallback parity, BOM, bracketed paths)..."
+GRAPH_SUITE_BASE="${TMP_BASE}/graph_v160"
+mkdir -p "${GRAPH_SUITE_BASE}"
+
+run_graph_bash_suite() {
+  local label="$1"
+  local root_dir="$2"
+  local out_summary_file="$3"
+  local proj="${root_dir}/proj[v1.6]"
+  local mode_dir="${root_dir}/modes_proj[v1.6]"
+  local unborn="${root_dir}/unborn[v1.6]"
+  local nongit="${root_dir}/nongit[v1.6]"
+  mkdir -p "${proj}/src" "${proj}/tests" "${proj}/specs/001-demo" "${proj}/graphify-out" "${proj}/.specify" "${mode_dir}/specs/002-mode"
+
+  # 1. speckit_graph_resolve_mode
+  assert_eq "$(speckit_graph_resolve_mode "" | tr -d '\r')" "scout" "${label}: empty dir arg -> scout"
+  assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/missing" | tr -d '\r')" "scout" "${label}: missing dir -> scout"
+  assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" | tr -d '\r')" "scout" "${label}: empty feature dir -> scout"
+  printf '\xef\xbb\xbf# Plan\n' > "${mode_dir}/specs/002-mode/plan.md"
+  assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" | tr -d '\r')" "impact" "${label}: plan.md only -> impact"
+  printf '\xef\xbb\xbf## Phase 1\n- [ ] T001 Init\n' > "${mode_dir}/specs/002-mode/tasks.md"
+  assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" | tr -d '\r')" "impact" "${label}: BOM tasks.md with open task -> impact"
+  printf '\xef\xbb\xbf## Phase 1\n- [X] T001 Init\n- [x] T002 Done\n' > "${mode_dir}/specs/002-mode/tasks.md"
+  assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" | tr -d '\r')" "sync" "${label}: BOM tasks.md all done -> sync"
+  assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" "SCOUT" | tr -d '\r')" "scout" "${label}: explicit override -> scout"
+  if speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" "invalid_mode" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: ${label}: invalid mode should fail" >&2
+    exit 1
+  fi
+
+  # 2. Setup Git repo with deterministic commit hashes and UTF-8 BOM fixtures
+  printf 'def verify_token(): return True\n' > "${proj}/src/auth.py"
+  printf 'def handle_login(): return True\n' > "${proj}/src/api.py"
+  printf 'def run_cli(): return True\n' > "${proj}/src/cli.py"
+  printf 'def run_worker(): return True\n' > "${proj}/src/worker.py"
+  printf 'def charge_card(): return True\n' > "${proj}/src/billing.py"
+  printf 'def test_verify_token(): assert True\n' > "${proj}/tests/test_auth.py"
+  printf '# Demo Spec\n' > "${proj}/specs/001-demo/spec.md"
+
+  local base_sha head_sha
+  (
+    cd "${proj}"
+    git init -b main >/dev/null 2>&1
+    git config user.name "SpecKit Test"
+    git config user.email "test@example.com"
+    git add src tests specs/001-demo/spec.md
+    GIT_AUTHOR_DATE="2026-12-24T00:00:00Z" GIT_COMMITTER_DATE="2026-12-24T00:00:00Z" git commit -q -m "base commit"
+    printf 'def verify_token(): return 2\n' > src/auth.py
+    git add src/auth.py
+    GIT_AUTHOR_DATE="2026-12-24T00:01:00Z" GIT_COMMITTER_DATE="2026-12-24T00:01:00Z" git commit -q -m "update auth"
+  )
+  base_sha="$(cd "${proj}" && git rev-parse HEAD~1 | tr -d '\r')"
+  head_sha="$(cd "${proj}" && git rev-parse HEAD | tr -d '\r')"
+  printf 'x = 1\n' > "${proj}/src/untracked.py"
+  printf '{}\n' > "${proj}/.specify/state.json"
+  printf '# Temp\n' > "${proj}/specs/001-demo/impact-report.md"
+
+  node - "$(host_path "${proj}/graphify-out/graph.json")" "$(host_path "${proj}/graphify-out/graph_unreach.json")" "$(host_path "${proj}/graphify-out/graph_edges.json")" "$base_sha" <<'JS'
+const fs = require("fs");
+const [pLinks, pUnreach, pEdges, baseSha] = process.argv.slice(2);
+const nodes = [
+  { id: "f_auth", label: "auth.py", source_file: "src/auth.py", source_location: "L1", file_type: "code" },
+  { id: "n_verify", label: "verify_token()", source_file: "src/auth.py", source_location: "L10", file_type: "code" },
+  { id: "f_api", label: "src/api.py", source_file: "src/api.py", source_location: "L5", file_type: "code" },
+  { id: "n_login", label: "handle_login()", source_file: "src/api.py", source_location: "L12", file_type: "code" },
+  { id: "n_cli", label: "run_cli()", source_file: "src/cli.py", source_location: "L8", file_type: "code" },
+  { id: "n_worker", label: "run_worker()", source_file: "src/worker.py", source_location: "L4", file_type: "code" },
+  { id: "n_charge", label: "charge_card()", source_file: "src/billing.py", source_location: "L9", file_type: "code" },
+  { id: "n_tauth", label: "test_verify_token()", source_file: "tests/test_auth.py", source_location: "L3", file_type: "code" },
+  { id: "n_ext1", label: "jwt.decode()", source_file: "jwt.py", external: true, file_type: "code" },
+  { id: "n_ext2", label: "os.getenv()", source_file: "os.py", type: "external", file_type: "code" },
+  { id: "n_doc", label: "Spec Doc", source_file: "specs/001-demo/spec.md", file_type: "document" },
+  { id: "n_concept", label: "Auth Concept", source_file: "src/auth.py", file_type: "concept" },
+  { id: "n_mdcode", label: "Readme Sym", source_file: "README.md", file_type: "code" }
+];
+const links = [
+  { source: "f_auth", target: "n_verify", relation: "defines" },
+  { source: "f_api", target: "n_login", relation: "defines" },
+  { source: "n_login", target: "n_verify", relation: "calls", source_location: "L14" },
+  { source: "n_verify", target: "n_cli", relation: "calls", reverse_call: { source_location: "L9" } },
+  { source: "n_worker", target: "n_verify", relation: "calls", source_location: "L6" },
+  { source: "n_tauth", target: "n_verify", relation: "calls", source_location: "L4" },
+  { source: "n_verify", target: "n_ext1", relation: "calls" },
+  { source: "n_verify", target: "n_ext2", relation: "calls" }
+];
+fs.writeFileSync(pLinks, "\uFEFF" + JSON.stringify({ built_at_commit: baseSha, nodes, links }, null, 2) + "\n", "utf8");
+fs.writeFileSync(pUnreach, JSON.stringify({ built_at_commit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", nodes, links }, null, 2) + "\n", "utf8");
+fs.writeFileSync(pEdges, JSON.stringify({
+  nodes,
+  edges: [
+    { source: "n_login", target: "n_verify", relation: "calls", source_location: "L14" },
+    { source: "n_cli", target: "n_verify", relation: "imports", source_location: "L2" },
+    { source: "n_worker", target: "n_verify", relation: "calls", source_location: "L6" },
+    { source: "n_tauth", target: "n_verify", relation: "calls", source_location: "L4" }
+  ]
+}, null, 2) + "\n", "utf8");
+JS
+
+  # Unborn HEAD + Non-Git fixtures
+  mkdir -p "${unborn}/src" "${unborn}/graphify-out" "${nongit}/graphify-out"
+  printf 'a = 1\n' > "${unborn}/src/seed.py"
+  ( cd "${unborn}" && git init -b main >/dev/null 2>&1 )
+  printf '{"nodes":[{"id":"n_seed","label":"seed_fn()","source_file":"src/seed.py","source_location":"L1","file_type":"code"}],"edges":[]}\n' > "${unborn}/graphify-out/graph.json"
+  cp "${unborn}/graphify-out/graph.json" "${nongit}/graphify-out/graph.json"
+
+  # 3. Run scout, impact (links+reverse_call AND edges), and apply_tasks from root_dir using relative bracketed paths proj[v1.6]/...
+  local scout_json scout_unreach_json scout_unborn_json scout_nongit_json
+  local imp_links_json imp_edges_json findings_json
+  local app_empty_json app_ro_json app_do_json app_idemp_json
+  (
+    cd "${root_dir}"
+    scout_json="$(speckit_graph_local_scout "proj[v1.6]/graphify-out/graph.json" "proj[v1.6]" "auth token" "proj[v1.6]/specs/001-demo/graph-context.md" "15" "Auth Hardening" "specs/001-demo" | tr -d '\r')"
+    scout_unreach_json="$(speckit_graph_local_scout "proj[v1.6]/graphify-out/graph_unreach.json" "proj[v1.6]" "" "" | tr -d '\r')"
+    scout_unborn_json="$(speckit_graph_local_scout "unborn[v1.6]/graphify-out/graph.json" "unborn[v1.6]" "" "" | tr -d '\r')"
+    scout_nongit_json="$(speckit_graph_local_scout "nongit[v1.6]/graphify-out/graph.json" "nongit[v1.6]" "" "" | tr -d '\r')"
+
+    printf '\xef\xbb\xbf# Plan\nValidate User.email max 254 on Node.js v1.6.0 per specs/001-demo/spec.md.\nTouchpoints: `src/auth.py`, `src/api.py`.\n' > "proj[v1.6]/specs/001-demo/plan.md"
+    cat <<'EOF' > "proj[v1.6]/specs/001-demo/tasks_body.tmp"
+## Phase 1: Setup
+- [X] T001 Review addressed caller `src/worker.py` and `specs/001-demo/spec.md` for `User.email` on `Node.js` `v1.6.0`
+
+## Phase 2: Core
+- [ ] T100 [P] Harden token expiry in `src/auth.py` for `User.email`
+- [ ] T010 [P] Update login handler in `src/api.py` per `specs/001-demo/spec.md` (`v1.6.0`, `Node.js`)
+- [ ] T002 [P] Validate token claims in `src/auth.py`
+- [ ] T050 [P] Add independent billing logic in `src/billing.py`
+
+## Phase 3: Follow-up
+- [ ] T110 [P] Cross-phase follow-up cleanup in `src/api.py`
+EOF
+    printf '\xef\xbb\xbf' > "proj[v1.6]/specs/001-demo/tasks.md"
+    cat "proj[v1.6]/specs/001-demo/tasks_body.tmp" >> "proj[v1.6]/specs/001-demo/tasks.md"
+    rm -f "proj[v1.6]/specs/001-demo/tasks_body.tmp"
+
+    imp_links_json="$(speckit_graph_local_impact "proj[v1.6]/graphify-out/graph.json" "proj[v1.6]/specs/001-demo/tasks.md" "proj[v1.6]/specs/001-demo/plan.md" "" "proj[v1.6]" "proj[v1.6]/specs/001-demo/impact-report.md" | tr -d '\r')"
+    imp_edges_json="$(speckit_graph_local_impact "proj[v1.6]/graphify-out/graph_edges.json" "proj[v1.6]/specs/001-demo/tasks.md" "proj[v1.6]/specs/001-demo/plan.md" "" "proj[v1.6]" "" | tr -d '\r')"
+    findings_json="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).recommended_findings));' "$imp_links_json")"
+
+    cat <<'EOF' > "proj[v1.6]/specs/001-demo/tasks_apply.md"
+## Phase 1: Setup
+- [X] T001 Verify and update impacted caller 'src/cli.py' for changes in 'src/auth.py' per impact:caller:src/cli.py->src/auth.py
+
+## Phase 2: Core
+- [ ] T010 Implement login handler in `src/api.py`
+EOF
+    local sha_init sha_after_empty sha_after_ro sha_after_apply sha_after_idemp
+    sha_init="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+
+    app_empty_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" '[]' | tr -d '\r')"
+    sha_after_empty="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    assert_eq "$sha_after_empty" "$sha_init" "${label}: empty findings leaves tasks_apply.md 0-byte unchanged"
+
+    app_ro_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" "$findings_json" | tr -d '\r')"
+    sha_after_ro="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    assert_eq "$sha_after_ro" "$sha_init" "${label}: Read-Only preview leaves tasks_apply.md 0-byte unchanged"
+
+    app_do_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" "$findings_json" --apply | tr -d '\r')"
+    sha_after_apply="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    if [ "$sha_after_apply" = "$sha_init" ]; then
+      echo "ASSERT FAILED: ${label}: --apply did not append tasks" >&2
+      exit 1
+    fi
+
+    app_idemp_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" "$findings_json" --apply | tr -d '\r')"
+    sha_after_idemp="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    assert_eq "$sha_after_idemp" "$sha_after_apply" "${label}: idempotent --apply with open covering tasks leaves tasks_apply.md 0-byte unchanged"
+
+    node - "$label" "$base_sha" "$head_sha" "$(host_path "${proj}/specs/001-demo/graph-context.md")" "$(host_path "${proj}/specs/001-demo/impact-report.md")" "$(host_path "${proj}/specs/001-demo/tasks_apply.md")" "$(host_path "$out_summary_file")" "$scout_json" "$scout_unreach_json" "$scout_unborn_json" "$scout_nongit_json" "$imp_links_json" "$imp_edges_json" "$app_empty_json" "$app_ro_json" "$app_do_json" "$app_idemp_json" <<'JS'
+const assert = require("assert");
+const fs = require("fs");
+const [label, baseSha, headSha, ctxPath, impPath, tasksAppPath, outPath, sStr, sUnStr, sUbStr, sNgStr, iLinksStr, iEdgesStr, aEmpStr, aRoStr, aDoStr, aIdStr] = process.argv.slice(2);
+const s = JSON.parse(sStr), sUn = JSON.parse(sUnStr), sUb = JSON.parse(sUbStr), sNg = JSON.parse(sNgStr);
+const iL = JSON.parse(iLinksStr), iE = JSON.parse(iEdgesStr);
+const aEmp = JSON.parse(aEmpStr), aRo = JSON.parse(aRoStr), aDo = JSON.parse(aDoStr), aId = JSON.parse(aIdStr);
+
+assert.strictEqual(s.backend, "local_graph_json", label + ": scout backend");
+assert.strictEqual(s.graph_commit, baseSha, label + ": scout graph_commit");
+assert.strictEqual(s.head_sha, headSha, label + ": scout head_sha");
+assert.strictEqual(s.graph_commit_reachable, true, label + ": scout reachable");
+assert.strictEqual(s.stale_files.join(","), "src/auth.py,src/untracked.py", label + ": scout stale_files exclusions");
+assert.strictEqual(s.ranked_files[0].file, "src/auth.py", label + ": scout ranked_files[0]");
+const symLabels = s.reusable_symbols.map(x => x.label);
+assert.ok(symLabels.includes("verify_token()"), label + ": scout includes verify_token()");
+for (const bad of ["auth.py", "src/api.py", "jwt.decode()", "os.getenv()", "Spec Doc", "Auth Concept", "Readme Sym"]) {
+  assert.ok(!symLabels.includes(bad), label + ": scout filters " + bad);
+}
+assert.strictEqual(sUn.graph_commit_reachable, false, label + ": unreachable SHA");
+assert.strictEqual(sUb.graph_commit, null, label + ": unborn missing SHA");
+assert.strictEqual(sUb.head_sha, null, label + ": unborn HEAD null");
+assert.strictEqual(sUb.stale_files.join(","), "src/seed.py", label + ": unborn untracked stale");
+assert.strictEqual(sNg.head_sha, null, label + ": nongit HEAD null");
+assert.strictEqual(sNg.stale_files.length, 0, label + ": nongit stale empty");
+
+assert.strictEqual(iL.target_files.join(","), "src/api.py,src/auth.py,src/billing.py", label + ": impact links targets (Entity.field & spec.md guard)");
+assert.strictEqual(iL.unaddressed_callers.map(c => `${c.caller_file}:${c.relation}`).join(","), "src/cli.py:calls", label + ": impact links reverse_call caller");
+assert.strictEqual(iL.linked_tests.map(t => t.test_file).join(","), "tests/test_auth.py", label + ": impact links linked_tests");
+assert.strictEqual(iL.missing_tests.map(t => t.target_file).join(","), "src/api.py,src/billing.py", label + ": impact links missing_tests");
+assert.strictEqual(iL.parallel_collisions.map(c => `${c.task_a}<->${c.task_b}:${c.relation}`).join(","), "T002<->T010:calls,T002<->T100:same_file,T010<->T100:calls", label + ": impact links numeric [P] collisions");
+
+assert.strictEqual(iE.graph_commit, null, label + ": impact edges missing built_at_commit");
+assert.strictEqual(iE.unaddressed_callers.map(c => `${c.caller_file}:${c.relation}`).join(","), "src/cli.py:imports", label + ": impact edges caller");
+assert.strictEqual(iE.parallel_collisions.map(c => `${c.task_a}<->${c.task_b}:${c.relation}`).join(","), "T002<->T010:calls,T002<->T100:same_file,T010<->T100:calls", label + ": impact edges collisions");
+
+assert.strictEqual(aEmp.outcome, "no_gaps", label + ": apply empty");
+assert.strictEqual(aEmp.tasks_modified, false, label + ": apply empty unmodified");
+assert.strictEqual(aRo.outcome, "preview_ready", label + ": apply preview");
+assert.strictEqual(aRo.net_new_count, 3, label + ": completed - [X] does not suppress");
+assert.strictEqual(aDo.outcome, "tasks_appended", label + ": apply appended");
+assert.strictEqual(aDo.appended_count, 3, label + ": apply count 3");
+assert.strictEqual(aId.outcome, "open_tasks_pending", label + ": apply idempotent");
+assert.strictEqual(aId.covering_open_tasks.join(","), "T011,T012,T013", label + ": covering open tasks");
+
+for (const fp of [ctxPath, impPath, tasksAppPath]) {
+  const buf = fs.readFileSync(fp);
+  assert.ok(!(buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF), label + ": BOM-free " + fp);
+  assert.ok(!buf.toString("utf8").includes("\r"), label + ": LF-only " + fp);
+}
+const ctxTxt = fs.readFileSync(ctxPath, "utf8");
+for (const h of ["# Graph Context (Auth Hardening)", "## Snapshot & Integrity Metadata", "- **Feature / Topic**: Auth Hardening", "- **Bound Feature**: specs/001-demo", "## Relevant Touchpoints & Ranked Files", "## Reuse Map (Existing Utilities, Patterns & Contracts)", "## Prior Workspace Memory & Gotchas"]) {
+  assert.ok(ctxTxt.includes(h), label + ": ctx section " + h);
+}
+const impTxt = fs.readFileSync(impPath, "utf8");
+for (const h of ["# Change Impact Report (001-demo)", "## Snapshot & Scope Metadata", "## Unaddressed Callers & Cross-Repository Consumers", "## Linked Tests & Missing Test Coverage Gaps", "## Parallel [P] Task Dependency Collisions & Safe Wave Splitting", "## Recommended Remediation Tasks"]) {
+  assert.ok(impTxt.includes(h), label + ": imp section " + h);
+}
+fs.writeFileSync(outPath, JSON.stringify({ s, sUn, sUb, sNg, iL, iE, aEmp, aRo, aDo, aId, ctxTxt, impTxt, tasksTxt: fs.readFileSync(tasksAppPath, "utf8") }, null, 2) + "\n", "utf8");
+JS
+  )
+}
+
+run_graph_bash_suite "Graph(Python)" "${GRAPH_SUITE_BASE}/py" "${GRAPH_SUITE_BASE}/py_summary.json"
+(
+  unset _SPECKIT_GRAPH_RUNTIME _SPECKIT_GRAPH_IS_WIN32
+  python3() { return 127; }
+  python() { return 127; }
+  _speckit_graph_detect_runtime
+  assert_eq "${_SPECKIT_GRAPH_RUNTIME}" "node" "Graph(Node): runtime falls back to node when python3/python return 127"
+  run_graph_bash_suite "Graph(Node)" "${GRAPH_SUITE_BASE}/node" "${GRAPH_SUITE_BASE}/node_summary.json"
+)
+node - "$(host_path "${GRAPH_SUITE_BASE}/py_summary.json")" "$(host_path "${GRAPH_SUITE_BASE}/node_summary.json")" <<'JS'
+const assert = require("assert");
+const fs = require("fs");
+const pyObj = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const nodeObj = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+assert.deepStrictEqual(nodeObj, pyObj, "v1.6.0: Python 3 and Node.js speckit-graph helper outputs must have 100% JSON & Markdown parity");
+JS
+
+echo "[Bash] Testing v1.6.0 install.sh 6-target --with-graphify matrix (relative + bracketed [v1.6] + idempotent reinstall)..."
+G_INST_SH="${TMP_BASE}/graph_inst_sh[v1.6]"
+mkdir -p "${G_INST_SH}/ws[v1.6]"
+(
+  cd "${G_INST_SH}"
+  # Without --with-graphify on codex -> must NOT install skills/speckit-graph
+  "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "./no_graph_codex[v1.6]" >/dev/null
+  [ ! -e "./no_graph_codex[v1.6]/skills/speckit-graph" ]
+
+  # antigravity (full + --with-graphify + idempotent reinstall)
+  "${REPO_ROOT}/install.sh" --target antigravity --config-root "./cfg_ag[v1.6]" --with-graphify >/dev/null
+  "${REPO_ROOT}/install.sh" --target antigravity --config-root "./cfg_ag[v1.6]" --with-graphify >/dev/null
+  assert_eq "$(find "./cfg_ag[v1.6]/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "13" "install.sh antigravity --with-graphify keeps 13 skills in skills/"
+  [ ! -e "./cfg_ag[v1.6]/skills/speckit-graph" ]
+  [ -f "./cfg_ag[v1.6]/plugins/speckit-graph/plugin.json" ]
+  [ -f "./cfg_ag[v1.6]/plugins/speckit-graph/skills/speckit-graph/SKILL.md" ]
+  [ ! -e "./cfg_ag[v1.6]/plugins/speckit-graph/speckit-graph" ]
+  [ ! -e "./cfg_ag[v1.6]/plugins/speckit-graph/mcp_config.json" ]
+
+  # agy (--addon-only --with-graphify + idempotent reinstall)
+  "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "./cfg_agy[v1.6]" --with-graphify >/dev/null
+  "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "./cfg_agy[v1.6]" --with-graphify >/dev/null
+  assert_eq "$(find "./cfg_agy[v1.6]/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "4" "install.sh agy --addon-only --with-graphify keeps 4 Plus skills in skills/"
+  [ -f "./cfg_agy[v1.6]/plugins/speckit-graph/plugin.json" ]
+  [ ! -e "./cfg_agy[v1.6]/plugins/speckit-graph/speckit-graph" ]
+
+  # codex, claude, cursor (--addon-only --with-graphify + idempotent reinstall)
+  for tgt in codex claude cursor; do
+    "${REPO_ROOT}/install.sh" --addon-only --target "${tgt}" --config-root "./cfg_${tgt}[v1.6]" --with-graphify >/dev/null
+    "${REPO_ROOT}/install.sh" --addon-only --target "${tgt}" --config-root "./cfg_${tgt}[v1.6]" --with-graphify >/dev/null
+    assert_eq "$(find "./cfg_${tgt}[v1.6]/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "5" "install.sh ${tgt} --addon-only --with-graphify installs 5 skills"
+    [ -f "./cfg_${tgt}[v1.6]/skills/speckit-graph/SKILL.md" ]
+    [ -f "./cfg_${tgt}[v1.6]/skills/speckit-graph/references/graph-protocol.md" ]
+    [ ! -e "./cfg_${tgt}[v1.6]/skills/speckit-graph/speckit-graph" ]
+    [ ! -e "./cfg_${tgt}[v1.6]/plugins/speckit-graph" ]
+  done
+
+  # workspace (--addon-only --with-graphify + idempotent reinstall)
+  "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "./ws[v1.6]" --with-graphify >/dev/null
+  "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "./ws[v1.6]" --with-graphify >/dev/null
+  assert_eq "$(find "./ws[v1.6]/.agents/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "5" "install.sh workspace --addon-only --with-graphify installs 5 skills"
+  [ -f "./ws[v1.6]/.agents/skills/speckit-graph/SKILL.md" ]
+  [ -f "./ws[v1.6]/.agents/skills/speckit-graph/references/graph-protocol.md" ]
+  [ ! -e "./ws[v1.6]/.agents/skills/speckit-graph/speckit-graph" ]
+)
 
 echo "[Bash] ALL BASH CHECKS PASSED!"

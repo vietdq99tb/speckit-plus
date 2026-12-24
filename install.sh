@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ADDON_ONLY=false
+WITH_GRAPHIFY=false
 TARGET="antigravity"
 CONFIG_ROOT=""
 WORKSPACE_PATH="$(pwd)"
@@ -9,6 +10,7 @@ WORKSPACE_PATH="$(pwd)"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --addon-only) ADDON_ONLY=true; shift ;;
+    --with-graphify) WITH_GRAPHIFY=true; shift ;;
     --target) [[ $# -ge 2 ]] || { echo "Missing value for --target" >&2; exit 1; }; TARGET="$2"; shift 2 ;;
     --config-root) [[ $# -ge 2 ]] || { echo "Missing value for --config-root" >&2; exit 1; }; CONFIG_ROOT="$2"; shift 2 ;;
     --workspace-path) [[ $# -ge 2 ]] || { echo "Missing value for --workspace-path" >&2; exit 1; }; WORKSPACE_PATH="$2"; shift 2 ;;
@@ -72,8 +74,8 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.5.1",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
+  "version": "1.6.0",
+  "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "author": {
     "name": "vietdq99tb",
     "url": "https://github.com/vietdq99tb"
@@ -173,4 +175,23 @@ JS
   echo "[OK] Installed bridge rules block -> ${AGENTS_FILE}"
 fi
 
-echo "SpecKit Plus v1.5.1 installation complete for target '${TARGET}'!"
+if [[ "${WITH_GRAPHIFY}" == "true" ]]; then
+  GRAPH_ADDON_DIR="${REPO_ROOT}/addons/speckit-graph"
+  if [[ ! -d "${GRAPH_ADDON_DIR}" ]]; then
+    echo "Error: Optional Graphify addon directory not found: ${GRAPH_ADDON_DIR}" >&2
+    exit 1
+  fi
+  if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
+    GRAPH_PLUGIN_DIR="${BASE_DIR}/plugins/speckit-graph"
+    mkdir -p "${BASE_DIR}/plugins"
+    rm -rf "${GRAPH_PLUGIN_DIR:?}"
+    cp -R "${GRAPH_ADDON_DIR}" "${GRAPH_PLUGIN_DIR}"
+    echo "[OK] Installed Antigravity Graphify addon plugin -> ${GRAPH_PLUGIN_DIR}"
+  else
+    rm -rf "${SKILLS_DIR:?}/speckit-graph"
+    cp -R "${GRAPH_ADDON_DIR}/skills/speckit-graph" "${SKILLS_DIR}/speckit-graph"
+    echo "[OK] Installed optional Graphify skill: speckit-graph -> ${SKILLS_DIR}/speckit-graph"
+  fi
+fi
+
+echo "SpecKit Plus v1.6.0 installation complete for target '${TARGET}'!"

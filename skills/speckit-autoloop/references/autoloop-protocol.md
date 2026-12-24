@@ -1,4 +1,4 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.5.1`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.0`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.5.1",
+  "version": "1.6.0",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -160,15 +160,16 @@ function Get-AutoloopWorkspaceStatus {
         return $n.TrimEnd('/')
     }
     function Get-BytesSha256([byte[]]$Data) {
+        if ($null -eq $Data) { $Data = [byte[]]@() }
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try {
-            $hash = $sha.ComputeHash($Data)
+            $hash = $sha.ComputeHash($Data, 0, $Data.Length)
             return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
         } finally { $sha.Dispose() }
     }
     function Get-FileSha256OrMissing([string]$FullPath) {
         if (Test-Path -LiteralPath $FullPath -PathType Leaf) {
-            return (Get-FileHash -LiteralPath $FullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            return Get-BytesSha256 ([System.IO.File]::ReadAllBytes($FullPath))
         }
         return 'MISSING'
     }
@@ -875,7 +876,7 @@ function Initialize-AutoloopState {
             $resumedClean = if ($keepConfirm -and $null -ne $existing.consecutive_clean_audits) { [int]$existing.consecutive_clean_audits } else { 0 }
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumed = [ordered]@{
-                version                    = '1.5.1'
+                version                    = '1.6.0'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
@@ -896,7 +897,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.5.1'
+        version                    = '1.6.0'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
@@ -1057,7 +1058,7 @@ function Step-AutoloopState {
 
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $updated = [ordered]@{
-        version                    = '1.5.1'
+        version                    = '1.6.0'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
@@ -1178,7 +1179,7 @@ if (fs.existsSync(sp) && !reset) {
     }
     const keepConfirm = exStatus === "awaiting_confirmation";
     const resumed = {
-      version: "1.5.1",
+      version: "1.6.0",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1199,7 +1200,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.5.1",
+  version: "1.6.0",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1264,7 +1265,7 @@ if os.path.isfile(sp) and not reset:
             cur_iter = max_hist_iter + 1
         keep_confirm = (ex_status == "awaiting_confirmation")
         resumed = {
-            "version": "1.5.1",
+            "version": "1.6.0",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1285,7 +1286,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.5.1",
+    "version": "1.6.0",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1465,7 +1466,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.5.1",
+  version: "1.6.0",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1602,7 +1603,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.5.1",
+    "version": "1.6.0",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
@@ -1653,10 +1654,12 @@ ARTIFACTS (absolute paths):
 - TASKS: <TASKS>
 - DATA_MODEL: <DATA_MODEL or "none">
 - CONTRACTS: <CONTRACTS_DIR or "none">
+- GRAPH_CONTEXT: <GRAPH_CONTEXT or "none">
+- IMPACT_REPORT: <IMPACT_REPORT or "none">
 - CONSTITUTION: <CONSTITUTION or "none">
 
 STRICT RULES:
-1. Read TASKS, PLAN, SPEC, and all available optional design docs (data-model.md for canonical Entity.field constraints including type-encoded constraints, contracts/, research.md, discussion.md, quickstart.md, constitution.md).
+1. Read TASKS, PLAN, SPEC, and all available optional design docs (data-model.md for canonical Entity.field constraints including type-encoded constraints, contracts/, research.md, discussion.md, quickstart.md, optional graph-context.md Reuse Map / touchpoints, optional impact-report.md callers / linked tests, constitution.md).
 2. Execute ONLY unchecked `- [ ]` tasks in phase & dependency order with TDD discipline (write/update tests before or alongside implementation).
 3. NEVER modify spec.md, plan.md, data-model.md, contracts/, or checklists/*.md.
 4. NEVER auto-delete pre-existing user code solely to satisfy an `unrequested` convergence task unless the Controller explicitly passed user authorization; leave such tasks unchecked and report them.
@@ -1687,7 +1690,7 @@ ARTIFACTS (absolute paths):
 - CONTROLLER_VERIFICATION_GATE: <"PASS (<commands>)" or verbatim failing build/lint/typecheck/test output>
 
 STRICT OPERATING RULES:
-1. READ-ONLY: NEVER create, modify, or delete any file (including tasks.md, checklists/*.md, or source code).
+1. READ-ONLY: NEVER create, modify, or delete any file (including tasks.md, checklists/*.md, graph-context.md, impact-report.md, graphify-out/, or source code), and NEVER invoke /speckit-graph or the graphify CLI.
 2. NO GIT HISTORY / NO DIFF SHORTCUTS: Assess the present state of code on disk relative to the artifacts — do not rely on `[X]` checkboxes (completion claims are NOT evidence).
 3. BUILD THE FULL INTENT INVENTORY:
    - Every Functional Requirement (`FR-###`) in SPEC

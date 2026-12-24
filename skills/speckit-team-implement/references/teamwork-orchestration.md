@@ -1,4 +1,4 @@
-# Multi-Provider Teamwork Orchestration Protocol (`v1.5.1`)
+# Multi-Provider Teamwork Orchestration Protocol (`v1.6.0`)
 
 This reference defines specialist prompts, cross-OS SHA-256 non-mutation guards, cross-provider AI agent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`, `Copilot`), workspace isolation semantics (`inherit` vs `branch` vs `share` / `git worktree`), mandatory merge-before-review rules, and resumable wave state persistence.
 
@@ -33,7 +33,7 @@ STRICT RULES:
 ```
 
 ### B. `speckit-reviewer` (Independent Reviewer & Challenger)
-- **Non-Mutation Rule**: Permitted ONLY to inspect files/diffs and run build, static analysis, and test commands—NEVER to create, edit, or delete repository files, tests, `tasks.md`, or `checklists/*.md`.
+- **Non-Mutation Rule**: Permitted ONLY to inspect files/diffs and run build, static analysis, and test commands—NEVER to create, edit, or delete repository files, tests, `tasks.md`, or `checklists/*.md`, and NEVER to invoke `/speckit-graph` or the `graphify` CLI or write/modify `graph-context.md`, `impact-report.md`, or `graphify-out/` during SHA-256 guarded reviews.
 - **Orchestrator SHA-256 Snapshot Guard**: Before invoking `speckit-reviewer` and immediately after it returns, capture and compare **SHA-256 content hashes** (never summary-only status/diff-stat counters or file timestamps) across:
   1. `FEATURE_DIR/tasks.md` and `FEATURE_DIR/checklists/*.md` (if present),
   2. `HEAD` SHA (`git rev-parse --verify HEAD`, or `UNBORN` / `GIT|NONE`),
@@ -43,7 +43,7 @@ STRICT RULES:
 - **Reviewer Temp Cache & No-Bytecode Environment (Mandatory)**: Always instruct `speckit-reviewer` to disable bytecode writes and redirect test/linter caches to OS temp directories (`PYTHONDONTWRITEBYTECODE=1`, `PYTHONPYCACHEPREFIX`, `PYTEST_ADDOPTS`, `RUFF_CACHE_DIR`, `MYPY_CACHE_DIR`) so running checks never pollutes the workspace with `__pycache__/`, `*.pyc`, or `.pytest_cache/`.
 ```text
 You are the Independent Spec Kit Reviewer & Adversarial Challenger.
-NEVER trust worker self-reports, and NEVER modify any repository file, test file, tasks.md, or checklists/*.md yourself.
+NEVER trust worker self-reports, NEVER modify any repository file, test file, tasks.md, checklists/*.md, graph-context.md, impact-report.md, or graphify-out/ yourself, and NEVER invoke /speckit-graph or the graphify CLI.
 Verify the INTEGRATED workspace state directly:
 1. Inspect the Orchestrator-provided wave diff and every modified/created file:
    - Committed Git repo (`branch` / integrated commits): inspect `git diff <WAVE_BASE_SHA> HEAD` (and any working-tree changes if present).
@@ -59,6 +59,7 @@ Verify the INTEGRATED workspace state directly:
    - spec.md acceptance criteria & edge cases
    - data-model.md canonical Entity.field constraints cited in tasks.md (types, type-encoded bounds, nullability, lengths, enums, validation rules)
    - contracts/ schemas & error responses
+   - optional graph-context.md / impact-report.md callers & linked-test notes (if present on disk; read-only, never regenerate)
    - .specify/memory/constitution.md MUST principles
 4. Output Verdict:
    - [PASS]: All tasks in the wave meet spec, integrated build/tests pass, zero regressions.
@@ -142,7 +143,7 @@ function Get-WaveReviewSnapshot {
         if ([string]::IsNullOrWhiteSpace($PathArg)) { return 'MISSING' }
         $full = if ([System.IO.Path]::IsPathRooted($PathArg)) { $PathArg } else { Join-Path $repoRoot $PathArg }
         if (Test-Path -LiteralPath $full -PathType Leaf) {
-            return (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            return Get-BytesSha256 ([System.IO.File]::ReadAllBytes($full))
         }
         return 'MISSING'
     }
@@ -480,7 +481,7 @@ function Get-WaveVerifiedTrace {
     function Get-LocalPathHash([string]$RelPath) {
         $full = if ([System.IO.Path]::IsPathRooted($RelPath)) { $RelPath } else { Join-Path $repoRoot $RelPath }
         if (Test-Path -LiteralPath $full -PathType Leaf) {
-            return (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            return Get-LocalBytesSha256 ([System.IO.File]::ReadAllBytes($full))
         }
         return 'MISSING'
     }
@@ -625,12 +626,20 @@ function Test-WaveVerifiedTrace {
         }
     }
 
+    function Get-VerifyFileSha256([string]$FilePath) {
+        if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return 'MISSING' }
+        $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return ([System.BitConverter]::ToString($sha.ComputeHash($bytes, 0, $bytes.Length)) -replace '-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+    }
+
     if ($null -ne $Wave.verified_uncommitted.files) {
         foreach ($prop in $Wave.verified_uncommitted.files.PSObject.Properties) {
             $relPath = $prop.Name
             $expectedHash = $prop.Value
             $full = if ([System.IO.Path]::IsPathRooted($relPath)) { $relPath } else { Join-Path $repoRoot $relPath }
-            $actualHash = if (Test-Path -LiteralPath $full -PathType Leaf) { (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant() } else { 'MISSING' }
+            $actualHash = Get-VerifyFileSha256 $full
             if ($actualHash -ne $expectedHash) {
                 return [PSCustomObject]@{ valid = $false; reason = "UNCOMMITTED_FILE_MISMATCH:$relPath"; downgrade_status = (Get-DowngradeTarget) }
             }
@@ -1658,10 +1667,11 @@ Understanding workspace modes accurately prevents both file-collision bugs and u
 - **Pre-Wave Anchor & Dirty Baseline**: Before dispatching each wave, capture `WAVE_BASE_SHA` (`git rev-parse --verify HEAD`, or `null` in unborn Git repos or non-Git folders) and persist `status: "dispatched"` to `.specify/.team-implement-state.json`. If `git status --porcelain` is non-empty before Wave 1, warn the user and pass the pre-wave dirty file list to `speckit-reviewer` so pre-existing dirt is distinguished from wave changes (SHA-256 non-mutation still protects those dirty files during review).
 - **Reviewer Diff Inputs (`inherit`)**: Pass `git diff <WAVE_BASE_SHA> HEAD` (when `WAVE_BASE_SHA` is non-null and commits occurred), PLUS working-tree `git diff` (and `git diff --cached` if staged), PLUS all untracked file paths and full contents from `git -c core.quotepath=false ls-files --others --exclude-standard` (or the wave-scoped file list in non-Git folders).
 - **Safety Invariant**: Two concurrent workers MUST have **100% disjoint file sets** (guaranteed for Spec Kit `[P]` tasks). Shared wiring files (`src/index.ts`, `app/router.ts`, barrel exports, migration registries) are held back for a sequential **Integration Sub-Wave** after the parallel modules finish.
+- **Optional `impact-report.md` `[P]` Dependency Collision Wave Sequencing**: When `FEATURE_DIR/impact-report.md` exists on disk (tool-neutral and strictly optional), inspect its `Parallel [P] Task Dependency Collisions` table before dispatching Waves `2..K`. If two open `- [ ]` `[P]` tasks in the same phase share a direct code-graph dependency edge (`same_file`, `calls`, `imports`, `inherits`, `implements`, or mutual `reverse_call`), do **not** run them concurrently in separate workers of the same wave even if their file paths are disjoint: either place the provider/callee task in Wave `w` and the consumer/caller task in Wave `w + 1`, or assign both coupled tasks to a single sequential `speckit-worker` brief. When `FEATURE_DIR/graph-context.md` exists, pass relevant `Reuse Map` touchpoints in worker briefs so parallel workers reuse existing utilities instead of duplicating helpers.
 - **Pros**: Works in both Git and non-Git directories (including unborn Git repos), zero branch/merge overhead, works identically on every AI provider.
 
 ### Tier 2 (When Parallel Workers Need Separate Working Trees): Isolated Branch / Worktree Mode
-- **Prerequisite**: `git rev-parse --is-inside-work-tree` is `true`, `git rev-parse --verify HEAD` succeeds (committed Git repo), AND the working tree has a **clean baseline** (`git status --porcelain` empty after `.gitignore` preflight). Never use isolated worktree/branch modes in non-Git folders, unborn repos, or dirty working trees.
+- **Prerequisite**: `git rev-parse --is-inside-work-tree` is `true`, `git rev-parse --verify HEAD` succeeds (committed Git repo), AND the working tree has a **clean baseline** (`git status --porcelain` empty after `.gitignore` preflight; if optional local `graphify-out/` exists and is unignored, warn the user to add `graphify-out/` to `.gitignore` first). Never use isolated worktree/branch modes in non-Git folders, unborn repos, or dirty working trees.
 - **Choosing `"branch"` vs `"share"`**:
   - **`"branch"` / `git worktree` (Recommended Cross-Provider Standard)**: Creates a genuinely isolated branch/clone working tree (`Workspace: "branch"` in Antigravity, `isolation: "worktree"` in Claude Code, or `git worktree add` in CLI agents). Unambiguous across all providers and safe even when build/test runners touch `.git` hooks or lockfiles.
   - *(Antigravity-specific note on `"share"`)*: In Google Antigravity's `invoke_subagent` / `swarm` tools, `"inherit"` shares the working tree, whereas `"share"` creates a separate working copy backed by the parent's `.git` object store (like `git worktree` / `hg share`). However, because other AI ecosystems use the word "share" to mean shared directory, **prefer `"branch"` (or explicit `git worktree`) in cross-provider workflows** whenever full filesystem isolation is required.
@@ -1747,7 +1757,7 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
 ### 4.2 Wave State Schema (`.specify/.team-implement-state.json`)
 ```json
 {
-  "version": "1.5.1",
+  "version": "1.6.0",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "isolation_mode": "branch",

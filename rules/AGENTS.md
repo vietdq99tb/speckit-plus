@@ -1,4 +1,4 @@
-# SpecKit Plus Workflow Bridge Rules (v1.5.1)
+# SpecKit Plus Workflow Bridge Rules (v1.6.0)
 
 Global rules bridging `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, `/speckit-autoloop`, and the 9 core `speckit-*` skills across sessions without altering any core `SKILL.md` file.
 
@@ -63,3 +63,16 @@ Immediately **before** `/speckit-converge` writes any new `## Phase N: Convergen
    - **`tasks_appended`**: 1+ net-new findings remain after deduplication -> append `## Phase N: Convergence` with net-new tasks only and recommend `/speckit-implement` and `/speckit-team-implement` side-by-side.
    - **`open_tasks_pending`**: 1+ actionable findings remain in the codebase, **and** all of them are already covered by existing open `- [ ]` tasks (zero net-new tasks to append) -> leave `tasks.md` **0-byte / byte-for-byte unchanged** (do NOT append an empty `## Phase N: Convergence` header), explicitly list the covering open `- [ ]` task IDs, recommend both `/speckit-implement` and `/speckit-team-implement` side-by-side (Rule 2), and **explicitly forbid** reporting `converged` or `"✅ Converged"`.
    - **`converged`**: 0 actionable gaps remain across the codebase -> leave `tasks.md` **0-byte / byte-for-byte unchanged** and report `"✅ Converged"` without suggesting further implementation.
+
+## Rule 4: Optional Code-Graph Artifact Consumption (`graph-context.md` & `impact-report.md`)
+
+Optional code-graph artifacts (`<FEATURE_DIR>/graph-context.md`, `.specify/discussions/graph-context-latest.md`, and `<FEATURE_DIR>/impact-report.md`) are 100% tool-neutral and strictly optional (zero requirement that Graphify or `speckit-graph` be installed):
+
+- **Strictly Technology-Agnostic `/speckit-specify`**: Never inject `<FEATURE_DIR>/graph-context.md` or `.specify/discussions/graph-context-latest.md` implementation details into `spec.md` so `spec.md` remains strictly technology-agnostic.
+- **On `/speckit-plan`**: When `<FEATURE_DIR>/graph-context.md` exists (or `.specify/discussions/graph-context-latest.md` exists with `Bound Feature: Unbound` and `Feature / Topic` matching `spec.md`), read its **Reuse Map**, ranked touchpoints, and prior workspace memory caveats alongside `spec.md`, `discussion.md`, and `constitution.md` so `plan.md` reuses existing modules/contracts instead of duplicating utilities (treating snapshot/drift notes and `constitution.md` as authoritative over inferred conventions).
+- **On `/speckit-tasks`, `/speckit-analyze`, `/speckit-team-implement`, and `/speckit-converge`**: When `<FEATURE_DIR>/impact-report.md` exists:
+  - `/speckit-tasks` & `/speckit-analyze`: account for unaddressed callers, missing linked tests, and avoid marking directly coupled file/symbol pairs `[P]` in the same parallel phase (or flag unaddressed high-risk coupling).
+  - `/speckit-team-implement`: sequence any `[P]` task pairs listed under `Parallel [P] Task Dependency Collisions` into **consecutive waves** (or assign them to the same sequential worker batch) rather than running them concurrently in the same wave.
+  - `/speckit-converge`: verify that impacted callers and linked test gaps documented in `impact-report.md` do not contradict `spec.md` / `plan.md` contracts.
+- **Read-Only Reviewer & Auditor Non-Mutation Guard**: Read-only verification agents (`speckit-reviewer` in `/speckit-team-implement` and `speckit-converge-auditor` in `/speckit-autoloop`) MUST NEVER invoke `/speckit-graph` or `graphify` CLI or write/modify `graph-context.md`, `impact-report.md`, or `graphify-out/` during SHA-256 guarded passes.
+- When neither optional file exists, all workflows proceed identically with zero warnings.

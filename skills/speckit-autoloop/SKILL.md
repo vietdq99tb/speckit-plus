@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.5.1"
+  version: "1.6.0"
 ---
 
 ## User Input
@@ -90,6 +90,8 @@ Derive absolute paths:
 - `TASKS = FEATURE_DIR/tasks.md`
 - `DATA_MODEL = FEATURE_DIR/data-model.md` (optional — canonical `Entity.field` constraints)
 - `CONTRACTS = FEATURE_DIR/contracts` (optional — API/interface schemas)
+- `GRAPH_CONTEXT = FEATURE_DIR/graph-context.md` (optional — passed to Phase A when present)
+- `IMPACT_REPORT = FEATURE_DIR/impact-report.md` (optional — passed to Phase A / `--team` wave planner when present)
 - `CONSTITUTION = .specify/memory/constitution.md` (if present and not an unfilled template)
 
 If `spec.md`, `plan.md`, or `tasks.md` is missing, **STOP** immediately naming `/speckit-specify`, `/speckit-plan`, or `/speckit-tasks`.
@@ -136,7 +138,7 @@ While loop status is `"running"` or `"awaiting_confirmation"` (at iteration `k =
 2. **Dispatch Brand-New Blind `speckit-converge-auditor` Subagent**:
    - Dispatch `hooks.before_converge`.
    - Spawn a **BRAND-NEW `speckit-converge-auditor`** instance (Prompt Template B in [autoloop-protocol.md § 5](./references/autoloop-protocol.md)) — **NEVER** reuse a previous auditor's conversation, **NEVER** pass Phase A reports/diffs/history, and **NEVER** reveal whether this is a primary or confirmation pass.
-   - Pass ONLY: `REPO_ROOT`, `SPEC`, `PLAN`, `TASKS`, `DATA_MODEL` (if present), `CONTRACTS` (if present), `CONSTITUTION` (if present), and `CONTROLLER_VERIFICATION_GATE`.
+   - Pass ONLY: `REPO_ROOT`, `SPEC`, `PLAN`, `TASKS`, `DATA_MODEL` (if present), `CONTRACTS` (if present), `CONSTITUTION` (if present), and `CONTROLLER_VERIFICATION_GATE` (auditor stays cold-start against canonical Spec Kit artifacts and MUST NEVER invoke `/speckit-graph` or `graphify` CLI or touch `graphify-out/`).
    - Auditor MUST build the complete Intent Inventory (`FR-###`, buildable `SC-###`, `US#/AC#`, **`Edge Cases`**, `plan.md` decisions/touch-points, `data-model.md` canonical `Entity.field` constraints, `contracts/`, `constitution.md` MUST/SHOULD, and every `T###` task regardless of `[X]`), produce the item-by-item **`file:line` Traceability Evidence Matrix**, and emit structured `Convergence Findings` with 4-field canonical keys (`<gap-type>|<severity>|<source-ref>|<gap-key>`).
 3. **Post-Audit SHA-256 Non-Mutation Verification**:
    - Re-run `PostAudit = Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`.
@@ -193,7 +195,7 @@ Present a clear summary in the user's language containing:
    | 2    | confirmation | 0           | 0 (skipped)   | PASS       | No           | converged        | 0              | converged        |
    ```
 
-4. **Remaining Open Tasks / Actionable Next Steps** (if halted) or **Ready for Review / PR** (if `✅ Converged`).
+4. **Remaining Open Tasks / Actionable Next Steps** (if halted) or **Ready for Review / PR** (if `✅ Converged`; optionally mention `/speckit-graph sync` when `/speckit-graph` is installed).
 
 ---
 

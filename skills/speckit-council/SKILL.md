@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.5.1"
+  version: "1.6.0"
 ---
 
 ## User Input
@@ -35,6 +35,7 @@ Convene a **Multi-Agent Teamwork Council** where distinct specialist AI agents c
 1. **Load Spec Kit Context (if `.specify/` exists)**:
    - Read `.specify/memory/constitution.md` (if present).
    - Read `.specify/feature.json` and active `spec.md` / `plan.md` / `discussion.md` (if debating a problem on an active feature).
+   - Check for optional `<FEATURE_DIR>/graph-context.md` (or `.specify/discussions/graph-context-latest.md`) and `<FEATURE_DIR>/impact-report.md` if present (skip silently if absent).
 2. **Check for extension hooks (before council)**:
    - Check if `.specify/extensions.yml` exists in the project root.
    - If it exists, read it and look for entries under the `hooks.before_council` key.
@@ -85,7 +86,7 @@ Read [agent-roles-and-briefs.md](./references/agent-roles-and-briefs.md) for spe
 ### Step 2: Round 1 — Parallel Investigation & Initial Positions
 
 Launch the specialists **in parallel** using your runtime's subagent mechanism:
-- Give every agent the exact user problem, workspace path, and relevant `.specify/` paths (`constitution.md`, active `spec.md`/`plan.md` if any).
+- Give every agent the exact user problem, workspace path, relevant `.specify/` paths (`constitution.md`, active `spec.md`/`plan.md` if any), and optional read-only evidence paths (`<FEATURE_DIR>/graph-context.md` or `<FEATURE_DIR>/impact-report.md`, if present) for `Explorer`, `Architect`, and `Challenger`.
 - Collect all Round 1 reports.
 
 ### Step 3: Round 2 — Cross-Examination & Rebuttal (`Agent <-> Agent`)

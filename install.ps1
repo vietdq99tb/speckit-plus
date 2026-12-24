@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$AddonOnly,
+    [switch]$WithGraphify,
     [ValidateSet("antigravity", "agy", "codex", "claude", "cursor", "workspace")]
     [string]$Target = "antigravity",
     [string]$ConfigRoot = "",
@@ -93,8 +94,8 @@ if ($Target -in @("antigravity", "agy")) {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.5.1",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
+  "version": "1.6.0",
+  "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "author": {
     "name": "vietdq99tb",
     "url": "https://github.com/vietdq99tb"
@@ -144,4 +145,31 @@ else {
     Write-Host "[OK] Installed bridge rules block -> $AgentsFile"
 }
 
-Write-Host "`nSpecKit Plus v1.5.1 installation complete for target '$Target'!"
+if ($WithGraphify) {
+    $GraphAddonDir = Join-Path $RepoRoot "addons\speckit-graph"
+    if (-not (Test-Path -LiteralPath $GraphAddonDir -PathType Container)) {
+        throw "Optional Graphify addon directory not found: $GraphAddonDir"
+    }
+    if ($Target -in @("antigravity", "agy")) {
+        $GraphPluginDir = Join-Path $BaseDir "plugins\speckit-graph"
+        Ensure-DirectoryLiteral (Join-Path $BaseDir "plugins")
+        if (Test-Path -LiteralPath $GraphPluginDir) {
+            Remove-Item -LiteralPath $GraphPluginDir -Recurse -Force
+        }
+        Copy-Item -LiteralPath $GraphAddonDir -Destination $GraphPluginDir -Recurse -Force
+        Write-Host "[OK] Installed Antigravity Graphify addon plugin -> $GraphPluginDir"
+    } else {
+        $GraphSkillSrc = Join-Path $GraphAddonDir "skills\speckit-graph"
+        if (-not (Test-Path -LiteralPath $GraphSkillSrc -PathType Container)) {
+            throw "Optional Graphify skill directory not found: $GraphSkillSrc"
+        }
+        $DestGraphSkillDir = Join-Path $SkillsDir "speckit-graph"
+        if (Test-Path -LiteralPath $DestGraphSkillDir) {
+            Remove-Item -LiteralPath $DestGraphSkillDir -Recurse -Force
+        }
+        Copy-Item -LiteralPath $GraphSkillSrc -Destination $DestGraphSkillDir -Recurse -Force
+        Write-Host "[OK] Installed optional Graphify skill: speckit-graph -> $DestGraphSkillDir"
+    }
+}
+
+Write-Host "`nSpecKit Plus v1.6.0 installation complete for target '$Target'!"

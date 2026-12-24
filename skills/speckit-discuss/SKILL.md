@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.5.1"
+  version: "1.6.0"
 ---
 
 ## User Input
@@ -33,6 +33,7 @@ Act as a grounded **Thought Partner & Socratic Interviewer** between the user's 
    - Read `.specify/memory/constitution.md` if present (skip silently if absent or unfilled template).
    - Read `.specify/feature.json` if present to see if an active feature (`specs/<feature>/spec.md`, `plan.md`, `discussion.md`) is already in progress.
    - Check `.specify/discussions/index.json` and `.specify/discussions/latest.md` if continuing a prior discussion.
+   - Read optional `<FEATURE_DIR>/graph-context.md` or `.specify/discussions/graph-context-latest.md` if present for codebase touchpoint and Reuse Map context (skip silently if absent).
 2. **Check for extension hooks (before discussion)**:
    - Check if `.specify/extensions.yml` exists in the project root.
    - If it exists, read it and look for entries under the `hooks.before_discuss` key.
@@ -73,7 +74,7 @@ Act as a grounded **Thought Partner & Socratic Interviewer** between the user's 
 
 1. If `$ARGUMENTS` is empty and no problem statement was given in the conversation, ask the user concisely what problem, feature idea, or design question they want to discuss.
 2. Perform a targeted read-only scan of the workspace (if a project exists):
-   - Identify tech stack, relevant modules/files, existing data models, and integration touchpoints related to the topic.
+   - Identify tech stack, relevant modules/files, existing data models, and integration touchpoints related to the topic (incorporating any optional Reuse Map / touchpoints from `<FEATURE_DIR>/graph-context.md` or unbound `.specify/discussions/graph-context-latest.md` while keeping `constitution.md` and live source files authoritative).
    - Determine whether this discussion is for a **new feature** (`feature_directory: null`) or **refining an existing active feature** in `specs/<dir>/` (from `.specify/feature.json` or explicit user reference).
 
 ### Phase 2: Iterative Socratic Dialogue (`Agent <-> User`)

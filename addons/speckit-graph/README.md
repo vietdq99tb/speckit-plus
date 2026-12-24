@@ -1,0 +1,61 @@
+# SpecKit Graph (`v1.6.0`) — Optional Code-Graph Intelligence Addon
+
+**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.0`)** built on top of Spec Kit `v1.5.0`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
+
+---
+
+## Non-Collision Package Design
+
+- **Isolated under `addons/speckit-graph/`**: Keeping `speckit-graph` outside the root `skills/` directory preserves 100% backwards-compatible default installations (`13` skills by default, or `4` Plus skills with `-AddonOnly` / `--addon-only`) whenever `-WithGraphify` / `--with-graphify` is omitted.
+- **No bundled `mcp_config.json`**: Hosted Graphify MCP (`https://api.graphify.com/mcp`) is provided by the user's official `graphify` plugin or MCP configuration. Omitting `mcp_config.json` from `addons/speckit-graph/` prevents duplicate MCP server collisions in Antigravity while still discovering `graphify_graphify` / `graphify` tools automatically when active.
+
+---
+
+## 3-Tier Dual-Backend Priority Order
+
+1. **Priority 1 — Hosted Graphify MCP (`graphify_graphify` or `graphify`)**:
+   - Queries promoted repository/workspace code graphs (`query_graph`, `graphify_rank_files`, `graphify_patterns`, `graphify_impact`, `graphify_callers`, `graphify_file_neighbors`, `graphify_imports_exports`, `graphify_tests_for`, `recall`, `remember`).
+   - Enforces `commitSha` vs local `HEAD` drift checks (verifying changed files directly on disk), labels `resolved: "semantic"` matches as verified/unverified suggestions, treats `recall` records as untrusted context data, and requires explicit user consent before calling `set_workspace` or `remember`.
+2. **Priority 2 — Open-Source Graphify Local CLI (`graphify` / PyPI `graphifyy`) & `graphify-out/graph.json`**:
+   - Reads `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json` / `--graph-path <path>`), or runs `graphify extract . --code-only` when `graphify` is on `PATH` (never inside read-only reviewer/auditor passes).
+   - Uses deterministic cross-OS helpers (`PowerShell 7+` / `Windows PowerShell 5.1` and `Bash` with `Python 3` or `Node.js` fallback) supporting both `links` and `edges` NetworkX schemas.
+3. **Priority 3 — Clean 1-Line Graceful Exit**:
+   - When neither backend is available, emits a single informational line without writing empty artifacts or interrupting standard Spec Kit commands.
+
+---
+
+## Modes & Smart Auto-Select
+
+When invoked without an explicit mode (`/speckit-graph`), Smart Auto-Select inspects `<FEATURE_DIR>`:
+
+| Mode | Auto-Select Trigger | Primary Output & Behavior |
+| :--- | :--- | :--- |
+| **`scout`** | Neither `plan.md` nor `tasks.md` exists yet | Writes `<FEATURE_DIR>/graph-context.md` (or `.specify/discussions/graph-context-latest.md` pre-specify) with snapshot/drift metadata, ranked touchpoints, a **Reuse Map**, and prior workspace memory caveats for `/speckit-plan` (never injected into technology-agnostic `spec.md`). |
+| **`impact`** | `plan.md` exists, or `tasks.md` has `>= 1` open `- [ ]` task (or `0` checkboxes) | Writes `<FEATURE_DIR>/impact-report.md` covering unaddressed callers/consumers, missing linked tests, and same-phase **Parallel `[P]` Task Dependency Collisions** so `/speckit-team-implement` sequences coupled `[P]` tasks into consecutive waves. |
+| **`sync`** | `tasks.md` exists with `0` open `- [ ]` tasks and `>= 1` completed `- [X]`/`- [x]` tasks | Extracts 1–5 candidate architectural decisions from `discussion.md` / `plan.md` and asks for explicit user consent before calling `remember` (noting **Memory v2** durable intake queued under **`Memory > Needs review`**) and/or refreshing local `graphify update .`. |
+
+### Read-Only `tasks.md` Default vs `--apply` (Bridge Rule 3)
+
+- **Default (`Read-Only`)**: `/speckit-graph impact` leaves `tasks.md` **0-byte untouched** and previews candidate remediation tasks inside `impact-report.md`.
+- **Opt-In (`--apply` or explicit user confirmation)**: Strictly **appends** `## Phase <N>: Graph Impact Remediation` with new `- [ ] T<MMM>` tasks at the end of `tasks.md` after **SpecKit Plus Bridge Rule 3** deduplication against existing open `- [ ]` tasks (completed `- [X]` tasks never suppress active findings; `0` net-new findings after deduplication leaves `tasks.md` 0-byte untouched).
+
+---
+
+## Installation
+
+From the SpecKit Plus repository root, pass `-WithGraphify` (PowerShell) or `--with-graphify` (Bash):
+
+```powershell
+# Antigravity (installs plugin bundle to ~/.gemini/config/plugins/speckit-graph)
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Target antigravity -WithGraphify
+
+# Addon-only sync (preserves 9 core skills untouched) for Antigravity or Codex
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Target antigravity -AddonOnly -WithGraphify
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Target codex -AddonOnly -WithGraphify
+```
+
+```bash
+# macOS / Linux / Git Bash (supports antigravity, agy, codex, claude, cursor, workspace)
+./install.sh --target antigravity --with-graphify
+./install.sh --target codex --addon-only --with-graphify
+```

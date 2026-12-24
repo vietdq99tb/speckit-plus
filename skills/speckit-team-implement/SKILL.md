@@ -6,7 +6,7 @@ metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
   source_base: "templates/commands/implement.md"
-  version: "1.5.1"
+  version: "1.6.0"
 ---
 
 ## User Input
@@ -98,7 +98,7 @@ Read from `FEATURE_DIR` and `.specify/`:
 - **REQUIRED**: `tasks.md` (task IDs, phases, `[P]` markers, `[US#]` labels, file paths, completion state)
 - **REQUIRED**: `plan.md` (tech stack, architecture, directory layout)
 - **REQUIRED**: `spec.md` (user stories, functional requirements, acceptance criteria)
-- **IF EXISTS**: `data-model.md` (entities, exact field constraints), `contracts/` (API/interface schemas), `research.md` (technical decisions), `discussion.md` (agreed architectural context), `quickstart.md` (integration scenarios), and `.specify/memory/constitution.md` (non-negotiable governance rules).
+- **IF EXISTS**: `data-model.md` (entities, exact field constraints), `contracts/` (API/interface schemas), `research.md` (technical decisions), `discussion.md` (agreed architectural context), `quickstart.md` (integration scenarios), `graph-context.md` (existing reuse touchpoints), `impact-report.md` (blast-radius callers, linked tests, and `[P]` dependency collisions), and `.specify/memory/constitution.md` (non-negotiable governance rules).
 
 ### 4. Project Setup & Ignore-File Verification
 
@@ -120,6 +120,7 @@ Read [teamwork-orchestration.md](./references/teamwork-orchestration.md) for mul
    - **Waves 2..K — Parallel `[P]` Tasks & Independent `[USx]` Story Slices**:
      - **Default Mode — Disjoint-File Same-Workspace (`inherit`)**: Works across ALL AI providers and both Git & non-Git projects (including unborn Git repos with 0 commits). Two concurrent workers in the same working directory MUST NEVER create or edit the same file path; sequence any shared wiring file (`router`, `index`) into an **Integration Sub-Wave**. If `git status --porcelain` is non-empty before Wave 1, warn the user and record pre-existing dirty files in the Reviewer brief.
      - **Isolated Branch / Worktree Mode (`branch` / `git worktree`)**: When parallel story workers genuinely need isolated working trees (e.g., overlapping files or concurrent build/test artifacts) AND the project is a committed Git repo (`git rev-parse --verify HEAD` succeeds) with a **clean baseline** (`git status --porcelain` empty after `.gitignore` preflight), spawn workers in isolated branches/worktrees (`Workspace: "branch"` in Antigravity, `isolation: "worktree"` in Claude Code, or `git worktree add` in CLI agents — see [teamwork-orchestration.md](./references/teamwork-orchestration.md) for exact details on `"branch"` vs Antigravity's `"share"`).
+     - **Optional Impact Collision Sequencing**: If `FEATURE_DIR/impact-report.md` exists and lists coupled `[P]` task pairs under `Parallel [P] Task Dependency Collisions`, sequence those coupled tasks into consecutive waves (or a single sequential worker brief) even if their file paths are disjoint.
      - Preserve **TDD Ordering**: Within any story/wave, test tasks run before or alongside their paired implementation in the same worker brief.
 3. When live progress UI tools (`update_steps` / `update_focus` or `TodoWrite`) exist in your runtime, use them to display wave progress; omit gracefully otherwise.
 
@@ -129,7 +130,7 @@ Use your host AI platform's subagent delegation tools as mapped in [teamwork-orc
 
 1. Establish two distinct roles:
    - `speckit-worker`: Focused implementation engineer with write/test permissions scoped strictly to its owned files (or isolated branch/worktree).
-   - `speckit-reviewer`: Independent code & spec auditor + adversarial challenger (permitted to run build/lint/test commands with bytecode emission disabled via `PYTHONDONTWRITEBYTECODE=1` and Python/pytest/ruff/mypy caches redirected to OS temp directories, strictly forbidden from editing source files, tests, or `tasks.md`).
+   - `speckit-reviewer`: Independent code & spec auditor + adversarial challenger (permitted to run build/lint/test commands with bytecode emission disabled via `PYTHONDONTWRITEBYTECODE=1` and Python/pytest/ruff/mypy caches redirected to OS temp directories, strictly forbidden from editing source files, tests, `tasks.md`, or invoking `/speckit-graph` / `graphify` CLI).
 2. **Single-Writer & SHA-256 Non-Mutation Invariants (CRITICAL)**:
    - **Workers and Reviewers MUST NEVER modify `tasks.md` or `checklists/*.md`**.
    - Before and immediately after `speckit-reviewer` runs, the Orchestrator captures and compares cryptographic **SHA-256 content hashes** (`Get-WaveReviewSnapshot` / `wave_review_snapshot` in [teamwork-orchestration.md § 2.B](./references/teamwork-orchestration.md)) across `tasks.md`, `checklists/*.md`, `HEAD`, serialized diff streams (`<WAVE_BASE_SHA>..HEAD`, working tree, staged), and raw bytes of all touched/untracked/scoped files (plus full non-excluded files in Non-Git folders). Any mismatch **fails non-mutation verification immediately**.
