@@ -1,6 +1,6 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.0`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.1`)
 
-This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
+This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), zero-token graph impact cache & stamp helpers (`Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash` / `autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
 ---
 
@@ -8,10 +8,11 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
+  "graph_enabled": false,
   "max_iterations": 5,
   "required_confirmations": 2,
   "consecutive_clean_audits": 0,
@@ -40,6 +41,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 ```
 
 - `impl_mode`: `"single"` (`speckit-implementer` following `/speckit-implement`, default) or `"team"` (`/speckit-team-implement`, enabled by `--team`).
+- `graph_enabled`: `false` (default) or `true` when `--graph` is passed or `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json` when `GRAPHIFY_OUT` is non-empty and not `.` or `..`) is auto-detected in Upfront Setup. Preserved across resume unless `--reset` is passed.
 - `required_confirmations`: `2` by default (2 consecutive blind cold-start `speckit-converge-auditor` passes with `0` findings on the exact same `code_fingerprint` before concluding `✅ Converged`), or `1` when `--fast` is passed.
 - `consecutive_clean_audits`: count of consecutive `converged` blind audits on `confirmed_code_fingerprint`. Resets to `0` on any non-`converged` pass, or resets to `1` if `code_fingerprint` changes between clean passes.
 - `status`: `"running"` | `"awaiting_confirmation"` | `"converged"` | `"halted"`.
@@ -133,11 +135,13 @@ Run once before creating `.specify/.autoloop-state.json` when inside a Git repos
 
 Computes:
 - Open/checked task IDs and highest `T###` / `Phase N` numbers,
-- `code_fingerprint`: deterministic SHA-256 of workspace code **excluding** `tasks.md`, sibling `checklists/`, `.specify/.autoloop-state.json`, `.specify/.team-implement-state.json`, `.specify/.worktrees/`, and standard cache/dependency directories,
-- `tasks_sha256`: raw SHA-256 hex of `tasks.md`, and
-- `checklists_sha256`: SHA-256 hex of sorted `<filename>|<sha256>` lines across sibling `checklists/*.md` (or `"NONE"` when absent/empty).
+- `code_fingerprint`: deterministic SHA-256 of workspace code **excluding** `tasks.md`, sibling `checklists/`, `<FEATURE_DIR>/impact-report.md`, `<FEATURE_DIR>/graph-context.md`, `.specify/discussions/graph-context-latest.md`, `graphify-out/` (plus validated repo-relative `$GRAPHIFY_OUT/`), `.specify/.autoloop-state.json`, `.specify/.team-implement-state.json`, `.specify/.worktrees/`, and standard cache/dependency directories,
+- `tasks_sha256`: raw SHA-256 hex of `tasks.md`,
+- `checklists_sha256`: SHA-256 hex of sorted `<filename>|<sha256>` lines across sibling `checklists/*.md` (or `"NONE"` when absent/empty),
+- `impact_report_sha256`: raw SHA-256 hex of `<FEATURE_DIR>/impact-report.md` (or `"MISSING"` when absent), and
+- `code_tasks_sha256`: deterministic SHA-256 hex of UTF-8 `"$code_fingerprint|$tasks_sha256"` (zero-token cache key invariant to edits in `impact-report.md`).
 
-**Phase B Audit Non-Mutation Guard**: Before and immediately after invoking `speckit-converge-auditor`, the Controller compares `(code_fingerprint, tasks_sha256, checklists_sha256)`. Any mismatch proves the Auditor mutated workspace code, `tasks.md`, or checklists and immediately triggers `audit_mutation_violation`.
+**Phase B Audit Non-Mutation Guard**: Before and immediately after invoking `speckit-converge-auditor`, the Controller compares `(code_fingerprint, tasks_sha256, checklists_sha256, impact_report_sha256)`. Any mismatch proves the Auditor mutated workspace code, `tasks.md`, checklists, or `impact-report.md` and immediately triggers `audit_mutation_violation`.
 
 ### PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Get-AutoloopWorkspaceStatus`)
 
@@ -216,6 +220,8 @@ function Get-AutoloopWorkspaceStatus {
 
     $tasksSha256 = Get-FileSha256OrMissing $tasksFull
     $tasksParent = Split-Path -Parent $tasksFull
+    $impactReportFull = if ($tasksParent) { Join-Path $tasksParent 'impact-report.md' } else { Join-Path $baseDir 'impact-report.md' }
+    $impactReportSha256 = Get-FileSha256OrMissing $impactReportFull
     $checklistsDir = if ($tasksParent) { Join-Path $tasksParent 'checklists' } else { Join-Path $baseDir 'checklists' }
     $checklistsSha256 = 'NONE'
     if (Test-Path -LiteralPath $checklistsDir -PathType Container) {
@@ -264,19 +270,44 @@ function Get-AutoloopWorkspaceStatus {
         $tasksRel = $tasksNorm.Substring($baseNorm.Length + 1)
     }
     $checklistsRel = ''
+    $impactReportRel = ''
+    $graphContextRel = ''
     if ($tasksRel) {
         $tasksDirRel = if ($tasksRel.Contains('/')) { $tasksRel.Substring(0, $tasksRel.LastIndexOf('/')) } else { '' }
         $checklistsRel = if ($tasksDirRel) { "$tasksDirRel/checklists" } else { 'checklists' }
+        $impactReportRel = if ($tasksDirRel) { "$tasksDirRel/impact-report.md" } else { 'impact-report.md' }
+        $graphContextRel = if ($tasksDirRel) { "$tasksDirRel/graph-context.md" } else { 'graph-context.md' }
+    }
+    $graphOutRel = ''
+    $rawGraphOut = $env:GRAPHIFY_OUT
+    if (-not [string]::IsNullOrWhiteSpace($rawGraphOut)) {
+        $trimGo = $rawGraphOut.Trim()
+        if ($trimGo -ne '.' -and $trimGo -ne '..') {
+            $goFull = if ([System.IO.Path]::IsPathRooted($trimGo)) {
+                [System.IO.Path]::GetFullPath($trimGo)
+            } else {
+                [System.IO.Path]::GetFullPath((Join-Path $baseDir $trimGo))
+            }
+            $goNorm = $goFull.Replace('\', '/').TrimEnd('/')
+            if ($goNorm.Length -gt $baseNorm.Length -and $goNorm.StartsWith($baseNorm + '/', $pathCmp)) {
+                $graphOutRel = Normalize-Rel ($goNorm.Substring($baseNorm.Length + 1))
+            }
+        }
     }
 
     $excludedDirNames = @('.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', 'node_modules', '.venv', 'venv')
     function Test-IsExcludedPath([string]$Rel) {
         $r = Normalize-Rel $Rel
         if ([string]::IsNullOrWhiteSpace($r)) { return $true }
-        if ($tasksRel -and ($r -ceq $tasksRel)) { return $true }
-        if ($checklistsRel -and ($r -ceq $checklistsRel -or $r.StartsWith($checklistsRel + '/', [System.StringComparison]::Ordinal))) { return $true }
-        if ($r -ceq '.specify/.autoloop-state.json' -or $r -ceq '.specify/.team-implement-state.json') { return $true }
-        if ($r -ceq '.specify/.worktrees' -or $r.StartsWith('.specify/.worktrees/', [System.StringComparison]::Ordinal)) { return $true }
+        if ($tasksRel -and $r.Equals($tasksRel, $pathCmp)) { return $true }
+        if ($checklistsRel -and ($r.Equals($checklistsRel, $pathCmp) -or $r.StartsWith($checklistsRel + '/', $pathCmp))) { return $true }
+        if ($impactReportRel -and $r.Equals($impactReportRel, $pathCmp)) { return $true }
+        if ($graphContextRel -and $r.Equals($graphContextRel, $pathCmp)) { return $true }
+        if ($r.Equals('.specify/discussions/graph-context-latest.md', $pathCmp)) { return $true }
+        if ($r.Equals('graphify-out', $pathCmp) -or $r.StartsWith('graphify-out/', $pathCmp)) { return $true }
+        if ($graphOutRel -and ($r.Equals($graphOutRel, $pathCmp) -or $r.StartsWith($graphOutRel + '/', $pathCmp))) { return $true }
+        if ($r.Equals('.specify/.autoloop-state.json', $pathCmp) -or $r.Equals('.specify/.team-implement-state.json', $pathCmp)) { return $true }
+        if ($r.Equals('.specify/.worktrees', $pathCmp) -or $r.StartsWith('.specify/.worktrees/', $pathCmp)) { return $true }
         if ($r.EndsWith('.pyc', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
         foreach ($seg in ($r -split '/')) {
             if ($excludedDirNames -contains $seg) { return $true }
@@ -342,7 +373,9 @@ function Get-AutoloopWorkspaceStatus {
             foreach ($sub in (Get-ChildItem -LiteralPath $curr -Directory -Force -ErrorAction SilentlyContinue)) {
                 $relDir = Normalize-Rel ($sub.FullName.Substring($rootPrefix.Length))
                 if ($excludedDirNames -contains $sub.Name) { continue }
-                if ($relDir -ceq '.specify/.worktrees' -or $relDir.StartsWith('.specify/.worktrees/', [System.StringComparison]::Ordinal)) { continue }
+                if ($relDir.Equals('.specify/.worktrees', $pathCmp) -or $relDir.StartsWith('.specify/.worktrees/', $pathCmp)) { continue }
+                if ($relDir.Equals('graphify-out', $pathCmp) -or $relDir.StartsWith('graphify-out/', $pathCmp)) { continue }
+                if ($graphOutRel -and ($relDir.Equals($graphOutRel, $pathCmp) -or $relDir.StartsWith($graphOutRel + '/', $pathCmp))) { continue }
                 $stack.Push($sub.FullName)
             }
             foreach ($item in (Get-ChildItem -LiteralPath $curr -File -Force -ErrorAction SilentlyContinue)) {
@@ -359,16 +392,19 @@ function Get-AutoloopWorkspaceStatus {
     }
 
     $fpHash = Get-BytesSha256 ($utf8NoBom.GetBytes(($fpLines -join "`n")))
+    $codeTasksSha256 = Get-BytesSha256 ($utf8NoBom.GetBytes("$fpHash|$tasksSha256"))
     $result = [ordered]@{
-        open_task_ids     = [string[]]@($openIds.ToArray())
-        checked_task_ids  = [string[]]@($checkedIds.ToArray())
-        open_count        = $openIds.Count
-        checked_count     = $checkedIds.Count
-        max_task_num      = $maxTaskNum
-        max_phase_num     = $maxPhaseNum
-        code_fingerprint  = $fpHash
-        tasks_sha256      = $tasksSha256
-        checklists_sha256 = $checklistsSha256
+        open_task_ids        = [string[]]@($openIds.ToArray())
+        checked_task_ids     = [string[]]@($checkedIds.ToArray())
+        open_count           = $openIds.Count
+        checked_count        = $checkedIds.Count
+        max_task_num         = $maxTaskNum
+        max_phase_num        = $maxPhaseNum
+        code_fingerprint     = $fpHash
+        tasks_sha256         = $tasksSha256
+        checklists_sha256    = $checklistsSha256
+        impact_report_sha256 = $impactReportSha256
+        code_tasks_sha256    = $codeTasksSha256
     }
     if ($AsJson) {
         $json = $result | ConvertTo-Json -Depth 10 -Compress
@@ -454,6 +490,8 @@ if (!fs.existsSync(tasksFull) || !fs.statSync(tasksFull).isFile()) {
 }
 
 const tasksSha256 = sha256File(tasksFull);
+const impactReportFull = path.join(path.dirname(tasksFull), "impact-report.md");
+const impactReportSha256 = sha256File(impactReportFull);
 const checklistsDir = path.join(path.dirname(tasksFull), "checklists");
 let checklistsSha256 = "NONE";
 if (fs.existsSync(checklistsDir) && fs.statSync(checklistsDir).isDirectory()) {
@@ -499,24 +537,44 @@ for (let i = 0; i < lines.length; i++) {
 
 const baseNorm = baseDir.replace(/\\/g, "/").replace(/\/+$/, "");
 const tasksNorm = tasksFull.replace(/\\/g, "/");
+const pathEq = (a, b) => (isWin ? a.toLowerCase() === b.toLowerCase() : a === b);
+const pathStarts = (a, prefix) => (isWin ? a.toLowerCase().startsWith(prefix.toLowerCase()) : a.startsWith(prefix));
 let tasksRel = "";
-if (isWin ? tasksNorm.toLowerCase().startsWith((baseNorm + "/").toLowerCase()) : tasksNorm.startsWith(baseNorm + "/")) {
+if (pathStarts(tasksNorm, baseNorm + "/")) {
   tasksRel = tasksNorm.slice(baseNorm.length + 1);
 }
 let checklistsRel = "";
+let impactReportRel = "";
+let graphContextRel = "";
 if (tasksRel) {
   const slash = tasksRel.lastIndexOf("/");
   const tasksDirRel = slash >= 0 ? tasksRel.slice(0, slash) : "";
   checklistsRel = tasksDirRel ? `${tasksDirRel}/checklists` : "checklists";
+  impactReportRel = tasksDirRel ? `${tasksDirRel}/impact-report.md` : "impact-report.md";
+  graphContextRel = tasksDirRel ? `${tasksDirRel}/graph-context.md` : "graph-context.md";
+}
+let graphOutRel = "";
+const rawGraphOut = process.env.GRAPHIFY_OUT || "";
+if (rawGraphOut.trim() && rawGraphOut.trim() !== "." && rawGraphOut.trim() !== "..") {
+  const goFull = path.resolve(baseDir, rawGraphOut.trim());
+  const goNorm = goFull.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (goNorm.length > baseNorm.length && pathStarts(goNorm, baseNorm + "/")) {
+    graphOutRel = normRel(goNorm.slice(baseNorm.length + 1));
+  }
 }
 const excludedDirs = new Set([".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"]);
 const isExcluded = (rel) => {
   const r = normRel(rel);
   if (!r) return true;
-  if (tasksRel && r === tasksRel) return true;
-  if (checklistsRel && (r === checklistsRel || r.startsWith(checklistsRel + "/"))) return true;
-  if (r === ".specify/.autoloop-state.json" || r === ".specify/.team-implement-state.json") return true;
-  if (r === ".specify/.worktrees" || r.startsWith(".specify/.worktrees/")) return true;
+  if (tasksRel && pathEq(r, tasksRel)) return true;
+  if (checklistsRel && (pathEq(r, checklistsRel) || pathStarts(r, checklistsRel + "/"))) return true;
+  if (impactReportRel && pathEq(r, impactReportRel)) return true;
+  if (graphContextRel && pathEq(r, graphContextRel)) return true;
+  if (pathEq(r, ".specify/discussions/graph-context-latest.md")) return true;
+  if (pathEq(r, "graphify-out") || pathStarts(r, "graphify-out/")) return true;
+  if (graphOutRel && (pathEq(r, graphOutRel) || pathStarts(r, graphOutRel + "/"))) return true;
+  if (pathEq(r, ".specify/.autoloop-state.json") || pathEq(r, ".specify/.team-implement-state.json")) return true;
+  if (pathEq(r, ".specify/.worktrees") || pathStarts(r, ".specify/.worktrees/")) return true;
   if (r.toLowerCase().endsWith(".pyc")) return true;
   for (const seg of r.split("/")) {
     if (excludedDirs.has(seg)) return true;
@@ -572,7 +630,9 @@ if (isGit) {
       const rel = normRel(path.relative(baseDir, full));
       if (ent.isDirectory()) {
         if (excludedDirs.has(ent.name)) continue;
-        if (rel === ".specify/.worktrees" || rel.startsWith(".specify/.worktrees/")) continue;
+        if (pathEq(rel, ".specify/.worktrees") || pathStarts(rel, ".specify/.worktrees/")) continue;
+        if (pathEq(rel, "graphify-out") || pathStarts(rel, "graphify-out/")) continue;
+        if (graphOutRel && (pathEq(rel, graphOutRel) || pathStarts(rel, graphOutRel + "/"))) continue;
         walk(full);
       } else if (ent.isFile()) {
         if (!isExcluded(rel)) files.add(rel);
@@ -587,6 +647,7 @@ if (isGit) {
 }
 
 const fpHash = sha256Bytes(Buffer.from(fpLines.join("\n"), "utf8"));
+const codeTasksSha256 = sha256Bytes(Buffer.from(`${fpHash}|${tasksSha256}`, "utf8"));
 process.stdout.write(JSON.stringify({
   open_task_ids: openIds,
   checked_task_ids: checkedIds,
@@ -597,6 +658,8 @@ process.stdout.write(JSON.stringify({
   code_fingerprint: fpHash,
   tasks_sha256: tasksSha256,
   checklists_sha256: checklistsSha256,
+  impact_report_sha256: impactReportSha256,
+  code_tasks_sha256: codeTasksSha256,
 }) + "\n");
 JS
     then
@@ -645,6 +708,8 @@ if not os.path.isfile(tasks_full):
     sys.exit(1)
 
 tasks_sha256 = sha256_file(tasks_full)
+impact_report_full = os.path.join(os.path.dirname(tasks_full), "impact-report.md")
+impact_report_sha256 = sha256_file(impact_report_full)
 checklists_dir = os.path.join(os.path.dirname(tasks_full), "checklists")
 checklists_sha256 = "NONE"
 if os.path.isdir(checklists_dir):
@@ -682,19 +747,34 @@ for idx, line in enumerate(re.split(r"\r?\n", raw), start=1):
 
 base_norm = base_dir.replace("\\", "/").rstrip("/")
 tasks_norm = tasks_full.replace("\\", "/")
+
+def path_eq(a, b):
+    return a.lower() == b.lower() if is_win else a == b
+
+def path_starts(a, prefix):
+    return a.lower().startswith(prefix.lower()) if is_win else a.startswith(prefix)
+
 tasks_rel = ""
-if is_win:
-    if tasks_norm.lower().startswith((base_norm + "/").lower()):
-        tasks_rel = tasks_norm[len(base_norm) + 1:]
-else:
-    if tasks_norm.startswith(base_norm + "/"):
-        tasks_rel = tasks_norm[len(base_norm) + 1:]
+if path_starts(tasks_norm, base_norm + "/"):
+    tasks_rel = tasks_norm[len(base_norm) + 1:]
 
 checklists_rel = ""
+impact_report_rel = ""
+graph_context_rel = ""
 if tasks_rel:
     slash = tasks_rel.rfind("/")
     tasks_dir_rel = tasks_rel[:slash] if slash >= 0 else ""
     checklists_rel = f"{tasks_dir_rel}/checklists" if tasks_dir_rel else "checklists"
+    impact_report_rel = f"{tasks_dir_rel}/impact-report.md" if tasks_dir_rel else "impact-report.md"
+    graph_context_rel = f"{tasks_dir_rel}/graph-context.md" if tasks_dir_rel else "graph-context.md"
+
+graph_out_rel = ""
+raw_graph_out = (os.environ.get("GRAPHIFY_OUT") or "").strip()
+if raw_graph_out and raw_graph_out not in (".", ".."):
+    go_full = os.path.abspath(raw_graph_out) if os.path.isabs(raw_graph_out) else os.path.abspath(os.path.join(base_dir, raw_graph_out))
+    go_norm = go_full.replace("\\", "/").rstrip("/")
+    if len(go_norm) > len(base_norm) and path_starts(go_norm, base_norm + "/"):
+        graph_out_rel = norm_rel(go_norm[len(base_norm) + 1:])
 
 excluded_dirs = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"}
 
@@ -702,13 +782,23 @@ def is_excluded(rel):
     r = norm_rel(rel)
     if not r:
         return True
-    if tasks_rel and r == tasks_rel:
+    if tasks_rel and path_eq(r, tasks_rel):
         return True
-    if checklists_rel and (r == checklists_rel or r.startswith(checklists_rel + "/")):
+    if checklists_rel and (path_eq(r, checklists_rel) or path_starts(r, checklists_rel + "/")):
         return True
-    if r in (".specify/.autoloop-state.json", ".specify/.team-implement-state.json"):
+    if impact_report_rel and path_eq(r, impact_report_rel):
         return True
-    if r == ".specify/.worktrees" or r.startswith(".specify/.worktrees/"):
+    if graph_context_rel and path_eq(r, graph_context_rel):
+        return True
+    if path_eq(r, ".specify/discussions/graph-context-latest.md"):
+        return True
+    if path_eq(r, "graphify-out") or path_starts(r, "graphify-out/"):
+        return True
+    if graph_out_rel and (path_eq(r, graph_out_rel) or path_starts(r, graph_out_rel + "/")):
+        return True
+    if path_eq(r, ".specify/.autoloop-state.json") or path_eq(r, ".specify/.team-implement-state.json"):
+        return True
+    if path_eq(r, ".specify/.worktrees") or path_starts(r, ".specify/.worktrees/"):
         return True
     if r.lower().endswith(".pyc"):
         return True
@@ -764,7 +854,11 @@ else:
             sub_rel = f"{rel_dir}/{d}" if rel_dir else d
             if d in excluded_dirs:
                 continue
-            if sub_rel == ".specify/.worktrees" or sub_rel.startswith(".specify/.worktrees/"):
+            if path_eq(sub_rel, ".specify/.worktrees") or path_starts(sub_rel, ".specify/.worktrees/"):
+                continue
+            if path_eq(sub_rel, "graphify-out") or path_starts(sub_rel, "graphify-out/"):
+                continue
+            if graph_out_rel and (path_eq(sub_rel, graph_out_rel) or path_starts(sub_rel, graph_out_rel + "/")):
                 continue
             kept.append(d)
         dirnames[:] = kept
@@ -777,6 +871,7 @@ else:
         fp_lines.append(f"FILE|{rel}|{wt_hash}")
 
 fp_hash = hashlib.sha256("\n".join(fp_lines).encode("utf-8")).hexdigest()
+code_tasks_sha256 = hashlib.sha256(f"{fp_hash}|{tasks_sha256}".encode("utf-8")).hexdigest()
 sys.stdout.write(json.dumps({
     "open_task_ids": open_ids,
     "checked_task_ids": checked_ids,
@@ -787,6 +882,8 @@ sys.stdout.write(json.dumps({
     "code_fingerprint": fp_hash,
     "tasks_sha256": tasks_sha256,
     "checklists_sha256": checklists_sha256,
+    "impact_report_sha256": impact_report_sha256,
+    "code_tasks_sha256": code_tasks_sha256,
 }) + "\n")
 PY
     then
@@ -828,6 +925,7 @@ function Initialize-AutoloopState {
         [int]$MaxIterations = 5,
         [int]$RequiredConfirmations = 2,
         [switch]$Fast,
+        [switch]$Graph,
         [switch]$Reset
     )
     if ($Fast) { $RequiredConfirmations = 1 }
@@ -875,11 +973,13 @@ function Initialize-AutoloopState {
             $resumedStatus = if ($keepConfirm) { 'awaiting_confirmation' } else { 'running' }
             $resumedClean = if ($keepConfirm -and $null -ne $existing.consecutive_clean_audits) { [int]$existing.consecutive_clean_audits } else { 0 }
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
+            $resumedGraph = ([bool]$Graph) -or ($null -ne $existing.graph_enabled -and [bool]$existing.graph_enabled)
             $resumed = [ordered]@{
-                version                    = '1.6.0'
+                version                    = '1.6.1'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
+                graph_enabled              = $resumedGraph
                 max_iterations             = $MaxIterations
                 required_confirmations     = $RequiredConfirmations
                 consecutive_clean_audits   = $resumedClean
@@ -897,10 +997,11 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.6.0'
+        version                    = '1.6.1'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
+        graph_enabled              = [bool]$Graph
         max_iterations             = $MaxIterations
         required_confirmations     = $RequiredConfirmations
         consecutive_clean_audits   = 0
@@ -1057,11 +1158,13 @@ function Step-AutoloopState {
     }
 
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $graphEnabled = if ($null -ne $st.graph_enabled) { [bool]$st.graph_enabled } else { $false }
     $updated = [ordered]@{
-        version                    = '1.6.0'
+        version                    = '1.6.1'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
+        graph_enabled              = $graphEnabled
         max_iterations             = $maxIter
         required_confirmations     = $reqConf
         consecutive_clean_audits   = $newClean
@@ -1084,15 +1187,17 @@ function Step-AutoloopState {
 autoloop_init_state() {
   local reset_flag=0
   local fast_flag=0
+  local graph_flag=0
   local pos_args=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reset) reset_flag=1; shift ;;
       --fast) fast_flag=1; shift ;;
+      --graph) graph_flag=1; shift ;;
       *) pos_args+=("$1"); shift ;;
     esac
   done
-  local state_path="${pos_args[0]:?Usage: autoloop_init_state <state_path> <feature_dir> <tasks_file> [impl_mode] [max_iterations] [required_confirmations] [--fast] [--reset]}"
+  local state_path="${pos_args[0]:?Usage: autoloop_init_state <state_path> <feature_dir> <tasks_file> [impl_mode] [max_iterations] [required_confirmations] [--fast] [--graph] [--reset]}"
   local feature_dir="${pos_args[1]:?Missing feature_dir}"
   local tasks_file="${pos_args[2]:?Missing tasks_file}"
   local impl_mode="${pos_args[3]:-single}"
@@ -1129,10 +1234,10 @@ autoloop_init_state() {
   fi
 
   if [ "$rt" = "node" ]; then
-    if ! node - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" <<'JS'
+    if ! node - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" "$graph_flag" <<'JS'
 const fs = require("fs");
 const path = require("path");
-const [sp, featIn, tasksIn, mode, maxStr, reqStr, resetStr] = process.argv.slice(2);
+const [sp, featIn, tasksIn, mode, maxStr, reqStr, resetStr, graphStr] = process.argv.slice(2);
 if (mode !== "single" && mode !== "team") {
   console.error(`Invalid impl_mode: ${mode}`);
   process.exit(1);
@@ -1148,6 +1253,7 @@ if (!/^[0-9]+$/.test(reqStr) || parseInt(reqStr, 10) < 1) {
 const maxIter = parseInt(maxStr, 10);
 const reqConf = parseInt(reqStr, 10);
 const reset = resetStr === "1";
+const graphEnabled = graphStr === "1";
 const normRel = (p) => {
   let n = String(p || "").replace(/\\/g, "/");
   while (n.startsWith("./")) n = n.slice(2);
@@ -1179,10 +1285,11 @@ if (fs.existsSync(sp) && !reset) {
     }
     const keepConfirm = exStatus === "awaiting_confirmation";
     const resumed = {
-      version: "1.6.0",
+      version: "1.6.1",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
+      graph_enabled: graphEnabled || Boolean(ex.graph_enabled),
       max_iterations: maxIter,
       required_confirmations: reqConf,
       consecutive_clean_audits: keepConfirm ? (parseInt(ex.consecutive_clean_audits, 10) || 0) : 0,
@@ -1200,10 +1307,11 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.6.0",
+  version: "1.6.1",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
+  graph_enabled: graphEnabled,
   max_iterations: maxIter,
   required_confirmations: reqConf,
   consecutive_clean_audits: 0,
@@ -1221,10 +1329,10 @@ JS
       return 1
     fi
   else
-    if ! "$rt" - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" <<'PY'
+    if ! "$rt" - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" "$graph_flag" <<'PY'
 import datetime, json, os, sys
 
-sp, feat_in, tasks_in, mode, max_str, req_str, reset_str = sys.argv[1:8]
+sp, feat_in, tasks_in, mode, max_str, req_str, reset_str, graph_str = sys.argv[1:9]
 if mode not in ("single", "team"):
     sys.stderr.write(f"Invalid impl_mode: {mode}\n")
     sys.exit(1)
@@ -1237,6 +1345,7 @@ if not req_str.isdigit() or int(req_str) < 1:
 max_iter = int(max_str)
 req_conf = int(req_str)
 reset = (reset_str == "1")
+graph_enabled = (graph_str == "1")
 
 def norm_rel(p):
     n = str(p or "").replace("\\", "/")
@@ -1265,10 +1374,11 @@ if os.path.isfile(sp) and not reset:
             cur_iter = max_hist_iter + 1
         keep_confirm = (ex_status == "awaiting_confirmation")
         resumed = {
-            "version": "1.6.0",
+            "version": "1.6.1",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
+            "graph_enabled": bool(graph_enabled or ex.get("graph_enabled")),
             "max_iterations": max_iter,
             "required_confirmations": req_conf,
             "consecutive_clean_audits": int(ex.get("consecutive_clean_audits") or 0) if keep_confirm else 0,
@@ -1286,10 +1396,11 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.6.0",
+    "version": "1.6.1",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
+    "graph_enabled": graph_enabled,
     "max_iterations": max_iter,
     "required_confirmations": req_conf,
     "consecutive_clean_audits": 0,
@@ -1466,10 +1577,11 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.6.0",
+  version: "1.6.1",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
+  graph_enabled: Boolean(st.graph_enabled),
   max_iterations: maxIter,
   required_confirmations: reqConf,
   consecutive_clean_audits: newClean,
@@ -1603,10 +1715,11 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.6.0",
+    "version": "1.6.1",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
+    "graph_enabled": bool(st.get("graph_enabled")),
     "max_iterations": max_iter,
     "required_confirmations": req_conf,
     "consecutive_clean_audits": new_clean,
@@ -1621,6 +1734,634 @@ with open(sp, "w", encoding="utf-8", newline="\n") as fh:
     json.dump(updated, fh, indent=2)
     fh.write("\n")
 sys.stdout.write(decision + "\n")
+PY
+    then
+      return 1
+    fi
+  fi
+}
+```
+
+---
+
+### 4.1 Zero-Token Graph Impact Cache & Stamp Helpers (`--graph` / Auto-Detect)
+
+Used strictly **before Phase A** (never inside Phase B `speckit-converge-auditor` or Phase A `speckit-reviewer` snapshot windows) when `graph_enabled == true`:
+- **Team-Implement Crash/Resume Isolation**: When `impl_mode == "team"` and `.specify/.team-implement-state.json` exists for the active `FEATURE_DIR` with any uncompleted/resumable wave (`status` in `"dispatched"`, `"integrated"`, `"verified"`), **defer/skip** overwriting `<FEATURE_DIR>/impact-report.md` until resuming waves reach `"completed"` so `Resolve-WaveVerifiedResume` (`Get-WaveReviewSnapshot -ExcludeTasks`) is never invalidated.
+- **Loop `2+` Gating**: On Iteration `1`, run `impact` when `open_count > 0` and `code_tasks_sha256` misses or `impact-report.md` is absent; on Iterations `2+`, re-run `impact` **only** when `impl_mode == "team"` AND `open_parallel_count >= 2` AND hash mismatches.
+
+#### PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible — `Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash`)
+
+```powershell
+function Get-AutoloopGraphImpactDecision {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TasksPath,
+        [string]$RepoRoot = (Get-Location).ProviderPath,
+        [ValidateSet('single', 'team')][string]$ImplMode = 'single',
+        [int]$CurrentIteration = 1,
+        [ValidateSet('running', 'awaiting_confirmation')][string]$Status = 'running',
+        [switch]$AsJson
+    )
+    if ($CurrentIteration -lt 1) { throw "CurrentIteration must be >= 1 (got $CurrentIteration)" }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $ws = Get-AutoloopWorkspaceStatus -TasksPath $TasksPath -RepoRoot $RepoRoot
+    $rootFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepoRoot)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $gitCheck = (git -C $rootFull rev-parse --is-inside-work-tree 2>$null)
+        $isGit = ($LASTEXITCODE -eq 0 -and ($gitCheck -join '').Trim() -eq 'true')
+        $baseDir = if ($isGit) {
+            [System.IO.Path]::GetFullPath((git -C $rootFull rev-parse --show-toplevel 2>$null).Trim())
+        } else {
+            $rootFull
+        }
+    } finally { $ErrorActionPreference = $prevEap }
+
+    $tasksFull = if ([System.IO.Path]::IsPathRooted($TasksPath)) {
+        [System.IO.Path]::GetFullPath($TasksPath)
+    } else {
+        [System.IO.Path]::GetFullPath((Join-Path $baseDir $TasksPath))
+    }
+    $tasksParent = Split-Path -Parent $tasksFull
+    $impactReportFull = if ($tasksParent) { Join-Path $tasksParent 'impact-report.md' } else { Join-Path $baseDir 'impact-report.md' }
+    $impactReportNorm = $impactReportFull.Replace('\', '/')
+
+    $rawTasks = [System.IO.File]::ReadAllText($tasksFull, $utf8NoBom)
+    if ($rawTasks.Length -gt 0 -and $rawTasks[0] -eq [char]0xFEFF) { $rawTasks = $rawTasks.Substring(1) }
+    $openParallelCount = 0
+    foreach ($line in ($rawTasks -split "`r?`n")) {
+        if ($line -cmatch '^\s*-\s*\[\s*\]\s+(?:.*\s)?\[P\](?:\s|$)') {
+            $openParallelCount++
+        }
+    }
+
+    $impactExists = Test-Path -LiteralPath $impactReportFull -PathType Leaf
+    $recordedHash = $null
+    if ($impactExists) {
+        $rawImp = [System.IO.File]::ReadAllText($impactReportFull, $utf8NoBom)
+        if ($rawImp.Length -gt 0 -and $rawImp[0] -eq [char]0xFEFF) { $rawImp = $rawImp.Substring(1) }
+        $hm = [regex]::Match($rawImp, '(?im)^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b')
+        if ($hm.Success) {
+            $recordedHash = $hm.Groups[1].Value.ToLowerInvariant()
+        }
+    }
+
+    $currentHash = [string]$ws.code_tasks_sha256
+    $openCount = [int]$ws.open_count
+    $shouldRun = $false
+    $action = 'skip_loop2_gate'
+
+    if ($Status -ceq 'awaiting_confirmation') {
+        $shouldRun = $false
+        $action = 'skip_confirmation'
+    } elseif ($CurrentIteration -eq 1) {
+        if ($openCount -eq 0) {
+            $shouldRun = $false
+            $action = 'skip_no_open_tasks'
+        } elseif ($impactExists -and ($null -ne $recordedHash) -and ($recordedHash -ceq $currentHash)) {
+            $shouldRun = $false
+            $action = 'reuse'
+        } else {
+            $shouldRun = $true
+            $action = 'run_impact'
+        }
+    } else {
+        if (($ImplMode -cne 'team') -or ($openParallelCount -lt 2)) {
+            $shouldRun = $false
+            $action = 'skip_loop2_gate'
+        } elseif ($impactExists -and ($null -ne $recordedHash) -and ($recordedHash -ceq $currentHash)) {
+            $shouldRun = $false
+            $action = 'reuse'
+        } else {
+            $shouldRun = $true
+            $action = 'run_impact'
+        }
+    }
+
+    $result = [ordered]@{
+        should_run          = $shouldRun
+        action              = $action
+        current_hash        = $currentHash
+        recorded_hash       = $recordedHash
+        open_count          = $openCount
+        open_parallel_count = $openParallelCount
+        impact_report_path  = $impactReportNorm
+    }
+    if ($AsJson) {
+        $json = $result | ConvertTo-Json -Depth 5 -Compress
+        return [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+    }
+    return [pscustomobject]$result
+}
+
+function Set-AutoloopImpactReportHash {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ImpactReportPath,
+        [Parameter(Mandatory = $true)][string]$CodeTasksSha256,
+        [switch]$AsJson
+    )
+    if ($CodeTasksSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw "INVALID_SHA256: CodeTasksSha256 must be a 64-character hex string (got '$CodeTasksSha256')"
+    }
+    $hex = $CodeTasksSha256.ToLowerInvariant()
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $impFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ImpactReportPath)
+    $impNorm = $impFull.Replace('\', '/')
+
+    if (-not (Test-Path -LiteralPath $impFull -PathType Leaf)) {
+        $miss = [ordered]@{
+            stamped            = $false
+            impact_report_path = $impNorm
+            code_tasks_sha256  = $hex
+        }
+        if ($AsJson) {
+            $json = $miss | ConvertTo-Json -Depth 5 -Compress
+            return [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+        }
+        return [pscustomobject]$miss
+    }
+
+    $raw = [System.IO.File]::ReadAllText($impFull, $utf8NoBom)
+    if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
+    $norm = ($raw -replace "`r`n", "`n") -replace "`r", "`n"
+    if ($norm.EndsWith("`n", [System.StringComparison]::Ordinal)) {
+        $norm = $norm.Substring(0, $norm.Length - 1)
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    if ($norm.Length -gt 0) {
+        foreach ($ln in ($norm -split "`n")) { $lines.Add($ln) }
+    }
+
+    $hashLine = "- **Code + Tasks SHA-256**: $hex"
+    $existingIdxs = New-Object System.Collections.Generic.List[int]
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '(?i)^-\s*\*\*Code \+ Tasks SHA-256\*\*:') {
+            $existingIdxs.Add($i)
+        }
+    }
+    if ($existingIdxs.Count -gt 0) {
+        $lines[$existingIdxs[0]] = $hashLine
+        for ($k = $existingIdxs.Count - 1; $k -ge 1; $k--) {
+            $lines.RemoveAt($existingIdxs[$k])
+        }
+    } else {
+        $targetIdx = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '(?i)^-\s*\*\*Target Files\*\*:') { $targetIdx = $i; break }
+        }
+        if ($targetIdx -ge 0) {
+            $lines.Insert($targetIdx + 1, $hashLine)
+        } else {
+            $snapIdx = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '(?i)^##\s+Snapshot & Scope Metadata\s*$') { $snapIdx = $i; break }
+            }
+            if ($snapIdx -ge 0) {
+                if (($snapIdx + 1 -lt $lines.Count) -and [string]::IsNullOrWhiteSpace($lines[$snapIdx + 1])) {
+                    $lines.Insert($snapIdx + 2, $hashLine)
+                } elseif ($snapIdx + 1 -lt $lines.Count) {
+                    $lines.Insert($snapIdx + 1, $hashLine)
+                } else {
+                    $lines.Add('')
+                    $lines.Add($hashLine)
+                }
+            } else {
+                $hIdx = -1
+                for ($i = 0; $i -lt $lines.Count; $i++) {
+                    if ($lines[$i] -match '^#\s+') { $hIdx = $i; break }
+                }
+                if ($hIdx -ge 0) {
+                    $ins = New-Object System.Collections.Generic.List[string]
+                    if (($hIdx + 1 -lt $lines.Count) -and [string]::IsNullOrWhiteSpace($lines[$hIdx + 1])) {
+                        $ins.Add('## Snapshot & Scope Metadata')
+                        $ins.Add('')
+                        $ins.Add($hashLine)
+                        if (($hIdx + 2 -lt $lines.Count) -and (-not [string]::IsNullOrWhiteSpace($lines[$hIdx + 2]))) {
+                            $ins.Add('')
+                        }
+                        $lines.InsertRange($hIdx + 2, [string[]]$ins.ToArray())
+                    } else {
+                        $ins.Add('')
+                        $ins.Add('## Snapshot & Scope Metadata')
+                        $ins.Add('')
+                        $ins.Add($hashLine)
+                        if (($hIdx + 1 -lt $lines.Count) -and (-not [string]::IsNullOrWhiteSpace($lines[$hIdx + 1]))) {
+                            $ins.Add('')
+                        }
+                        $lines.InsertRange($hIdx + 1, [string[]]$ins.ToArray())
+                    }
+                } else {
+                    if (($lines.Count -gt 0) -and (-not [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1]))) {
+                        $lines.Add('')
+                    }
+                    $lines.Add('## Snapshot & Scope Metadata')
+                    $lines.Add('')
+                    $lines.Add($hashLine)
+                }
+            }
+        }
+    }
+
+    $outText = ($lines.ToArray() -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($impFull, $outText, $utf8NoBom)
+    $ok = [ordered]@{
+        stamped            = $true
+        impact_report_path = $impNorm
+        code_tasks_sha256  = $hex
+    }
+    if ($AsJson) {
+        $json = $ok | ConvertTo-Json -Depth 5 -Compress
+        return [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+    }
+    return [pscustomobject]$ok
+}
+```
+
+#### Bash (`autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash` — Python 3 or Node fallback)
+
+```bash
+autoloop_graph_impact_decision() {
+  local tasks_path="${1:?Usage: autoloop_graph_impact_decision <tasks_path> [repo_root] [impl_mode] [current_iteration] [status]}"
+  local repo_root="${2:-$(pwd)}"
+  local impl_mode="${3:-single}"
+  local current_iteration="${4:-1}"
+  local status="${5:-running}"
+
+  if [ "$impl_mode" != "single" ] && [ "$impl_mode" != "team" ]; then
+    echo "Invalid impl_mode: $impl_mode" >&2
+    return 1
+  fi
+  case "$current_iteration" in
+    ''|*[!0-9]*) echo "CurrentIteration must be >= 1 (got $current_iteration)" >&2; return 1 ;;
+  esac
+  if [ "$current_iteration" -lt 1 ]; then
+    echo "CurrentIteration must be >= 1 (got $current_iteration)" >&2
+    return 1
+  fi
+
+  local ws_json
+  ws_json="$(autoloop_workspace_status "$tasks_path" "$repo_root")" || return 1
+
+  local rt="" rt_is_win=0
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
+    rt="python3"
+    if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
+    rt="python"
+    if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    rt="node"
+    if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform==="win32"?0:1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  else
+    echo "Error: python3, python, or node is required for autoloop_graph_impact_decision." >&2
+    return 1
+  fi
+
+  local tasks_arg="$tasks_path" root_arg="$repo_root"
+  if [ "$rt_is_win" -eq 1 ]; then
+    tasks_arg="$(cygpath -w "$tasks_path")"
+    root_arg="$(cygpath -w "$repo_root")"
+  fi
+
+  if [ "$rt" = "node" ]; then
+    if ! node - "$ws_json" "$tasks_arg" "$root_arg" "$impl_mode" "$current_iteration" "$status" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const cp = require("child_process");
+
+const [wsRaw, tasksIn, rootIn, implMode, iterStr, status] = process.argv.slice(2);
+const ws = JSON.parse(wsRaw);
+const curIter = parseInt(iterStr, 10);
+const runGit = (cwd, args) => {
+  const res = cp.spawnSync("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 16 * 1024 * 1024 });
+  return { code: res.status === null ? 1 : res.status, buf: res.stdout || Buffer.alloc(0) };
+};
+const rootFull = path.resolve(rootIn);
+const gitCheck = runGit(rootFull, ["rev-parse", "--is-inside-work-tree"]);
+const isGit = gitCheck.code === 0 && gitCheck.buf.toString("utf8").trim() === "true";
+const baseDir = isGit ? path.resolve(runGit(rootFull, ["rev-parse", "--show-toplevel"]).buf.toString("utf8").trim()) : rootFull;
+const tasksFull = path.isAbsolute(tasksIn) ? path.resolve(tasksIn) : path.resolve(baseDir, tasksIn);
+const impactReportFull = path.join(path.dirname(tasksFull), "impact-report.md");
+const impactReportNorm = impactReportFull.replace(/\\/g, "/");
+
+const rawTasks = fs.readFileSync(tasksFull, "utf8").replace(/^\uFEFF/, "");
+let openParallelCount = 0;
+for (const line of rawTasks.split(/\r?\n/)) {
+  if (/^\s*-\s*\[\s*\]\s+(?:.*\s)?\[P\](?:\s|$)/.test(line)) {
+    openParallelCount++;
+  }
+}
+
+const impactExists = fs.existsSync(impactReportFull) && fs.statSync(impactReportFull).isFile();
+let recordedHash = null;
+if (impactExists) {
+  const rawImp = fs.readFileSync(impactReportFull, "utf8").replace(/^\uFEFF/, "");
+  const m = rawImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im);
+  if (m) recordedHash = m[1].toLowerCase();
+}
+
+const currentHash = String(ws.code_tasks_sha256);
+const openCount = Number(ws.open_count) || 0;
+let shouldRun = false;
+let action = "skip_loop2_gate";
+
+if (status === "awaiting_confirmation") {
+  shouldRun = false;
+  action = "skip_confirmation";
+} else if (curIter === 1) {
+  if (openCount === 0) {
+    shouldRun = false;
+    action = "skip_no_open_tasks";
+  } else if (impactExists && recordedHash !== null && recordedHash === currentHash) {
+    shouldRun = false;
+    action = "reuse";
+  } else {
+    shouldRun = true;
+    action = "run_impact";
+  }
+} else {
+  if (implMode !== "team" || openParallelCount < 2) {
+    shouldRun = false;
+    action = "skip_loop2_gate";
+  } else if (impactExists && recordedHash !== null && recordedHash === currentHash) {
+    shouldRun = false;
+    action = "reuse";
+  } else {
+    shouldRun = true;
+    action = "run_impact";
+  }
+}
+
+process.stdout.write(JSON.stringify({
+  should_run: shouldRun,
+  action,
+  current_hash: currentHash,
+  recorded_hash: recordedHash,
+  open_count: openCount,
+  open_parallel_count: openParallelCount,
+  impact_report_path: impactReportNorm,
+}) + "\n");
+JS
+    then
+      return 1
+    fi
+  else
+    if ! "$rt" - "$ws_json" "$tasks_arg" "$root_arg" "$impl_mode" "$current_iteration" "$status" <<'PY'
+import json, os, re, subprocess, sys
+
+ws_raw, tasks_in, root_in, impl_mode, iter_str, status = sys.argv[1:7]
+ws = json.loads(ws_raw)
+cur_iter = int(iter_str)
+
+def run_git(cwd, args):
+    p = subprocess.run(["git", "-C", cwd] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return p.returncode, p.stdout
+
+root_full = os.path.abspath(root_in)
+rc, out = run_git(root_full, ["rev-parse", "--is-inside-work-tree"])
+is_git = (rc == 0 and out.decode("utf-8", errors="replace").strip() == "true")
+if is_git:
+    _, top_out = run_git(root_full, ["rev-parse", "--show-toplevel"])
+    base_dir = os.path.abspath(top_out.decode("utf-8", errors="replace").strip())
+else:
+    base_dir = root_full
+
+tasks_full = os.path.abspath(tasks_in) if os.path.isabs(tasks_in) else os.path.abspath(os.path.join(base_dir, tasks_in))
+impact_report_full = os.path.join(os.path.dirname(tasks_full), "impact-report.md")
+impact_report_norm = impact_report_full.replace("\\", "/")
+
+with open(tasks_full, "r", encoding="utf-8-sig") as fh:
+    raw_tasks = fh.read()
+open_parallel_count = 0
+for line in re.split(r"\r?\n", raw_tasks):
+    if re.match(r"^\s*-\s*\[\s*\]\s+(?:.*\s)?\[P\](?:\s|$)", line):
+        open_parallel_count += 1
+
+impact_exists = os.path.isfile(impact_report_full)
+recorded_hash = None
+if impact_exists:
+    with open(impact_report_full, "r", encoding="utf-8-sig") as fh:
+        raw_imp = fh.read()
+    m = re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", raw_imp, re.I | re.M)
+    if m:
+        recorded_hash = m.group(1).lower()
+
+current_hash = str(ws["code_tasks_sha256"])
+open_count = int(ws["open_count"])
+should_run = False
+action = "skip_loop2_gate"
+
+if status == "awaiting_confirmation":
+    should_run = False
+    action = "skip_confirmation"
+elif cur_iter == 1:
+    if open_count == 0:
+        should_run = False
+        action = "skip_no_open_tasks"
+    elif impact_exists and recorded_hash is not None and recorded_hash == current_hash:
+        should_run = False
+        action = "reuse"
+    else:
+        should_run = True
+        action = "run_impact"
+else:
+    if impl_mode != "team" or open_parallel_count < 2:
+        should_run = False
+        action = "skip_loop2_gate"
+    elif impact_exists and recorded_hash is not None and recorded_hash == current_hash:
+        should_run = False
+        action = "reuse"
+    else:
+        should_run = True
+        action = "run_impact"
+
+sys.stdout.write(json.dumps({
+    "should_run": should_run,
+    "action": action,
+    "current_hash": current_hash,
+    "recorded_hash": recorded_hash,
+    "open_count": open_count,
+    "open_parallel_count": open_parallel_count,
+    "impact_report_path": impact_report_norm,
+}) + "\n")
+PY
+    then
+      return 1
+    fi
+  fi
+}
+
+autoloop_stamp_impact_hash() {
+  local impact_report_path="${1:?Usage: autoloop_stamp_impact_hash <impact_report_path> <code_tasks_sha256>}"
+  local code_tasks_sha256="${2:?Missing code_tasks_sha256}"
+
+  local rt="" rt_is_win=0
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
+    rt="python3"
+    if command -v cygpath >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0]>=3 else 1)' >/dev/null 2>&1; then
+    rt="python"
+    if command -v cygpath >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    rt="node"
+    if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform==="win32"?0:1)' >/dev/null 2>&1; then
+      rt_is_win=1
+    fi
+  else
+    echo "Error: python3, python, or node is required for autoloop_stamp_impact_hash." >&2
+    return 1
+  fi
+
+  local imp_arg="$impact_report_path"
+  if [ "$rt_is_win" -eq 1 ]; then
+    imp_arg="$(cygpath -w "$impact_report_path")"
+  fi
+
+  if [ "$rt" = "node" ]; then
+    if ! node - "$imp_arg" "$code_tasks_sha256" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [impIn, shaIn] = process.argv.slice(2);
+if (!/^[0-9a-fA-F]{64}$/.test(shaIn)) {
+  console.error(`INVALID_SHA256: CodeTasksSha256 must be a 64-character hex string (got '${shaIn}')`);
+  process.exit(1);
+}
+const hex = shaIn.toLowerCase();
+const impFull = path.resolve(impIn);
+const impNorm = impFull.replace(/\\/g, "/");
+if (!fs.existsSync(impFull) || !fs.statSync(impFull).isFile()) {
+  process.stdout.write(JSON.stringify({ stamped: false, impact_report_path: impNorm, code_tasks_sha256: hex }) + "\n");
+  process.exit(0);
+}
+let norm = fs.readFileSync(impFull, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+if (norm.endsWith("\n")) norm = norm.slice(0, -1);
+const lines = norm.length > 0 ? norm.split("\n") : [];
+const hashLine = `- **Code + Tasks SHA-256**: ${hex}`;
+
+const existingIdxs = [];
+for (let i = 0; i < lines.length; i++) {
+  if (/^-\s*\*\*Code \+ Tasks SHA-256\*\*:/i.test(lines[i])) existingIdxs.push(i);
+}
+if (existingIdxs.length > 0) {
+  lines[existingIdxs[0]] = hashLine;
+  for (let k = existingIdxs.length - 1; k >= 1; k--) lines.splice(existingIdxs[k], 1);
+} else {
+  const targetIdx = lines.findIndex((ln) => /^-\s*\*\*Target Files\*\*:/i.test(ln));
+  if (targetIdx >= 0) {
+    lines.splice(targetIdx + 1, 0, hashLine);
+  } else {
+    const snapIdx = lines.findIndex((ln) => /^##\s+Snapshot & Scope Metadata\s*$/i.test(ln));
+    if (snapIdx >= 0) {
+      if (snapIdx + 1 < lines.length && lines[snapIdx + 1].trim() === "") {
+        lines.splice(snapIdx + 2, 0, hashLine);
+      } else if (snapIdx + 1 < lines.length) {
+        lines.splice(snapIdx + 1, 0, hashLine);
+      } else {
+        lines.push("", hashLine);
+      }
+    } else {
+      const hIdx = lines.findIndex((ln) => /^#\s+/.test(ln));
+      if (hIdx >= 0) {
+        const ins = [];
+        if (hIdx + 1 < lines.length && lines[hIdx + 1].trim() === "") {
+          ins.push("## Snapshot & Scope Metadata", "", hashLine);
+          if (hIdx + 2 < lines.length && lines[hIdx + 2].trim() !== "") ins.push("");
+          lines.splice(hIdx + 2, 0, ...ins);
+        } else {
+          ins.push("", "## Snapshot & Scope Metadata", "", hashLine);
+          if (hIdx + 1 < lines.length && lines[hIdx + 1].trim() !== "") ins.push("");
+          lines.splice(hIdx + 1, 0, ...ins);
+        }
+      } else {
+        if (lines.length > 0 && lines[lines.length - 1].trim() !== "") lines.push("");
+        lines.push("## Snapshot & Scope Metadata", "", hashLine);
+      }
+    }
+  }
+}
+fs.writeFileSync(impFull, lines.join("\n") + "\n", "utf8");
+process.stdout.write(JSON.stringify({ stamped: true, impact_report_path: impNorm, code_tasks_sha256: hex }) + "\n");
+JS
+    then
+      return 1
+    fi
+  else
+    if ! "$rt" - "$imp_arg" "$code_tasks_sha256" <<'PY'
+import json, os, re, sys
+
+imp_in, sha_in = sys.argv[1:3]
+if not re.match(r"^[0-9a-fA-F]{64}$", sha_in):
+    sys.stderr.write(f"INVALID_SHA256: CodeTasksSha256 must be a 64-character hex string (got '{sha_in}')\n")
+    sys.exit(1)
+hex_val = sha_in.lower()
+imp_full = os.path.abspath(imp_in)
+imp_norm = imp_full.replace("\\", "/")
+if not os.path.isfile(imp_full):
+    sys.stdout.write(json.dumps({"stamped": False, "impact_report_path": imp_norm, "code_tasks_sha256": hex_val}) + "\n")
+    sys.exit(0)
+
+with open(imp_full, "r", encoding="utf-8-sig") as fh:
+    raw = fh.read()
+norm = raw.replace("\r\n", "\n").replace("\r", "\n")
+if norm.endswith("\n"):
+    norm = norm[:-1]
+lines = norm.split("\n") if norm else []
+hash_line = f"- **Code + Tasks SHA-256**: {hex_val}"
+
+existing_idxs = [i for i, ln in enumerate(lines) if re.match(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:", ln, re.I)]
+if existing_idxs:
+    lines[existing_idxs[0]] = hash_line
+    for k in reversed(existing_idxs[1:]):
+        del lines[k]
+else:
+    target_idx = next((i for i, ln in enumerate(lines) if re.match(r"^-\s*\*\*Target Files\*\*:", ln, re.I)), -1)
+    if target_idx >= 0:
+        lines.insert(target_idx + 1, hash_line)
+    else:
+        snap_idx = next((i for i, ln in enumerate(lines) if re.match(r"^##\s+Snapshot & Scope Metadata\s*$", ln, re.I)), -1)
+        if snap_idx >= 0:
+            if snap_idx + 1 < len(lines) and lines[snap_idx + 1].strip() == "":
+                lines.insert(snap_idx + 2, hash_line)
+            elif snap_idx + 1 < len(lines):
+                lines.insert(snap_idx + 1, hash_line)
+            else:
+                lines.extend(["", hash_line])
+        else:
+            h_idx = next((i for i, ln in enumerate(lines) if re.match(r"^#\s+", ln)), -1)
+            if h_idx >= 0:
+                ins = []
+                if h_idx + 1 < len(lines) and lines[h_idx + 1].strip() == "":
+                    ins.extend(["## Snapshot & Scope Metadata", "", hash_line])
+                    if h_idx + 2 < len(lines) and lines[h_idx + 2].strip() != "":
+                        ins.append("")
+                    lines[h_idx + 2:h_idx + 2] = ins
+                else:
+                    ins.extend(["", "## Snapshot & Scope Metadata", "", hash_line])
+                    if h_idx + 1 < len(lines) and lines[h_idx + 1].strip() != "":
+                        ins.append("")
+                    lines[h_idx + 1:h_idx + 1] = ins
+            else:
+                if lines and lines[-1].strip() != "":
+                    lines.append("")
+                lines.extend(["## Snapshot & Scope Metadata", "", hash_line])
+
+with open(imp_full, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write("\n".join(lines) + "\n")
+sys.stdout.write(json.dumps({"stamped": True, "impact_report_path": imp_norm, "code_tasks_sha256": hex_val}) + "\n")
 PY
     then
       return 1

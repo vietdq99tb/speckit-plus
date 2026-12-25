@@ -1,6 +1,6 @@
-# SpecKit Graph (`v1.6.0`) — Optional Code-Graph Intelligence Addon
+# SpecKit Graph (`v1.6.1`) — Optional Code-Graph Intelligence Addon
 
-**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.0`)** built on top of Spec Kit `v1.5.0`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
+**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.1`)** built on top of Spec Kit `v1.5.0`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
 
 ---
 
@@ -34,6 +34,17 @@ When invoked without an explicit mode (`/speckit-graph`), Smart Auto-Select insp
 | **`scout`** | Neither `plan.md` nor `tasks.md` exists yet | Writes `<FEATURE_DIR>/graph-context.md` (or `.specify/discussions/graph-context-latest.md` pre-specify) with snapshot/drift metadata, ranked touchpoints, a **Reuse Map**, and prior workspace memory caveats for `/speckit-plan` (never injected into technology-agnostic `spec.md`). |
 | **`impact`** | `plan.md` exists, or `tasks.md` has `>= 1` open `- [ ]` task (or `0` checkboxes) | Writes `<FEATURE_DIR>/impact-report.md` covering unaddressed callers/consumers, missing linked tests, and same-phase **Parallel `[P]` Task Dependency Collisions** so `/speckit-team-implement` sequences coupled `[P]` tasks into consecutive waves. |
 | **`sync`** | `tasks.md` exists with `0` open `- [ ]` tasks and `>= 1` completed `- [X]`/`- [x]` tasks | Extracts 1–5 candidate architectural decisions from `discussion.md` / `plan.md` and asks for explicit user consent before calling `remember` (noting **Memory v2** durable intake queued under **`Memory > Needs review`**) and/or refreshing local `graphify update .`. |
+
+### Project-Level Hooks (`hooks on | off | status`)
+
+Manage Spec Kit `v1.5.0` project hooks in `<REPO_ROOT>/.specify/extensions.yml` without touching any core `SKILL.md` files:
+
+- `/speckit-graph hooks on` — Idempotently enables 3 mandatory (`optional: false`, `condition: null`, `command: speckit.graph`) hooks while preserving all unrelated hooks and top-level keys:
+  - `after_clarify` -> `scout` (`<FEATURE_DIR>/graph-context.md`)
+  - `before_analyze` -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly read-only)
+  - `after_converge` -> `sync` **only** when `✅ Converged` (`0` open `- [ ]` tasks and `>= 1` completed `[x]`/`[X]` task, and deferred until Phase C finalizes when invoked inside `/speckit-autoloop`; never triggers `impact` or `sync` on `tasks_appended` or `open_tasks_pending`).
+- `/speckit-graph hooks off` — Selectively removes only `speckit-graph` entries (`extension: speckit-graph` / `command: speckit.graph`) without creating files when absent or altering unrelated hooks.
+- `/speckit-graph hooks status` — Read-only inspection of current hook state (`on` / `off` / `partial`) and effective Spec Kit `v1.5.0` executability (`active`, `disabled`, `skipped_by_condition`, `missing`).
 
 ### Read-Only `tasks.md` Default vs `--apply` (Bridge Rule 3)
 

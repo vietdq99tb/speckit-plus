@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.0`)
+# SpecKit Graph Protocol Reference (`v1.6.1`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -1271,6 +1271,901 @@ function Update-SpecKitGraphTasks {
         appended_tasks      = @($previewArr)
     }
 }
+
+$script:SpecKitGraphManagedHooks = @(
+    [ordered]@{
+        event       = 'after_clarify'
+        mode        = 'scout'
+        prompt      = 'Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan'
+        description = 'SpecKit Graph scout (graph-context.md)'
+    },
+    [ordered]@{
+        event       = 'before_analyze'
+        mode        = 'impact'
+        prompt      = 'Audit blast radius, missing tests, and [P] wave collisions into impact-report.md (tasks.md read-only)'
+        description = 'SpecKit Graph impact (impact-report.md)'
+    },
+    [ordered]@{
+        event       = 'after_converge'
+        mode        = 'sync'
+        prompt      = 'Run sync ONLY when converged (0 open [ ] tasks and >=1 [x]/[X] task); skip if convergence was not reached'
+        description = 'SpecKit Graph sync (post-converge only)'
+    }
+)
+
+function New-SpecKitGraphCanonicalHookEntry {
+    param([Parameter(Mandatory = $true)]$Spec)
+    $d = New-Object System.Collections.Specialized.OrderedDictionary
+    $d['extension'] = 'speckit-graph'
+    $d['command'] = 'speckit.graph'
+    $d['enabled'] = $true
+    $d['optional'] = $false
+    $d['priority'] = 10
+    $d['prompt'] = [string]$Spec['prompt']
+    $d['description'] = [string]$Spec['description']
+    $d['condition'] = $null
+    return $d
+}
+
+function Test-SpecKitGraphHookEntry {
+    param($Entry)
+    if ($null -eq $Entry -or -not ($Entry -is [System.Collections.IDictionary])) { return $false }
+    $ext = if ($Entry.Contains('extension') -and $null -ne $Entry['extension']) { ([string]$Entry['extension']).Trim() } else { '' }
+    $cmd = if ($Entry.Contains('command') -and $null -ne $Entry['command']) { ([string]$Entry['command']).Trim() } else { '' }
+    return ($ext -eq 'speckit-graph' -or $cmd -eq 'speckit.graph')
+}
+
+function Test-SpecKitGraphYamlSeqLine {
+    param([Parameter(Mandatory = $true)][string]$Content)
+    return ($Content -eq '-' -or $Content.StartsWith('- '))
+}
+
+function Find-SpecKitGraphYamlColon {
+    param([Parameter(Mandatory = $true)][string]$Text)
+    $inSingle = $false
+    $inDouble = $false
+    $escaped = $false
+    $flowDepth = 0
+    $prevWasQuoteClose = $false
+    $len = $Text.Length
+    for ($i = 0; $i -lt $len; $i++) {
+        $c = $Text[$i]
+        if ($inDouble) {
+            if ($escaped) { $escaped = $false }
+            elseif ($c -eq '\') { $escaped = $true }
+            elseif ($c -eq '"') { $inDouble = $false; $prevWasQuoteClose = $true }
+            continue
+        }
+        if ($inSingle) {
+            if ($c -eq "'") {
+                if (($i + 1) -lt $len -and $Text[$i + 1] -eq "'") { $i++ }
+                else { $inSingle = $false; $prevWasQuoteClose = $true }
+            }
+            continue
+        }
+        $atBoundary = ($i -eq 0) -or ($Text[$i - 1] -in @(' ', "`t", ':', '[', '{', ','))
+        if ($c -eq '"' -and $atBoundary) {
+            $inDouble = $true
+            $prevWasQuoteClose = $false
+            continue
+        }
+        if ($c -eq "'" -and $atBoundary) {
+            $inSingle = $true
+            $prevWasQuoteClose = $false
+            continue
+        }
+        if ($c -eq '[' -or $c -eq '{') { $flowDepth++; $prevWasQuoteClose = $false; continue }
+        if ($c -eq ']' -or $c -eq '}') { $flowDepth--; $prevWasQuoteClose = $false; continue }
+        if ($flowDepth -eq 0 -and $c -eq ':') {
+            $nextOk = (($i + 1) -eq $len) -or ($Text[$i + 1] -eq ' ') -or ($Text[$i + 1] -eq "`t") -or $prevWasQuoteClose
+            if ($nextOk) { return $i }
+        }
+        if ($c -ne ' ' -and $c -ne "`t") { $prevWasQuoteClose = $false }
+    }
+    return -1
+}
+
+function ConvertFrom-SpecKitGraphYamlQuoted {
+    param(
+        [Parameter(Mandatory = $true)][string]$Text,
+        [Parameter(Mandatory = $true)][int]$LineNo
+    )
+    $s = $Text.Trim()
+    if ($s.Length -lt 2) { throw "INVALID_EXTENSIONS_YAML: Unclosed quoted string at line $LineNo" }
+    $q = $s[0]
+    if ($q -eq "'") {
+        if ($s[$s.Length - 1] -ne "'") { throw "INVALID_EXTENSIONS_YAML: Unexpected trailing characters after single-quoted string at line $LineNo" }
+        $sb = New-Object System.Text.StringBuilder
+        $i = 1
+        $end = $s.Length - 1
+        while ($i -lt $end) {
+            $c = $s[$i]
+            if ($c -eq "'") {
+                if (($i + 1) -lt $end -and $s[$i + 1] -eq "'") {
+                    [void]$sb.Append("'")
+                    $i += 2
+                    continue
+                }
+                throw "INVALID_EXTENSIONS_YAML: Unexpected trailing characters after single-quoted string at line $LineNo"
+            }
+            [void]$sb.Append($c)
+            $i++
+        }
+        return $sb.ToString()
+    }
+    if ($q -eq '"') {
+        $sb = New-Object System.Text.StringBuilder
+        $i = 1
+        $closed = $false
+        while ($i -lt $s.Length) {
+            $c = $s[$i]
+            if ($c -eq '\') {
+                if (($i + 1) -ge $s.Length) { throw "INVALID_EXTENSIONS_YAML: Unclosed escape in double-quoted string at line $LineNo" }
+                $n = $s[$i + 1]
+                switch ($n) {
+                    '\' { [void]$sb.Append('\') }
+                    '"' { [void]$sb.Append('"') }
+                    '/' { [void]$sb.Append('/') }
+                    'n' { [void]$sb.Append("`n") }
+                    'r' { [void]$sb.Append("`r") }
+                    't' { [void]$sb.Append("`t") }
+                    default { [void]$sb.Append($n) }
+                }
+                $i += 2
+                continue
+            }
+            if ($c -eq '"') {
+                if ($i -ne ($s.Length - 1)) { throw "INVALID_EXTENSIONS_YAML: Unexpected trailing characters after double-quoted string at line $LineNo" }
+                $closed = $true
+                break
+            }
+            [void]$sb.Append($c)
+            $i++
+        }
+        if (-not $closed) { throw "INVALID_EXTENSIONS_YAML: Unclosed double-quoted string at line $LineNo" }
+        return $sb.ToString()
+    }
+    return $s
+}
+
+function Split-SpecKitGraphYamlFlow {
+    param(
+        [Parameter(Mandatory = $true)][string]$Inner,
+        [Parameter(Mandatory = $true)][int]$LineNo
+    )
+    $parts = New-Object System.Collections.Generic.List[string]
+    $inSingle = $false
+    $inDouble = $false
+    $escaped = $false
+    $depth = 0
+    $start = 0
+    for ($i = 0; $i -lt $Inner.Length; $i++) {
+        $c = $Inner[$i]
+        if ($inDouble) {
+            if ($escaped) { $escaped = $false }
+            elseif ($c -eq '\') { $escaped = $true }
+            elseif ($c -eq '"') { $inDouble = $false }
+            continue
+        }
+        if ($inSingle) {
+            if ($c -eq "'") {
+                if (($i + 1) -lt $Inner.Length -and $Inner[$i + 1] -eq "'") { $i++ }
+                else { $inSingle = $false }
+            }
+            continue
+        }
+        $atBoundary = ($i -eq 0) -or ($Inner[$i - 1] -in @(' ', "`t", ':', '[', '{', ','))
+        if ($c -eq '"' -and $atBoundary) { $inDouble = $true; continue }
+        if ($c -eq "'" -and $atBoundary) { $inSingle = $true; continue }
+        if ($c -eq '[' -or $c -eq '{') { $depth++; continue }
+        if ($c -eq ']' -or $c -eq '}') {
+            $depth--
+            if ($depth -lt 0) { throw "INVALID_EXTENSIONS_YAML: Unmatched closing bracket in flow collection at line $LineNo" }
+            continue
+        }
+        if ($depth -eq 0 -and $c -eq ',') {
+            $seg = $Inner.Substring($start, $i - $start).Trim()
+            if ([string]::IsNullOrEmpty($seg)) { throw "INVALID_EXTENSIONS_YAML: Empty element in flow collection at line $LineNo" }
+            $parts.Add($seg)
+            $start = $i + 1
+        }
+    }
+    if ($inSingle -or $inDouble -or $depth -ne 0) {
+        throw "INVALID_EXTENSIONS_YAML: Unclosed flow collection at line $LineNo"
+    }
+    $tail = $Inner.Substring($start).Trim()
+    if ([string]::IsNullOrEmpty($tail)) { throw "INVALID_EXTENSIONS_YAML: Trailing comma in flow collection at line $LineNo" }
+    $parts.Add($tail)
+    return [pscustomobject]@{ items = @($parts.ToArray()) }
+}
+
+function ConvertFrom-SpecKitGraphYamlKey {
+    param(
+        [Parameter(Mandatory = $true)][string]$RawKey,
+        [Parameter(Mandatory = $true)][int]$LineNo
+    )
+    $s = $RawKey.Trim()
+    if ([string]::IsNullOrEmpty($s)) { throw "INVALID_EXTENSIONS_YAML: Empty mapping key at line $LineNo" }
+    if ($s[0] -eq "'" -or $s[0] -eq '"') {
+        return [string](ConvertFrom-SpecKitGraphYamlQuoted -Text $s -LineNo $LineNo)
+    }
+    return $s
+}
+
+function ConvertFrom-SpecKitGraphYamlInline {
+    param(
+        [Parameter(Mandatory = $true)][string]$Text,
+        [Parameter(Mandatory = $true)][int]$LineNo
+    )
+    $s = $Text.Trim()
+    if ([string]::IsNullOrEmpty($s)) { return [pscustomobject]@{ value = $null } }
+    if ($s[0] -eq "'" -or $s[0] -eq '"') {
+        return [pscustomobject]@{ value = (ConvertFrom-SpecKitGraphYamlQuoted -Text $s -LineNo $LineNo) }
+    }
+    if ($s[0] -eq '[') {
+        if ($s[$s.Length - 1] -ne ']') { throw "INVALID_EXTENSIONS_YAML: Unclosed flow sequence at line $LineNo" }
+        $inner = $s.Substring(1, $s.Length - 2).Trim()
+        $list = New-Object System.Collections.Generic.List[object]
+        if (-not [string]::IsNullOrEmpty($inner)) {
+            $splitRes = Split-SpecKitGraphYamlFlow -Inner $inner -LineNo $LineNo
+            foreach ($it in $splitRes.items) {
+                $valRes = ConvertFrom-SpecKitGraphYamlInline -Text $it -LineNo $LineNo
+                $list.Add($valRes.value)
+            }
+        }
+        return [pscustomobject]@{ value = $list }
+    }
+    if ($s[0] -eq '{') {
+        if ($s[$s.Length - 1] -ne '}') { throw "INVALID_EXTENSIONS_YAML: Unclosed flow mapping at line $LineNo" }
+        $inner = $s.Substring(1, $s.Length - 2).Trim()
+        $map = New-Object System.Collections.Specialized.OrderedDictionary
+        if (-not [string]::IsNullOrEmpty($inner)) {
+            $splitRes = Split-SpecKitGraphYamlFlow -Inner $inner -LineNo $LineNo
+            foreach ($it in $splitRes.items) {
+                $cpos = Find-SpecKitGraphYamlColon -Text $it
+                if ($cpos -lt 0) { throw "INVALID_EXTENSIONS_YAML: Expected ':' in flow mapping at line $LineNo" }
+                $k = ConvertFrom-SpecKitGraphYamlKey -RawKey ($it.Substring(0, $cpos)) -LineNo $LineNo
+                $vStr = $it.Substring($cpos + 1).Trim()
+                if ([string]::IsNullOrEmpty($vStr)) {
+                    $map[$k] = $null
+                } else {
+                    $vRes = ConvertFrom-SpecKitGraphYamlInline -Text $vStr -LineNo $LineNo
+                    $map[$k] = $vRes.value
+                }
+            }
+        }
+        return [pscustomobject]@{ value = $map }
+    }
+    if ($s[0] -eq ']' -or $s[0] -eq '}' -or $s[0] -eq ',') {
+        throw "INVALID_EXTENSIONS_YAML: Unexpected token '$s' at line $LineNo"
+    }
+    if ($s -ceq 'null' -or $s -ceq 'Null' -or $s -ceq 'NULL' -or $s -ceq '~') {
+        return [pscustomobject]@{ value = $null }
+    }
+    if ($s -ceq 'true' -or $s -ceq 'True' -or $s -ceq 'TRUE') {
+        return [pscustomobject]@{ value = $true }
+    }
+    if ($s -ceq 'false' -or $s -ceq 'False' -or $s -ceq 'FALSE') {
+        return [pscustomobject]@{ value = $false }
+    }
+    if ($s -match '^-?\d+$') {
+        return [pscustomobject]@{ value = [long]$s }
+    }
+    if ($s -match '^-?\d+\.\d+$') {
+        return [pscustomobject]@{ value = [double]::Parse($s, [System.Globalization.CultureInfo]::InvariantCulture) }
+    }
+    return [pscustomobject]@{ value = $s }
+}
+
+function ConvertFrom-SpecKitGraphYamlNode {
+    param(
+        [Parameter(Mandatory = $true)]$Tokens,
+        [Parameter(Mandatory = $true)][int]$Idx,
+        [Parameter(Mandatory = $true)][int]$Indent
+    )
+    if (Test-SpecKitGraphYamlSeqLine -Content $Tokens[$Idx].content) {
+        return ConvertFrom-SpecKitGraphYamlSeq -Tokens $Tokens -Idx $Idx -SeqIndent $Indent
+    }
+    return ConvertFrom-SpecKitGraphYamlMap -Tokens $Tokens -Idx $Idx -MapIndent $Indent
+}
+
+function ConvertFrom-SpecKitGraphYamlMap {
+    param(
+        [Parameter(Mandatory = $true)]$Tokens,
+        [Parameter(Mandatory = $true)][int]$Idx,
+        [Parameter(Mandatory = $true)][int]$MapIndent
+    )
+    $map = New-Object System.Collections.Specialized.OrderedDictionary
+    $n = $Tokens.Count
+    while ($Idx -lt $n -and $Tokens[$Idx].indent -eq $MapIndent) {
+        $tok = $Tokens[$Idx]
+        $lineNo = $tok.line_no
+        $content = $tok.content
+        if (Test-SpecKitGraphYamlSeqLine -Content $content) {
+            throw "INVALID_EXTENSIONS_YAML: Unexpected sequence item in mapping at line $lineNo"
+        }
+        $cpos = Find-SpecKitGraphYamlColon -Text $content
+        if ($cpos -lt 0) {
+            throw "INVALID_EXTENSIONS_YAML: Expected mapping entry 'key: value' at line $lineNo"
+        }
+        $key = ConvertFrom-SpecKitGraphYamlKey -RawKey ($content.Substring(0, $cpos)) -LineNo $lineNo
+        $rest = $content.Substring($cpos + 1).Trim()
+        $Idx++
+        if (-not [string]::IsNullOrEmpty($rest)) {
+            $valRes = ConvertFrom-SpecKitGraphYamlInline -Text $rest -LineNo $lineNo
+            if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $MapIndent) {
+                throw "INVALID_EXTENSIONS_YAML: Unexpected indentation under inline value at line $($Tokens[$Idx].line_no)"
+            }
+            $map[$key] = $valRes.value
+        } else {
+            if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $MapIndent) {
+                $sub = ConvertFrom-SpecKitGraphYamlNode -Tokens $Tokens -Idx $Idx -Indent $Tokens[$Idx].indent
+                $map[$key] = $sub.value
+                $Idx = $sub.next_idx
+            } elseif ($Idx -lt $n -and $Tokens[$Idx].indent -eq $MapIndent -and (Test-SpecKitGraphYamlSeqLine -Content $Tokens[$Idx].content)) {
+                $sub = ConvertFrom-SpecKitGraphYamlSeq -Tokens $Tokens -Idx $Idx -SeqIndent $MapIndent
+                $map[$key] = $sub.value
+                $Idx = $sub.next_idx
+            } else {
+                $map[$key] = $null
+            }
+        }
+    }
+    if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $MapIndent) {
+        throw "INVALID_EXTENSIONS_YAML: Invalid indentation at line $($Tokens[$Idx].line_no)"
+    }
+    return [pscustomobject]@{ value = $map; next_idx = $Idx }
+}
+
+function ConvertFrom-SpecKitGraphYamlSeq {
+    param(
+        [Parameter(Mandatory = $true)]$Tokens,
+        [Parameter(Mandatory = $true)][int]$Idx,
+        [Parameter(Mandatory = $true)][int]$SeqIndent
+    )
+    $arr = New-Object System.Collections.Generic.List[object]
+    $n = $Tokens.Count
+    while ($Idx -lt $n -and $Tokens[$Idx].indent -eq $SeqIndent -and (Test-SpecKitGraphYamlSeqLine -Content $Tokens[$Idx].content)) {
+        $tok = $Tokens[$Idx]
+        $lineNo = $tok.line_no
+        $content = $tok.content
+        $afterDash = $content.Substring(1)
+        $rest = $afterDash.TrimStart(' ')
+        $spacesAfter = $afterDash.Length - $rest.Length
+        $itemIndent = $SeqIndent + 1 + $spacesAfter
+        $Idx++
+
+        if ([string]::IsNullOrEmpty($rest)) {
+            if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $SeqIndent) {
+                $sub = ConvertFrom-SpecKitGraphYamlNode -Tokens $Tokens -Idx $Idx -Indent $Tokens[$Idx].indent
+                $arr.Add($sub.value)
+                $Idx = $sub.next_idx
+            } else {
+                $arr.Add($null)
+            }
+            continue
+        }
+        if (Test-SpecKitGraphYamlSeqLine -Content $rest) {
+            throw "INVALID_EXTENSIONS_YAML: Nested inline '- -' sequence not supported at line $lineNo"
+        }
+        $cpos = Find-SpecKitGraphYamlColon -Text $rest
+        if ($cpos -ge 0) {
+            $itemMap = New-Object System.Collections.Specialized.OrderedDictionary
+            $k = ConvertFrom-SpecKitGraphYamlKey -RawKey ($rest.Substring(0, $cpos)) -LineNo $lineNo
+            $vRest = $rest.Substring($cpos + 1).Trim()
+            if (-not [string]::IsNullOrEmpty($vRest)) {
+                $vRes = ConvertFrom-SpecKitGraphYamlInline -Text $vRest -LineNo $lineNo
+                if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $itemIndent) {
+                    throw "INVALID_EXTENSIONS_YAML: Unexpected indentation under inline value at line $($Tokens[$Idx].line_no)"
+                }
+                $itemMap[$k] = $vRes.value
+            } else {
+                if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $itemIndent) {
+                    $sub = ConvertFrom-SpecKitGraphYamlNode -Tokens $Tokens -Idx $Idx -Indent $Tokens[$Idx].indent
+                    $itemMap[$k] = $sub.value
+                    $Idx = $sub.next_idx
+                } elseif ($Idx -lt $n -and $Tokens[$Idx].indent -eq $itemIndent -and (Test-SpecKitGraphYamlSeqLine -Content $Tokens[$Idx].content)) {
+                    $sub = ConvertFrom-SpecKitGraphYamlSeq -Tokens $Tokens -Idx $Idx -SeqIndent $itemIndent
+                    $itemMap[$k] = $sub.value
+                    $Idx = $sub.next_idx
+                } else {
+                    $itemMap[$k] = $null
+                }
+            }
+            if ($Idx -lt $n -and $Tokens[$Idx].indent -eq $itemIndent -and -not (Test-SpecKitGraphYamlSeqLine -Content $Tokens[$Idx].content)) {
+                $more = ConvertFrom-SpecKitGraphYamlMap -Tokens $Tokens -Idx $Idx -MapIndent $itemIndent
+                foreach ($mk in $more.value.Keys) { $itemMap[$mk] = $more.value[$mk] }
+                $Idx = $more.next_idx
+            }
+            if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $SeqIndent) {
+                throw "INVALID_EXTENSIONS_YAML: Invalid indentation in sequence item at line $($Tokens[$Idx].line_no)"
+            }
+            $arr.Add($itemMap)
+        } else {
+            $vRes = ConvertFrom-SpecKitGraphYamlInline -Text $rest -LineNo $lineNo
+            if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $SeqIndent) {
+                throw "INVALID_EXTENSIONS_YAML: Unexpected indentation under sequence scalar at line $($Tokens[$Idx].line_no)"
+            }
+            $arr.Add($vRes.value)
+        }
+    }
+    if ($Idx -lt $n -and $Tokens[$Idx].indent -gt $SeqIndent) {
+        throw "INVALID_EXTENSIONS_YAML: Invalid indentation after sequence at line $($Tokens[$Idx].line_no)"
+    }
+    return [pscustomobject]@{ value = $arr; next_idx = $Idx }
+}
+
+function ConvertFrom-SpecKitGraphYaml {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $clean = $Text
+    if ($clean.Length -gt 0 -and [int]$clean[0] -eq 0xFEFF) { $clean = $clean.Substring(1) }
+    $lines = $clean -split "`r?`n"
+    $tokens = New-Object System.Collections.Generic.List[object]
+    for ($lnIdx = 0; $lnIdx -lt $lines.Length; $lnIdx++) {
+        $lineNo = $lnIdx + 1
+        $line = $lines[$lnIdx]
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $indent = 0
+        while ($indent -lt $line.Length) {
+            $ch = $line[$indent]
+            if ($ch -eq ' ') { $indent++; continue }
+            if ($ch -eq "`t") { throw "INVALID_EXTENSIONS_YAML: Tab indentation at line $lineNo" }
+            break
+        }
+        $raw = $line.Substring($indent)
+        if ([string]::IsNullOrWhiteSpace($raw) -or $raw.StartsWith('#')) { continue }
+
+        $inSingle = $false
+        $inDouble = $false
+        $escaped = $false
+        $cut = $raw.Length
+        for ($i = 0; $i -lt $raw.Length; $i++) {
+            $c = $raw[$i]
+            if ($inDouble) {
+                if ($escaped) { $escaped = $false }
+                elseif ($c -eq '\') { $escaped = $true }
+                elseif ($c -eq '"') { $inDouble = $false }
+                continue
+            }
+            if ($inSingle) {
+                if ($c -eq "'") {
+                    if (($i + 1) -lt $raw.Length -and $raw[$i + 1] -eq "'") { $i++ }
+                    else { $inSingle = $false }
+                }
+                continue
+            }
+            $atBoundary = ($i -eq 0) -or ($raw[$i - 1] -in @(' ', "`t", ':', '[', '{', ','))
+            if ($c -eq '#' -and ($i -eq 0 -or $raw[$i - 1] -eq ' ' -or $raw[$i - 1] -eq "`t")) {
+                $cut = $i
+                break
+            }
+            if ($c -eq '"' -and $atBoundary) { $inDouble = $true; continue }
+            if ($c -eq "'" -and $atBoundary) { $inSingle = $true; continue }
+        }
+        if ($inSingle -or $inDouble -or $escaped) {
+            throw "INVALID_EXTENSIONS_YAML: Unclosed quoted string at line $lineNo"
+        }
+        $content = $raw.Substring(0, $cut).TrimEnd()
+        if ([string]::IsNullOrEmpty($content)) { continue }
+        $tokens.Add([pscustomobject]@{ line_no = $lineNo; indent = $indent; content = $content })
+    }
+
+    if ($tokens.Count -eq 0) {
+        return (New-Object System.Collections.Specialized.OrderedDictionary)
+    }
+    if ($tokens.Count -eq 1 -and $tokens[0].content.StartsWith('{')) {
+        $flowRes = ConvertFrom-SpecKitGraphYamlInline -Text $tokens[0].content -LineNo $tokens[0].line_no
+        if (-not ($flowRes.value -is [System.Collections.IDictionary])) {
+            throw "INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line $($tokens[0].line_no)"
+        }
+        return $flowRes.value
+    }
+    if (Test-SpecKitGraphYamlSeqLine -Content $tokens[0].content) {
+        throw "INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line $($tokens[0].line_no)"
+    }
+    $firstColon = Find-SpecKitGraphYamlColon -Text $tokens[0].content
+    if ($firstColon -lt 0) {
+        throw "INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line $($tokens[0].line_no)"
+    }
+    $rootRes = ConvertFrom-SpecKitGraphYamlMap -Tokens $tokens -Idx 0 -MapIndent $tokens[0].indent
+    if ($rootRes.next_idx -lt $tokens.Count) {
+        throw "INVALID_EXTENSIONS_YAML: Unexpected content at line $($tokens[$rootRes.next_idx].line_no)"
+    }
+    return $rootRes.value
+}
+
+function Format-SpecKitGraphYamlScalar {
+    param($Value)
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [bool]) { return $(if ($Value) { 'true' } else { 'false' }) }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) {
+        return [System.Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    $s = [string]$Value
+    $needsQuote = $false
+    if ($s.Length -eq 0) { $needsQuote = $true }
+    elseif ($s[0] -eq ' ' -or $s[$s.Length - 1] -eq ' ') { $needsQuote = $true }
+    elseif ($s -match '^(?i)(true|false|yes|no|on|off|null|~)$' -or $s -match '^-?\d+(\.\d+)?$') { $needsQuote = $true }
+    elseif ($s.Contains(': ') -or $s.EndsWith(':') -or $s.Contains('#') -or $s.Contains('[') -or $s.Contains(']') -or $s.Contains('{') -or $s.Contains('}') -or $s.Contains("'") -or $s.Contains('"') -or $s.Contains("`n") -or $s.Contains("`r") -or $s.Contains("`t") -or $s.Contains(',')) { $needsQuote = $true }
+    elseif ($s.StartsWith('- ') -or $s -eq '-' -or $s.StartsWith('? ') -or $s.StartsWith('&') -or $s.StartsWith('*') -or $s.StartsWith('!') -or $s.StartsWith('|') -or $s.StartsWith('>') -or $s.StartsWith('%') -or $s.StartsWith('@') -or $s.StartsWith('`')) { $needsQuote = $true }
+
+    if (-not $needsQuote) { return $s }
+    $esc = $s.Replace('\', '\\').Replace('"', '\"').Replace("`n", '\n').Replace("`r", '\r').Replace("`t", '\t')
+    return '"' + $esc + '"'
+}
+
+function Test-SpecKitGraphEmptyCollection {
+    param([Parameter(Mandatory = $true)]$Collection)
+    if ($Collection -is [System.Collections.ICollection]) { return ($Collection.Count -eq 0) }
+    foreach ($x in $Collection) { return $false }
+    return $true
+}
+
+function ConvertTo-SpecKitGraphYamlLines {
+    param(
+        [Parameter(Mandatory = $true)]$Value,
+        [Parameter(Mandatory = $true)][int]$Indent
+    )
+    $pad = ' ' * $Indent
+    $lines = New-Object System.Collections.Generic.List[string]
+    if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value.Count -eq 0) {
+            $lines.Add($pad + '{}')
+            return [pscustomobject]@{ lines = $lines }
+        }
+        foreach ($k in $Value.Keys) {
+            $kStr = Format-SpecKitGraphYamlScalar -Value ([string]$k)
+            $v = $Value[$k]
+            if ($v -is [System.Collections.IDictionary]) {
+                if ($v.Count -eq 0) {
+                    $lines.Add("${pad}${kStr}: {}")
+                } else {
+                    $lines.Add("${pad}${kStr}:")
+                    $sub = ConvertTo-SpecKitGraphYamlLines -Value $v -Indent ($Indent + 2)
+                    foreach ($sl in $sub.lines) { $lines.Add($sl) }
+                }
+            } elseif (($v -is [System.Collections.IEnumerable]) -and -not ($v -is [string])) {
+                if (Test-SpecKitGraphEmptyCollection -Collection $v) {
+                    $lines.Add("${pad}${kStr}: []")
+                } else {
+                    $lines.Add("${pad}${kStr}:")
+                    $sub = ConvertTo-SpecKitGraphYamlLines -Value $v -Indent ($Indent + 2)
+                    foreach ($sl in $sub.lines) { $lines.Add($sl) }
+                }
+            } else {
+                $vStr = Format-SpecKitGraphYamlScalar -Value $v
+                $lines.Add("${pad}${kStr}: ${vStr}")
+            }
+        }
+        return [pscustomobject]@{ lines = $lines }
+    }
+    if (($Value -is [System.Collections.IEnumerable]) -and -not ($Value -is [string])) {
+        if (Test-SpecKitGraphEmptyCollection -Collection $Value) {
+            $lines.Add($pad + '[]')
+            return [pscustomobject]@{ lines = $lines }
+        }
+        foreach ($it in $Value) {
+            if ($it -is [System.Collections.IDictionary] -and $it.Count -gt 0) {
+                $first = $true
+                foreach ($ik in $it.Keys) {
+                    $ikStr = Format-SpecKitGraphYamlScalar -Value ([string]$ik)
+                    $iv = $it[$ik]
+                    $prefix = if ($first) { "${pad}- " } else { "${pad}  " }
+                    $first = $false
+                    if ($iv -is [System.Collections.IDictionary]) {
+                        if ($iv.Count -eq 0) {
+                            $lines.Add("${prefix}${ikStr}: {}")
+                        } else {
+                            $lines.Add("${prefix}${ikStr}:")
+                            $sub = ConvertTo-SpecKitGraphYamlLines -Value $iv -Indent ($Indent + 4)
+                            foreach ($sl in $sub.lines) { $lines.Add($sl) }
+                        }
+                    } elseif (($iv -is [System.Collections.IEnumerable]) -and -not ($iv -is [string])) {
+                        if (Test-SpecKitGraphEmptyCollection -Collection $iv) {
+                            $lines.Add("${prefix}${ikStr}: []")
+                        } else {
+                            $lines.Add("${prefix}${ikStr}:")
+                            $sub = ConvertTo-SpecKitGraphYamlLines -Value $iv -Indent ($Indent + 4)
+                            foreach ($sl in $sub.lines) { $lines.Add($sl) }
+                        }
+                    } else {
+                        $ivStr = Format-SpecKitGraphYamlScalar -Value $iv
+                        $lines.Add("${prefix}${ikStr}: ${ivStr}")
+                    }
+                }
+            } elseif (($it -is [System.Collections.IEnumerable]) -and -not ($it -is [string]) -and -not ($it -is [System.Collections.IDictionary])) {
+                if (Test-SpecKitGraphEmptyCollection -Collection $it) {
+                    $lines.Add("${pad}- []")
+                } else {
+                    $lines.Add("${pad}-")
+                    $sub = ConvertTo-SpecKitGraphYamlLines -Value $it -Indent ($Indent + 2)
+                    foreach ($sl in $sub.lines) { $lines.Add($sl) }
+                }
+            } elseif ($it -is [System.Collections.IDictionary]) {
+                $lines.Add("${pad}- {}")
+            } else {
+                $itStr = Format-SpecKitGraphYamlScalar -Value $it
+                $lines.Add("${pad}- ${itStr}")
+            }
+        }
+        return [pscustomobject]@{ lines = $lines }
+    }
+    $lines.Add($pad + (Format-SpecKitGraphYamlScalar -Value $Value))
+    return [pscustomobject]@{ lines = $lines }
+}
+
+function ConvertTo-SpecKitGraphYaml {
+    param([Parameter(Mandatory = $true)]$Doc)
+    if ($Doc -is [System.Collections.IDictionary] -and $Doc.Count -eq 0) {
+        return "hooks: {}`n"
+    }
+    $res = ConvertTo-SpecKitGraphYamlLines -Value $Doc -Indent 0
+    return (($res.lines -join "`n") + "`n")
+}
+
+function Get-SpecKitGraphCoercedHookList {
+    param(
+        [AllowNull()]$Value,
+        [Parameter(Mandatory = $true)][string]$EventName
+    )
+    $list = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Value) { return [pscustomobject]@{ items = $list } }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $list.Add($Value)
+        return [pscustomobject]@{ items = $list }
+    }
+    if (($Value -is [System.Collections.IEnumerable]) -and -not ($Value -is [string])) {
+        foreach ($item in $Value) { $list.Add($item) }
+        return [pscustomobject]@{ items = $list }
+    }
+    throw "INVALID_EXTENSIONS_YAML: 'hooks.$EventName' must be a list or mapping"
+}
+
+function Get-SpecKitGraphHooksSummary {
+    param(
+        [Parameter(Mandatory = $true)][string]$Action,
+        [Parameter(Mandatory = $true)][bool]$FileExists,
+        [Parameter(Mandatory = $true)][bool]$Modified,
+        [Parameter(Mandatory = $true)][int]$RemovedCount,
+        [AllowNull()]$Doc
+    )
+    $hooksNode = $null
+    if ($null -ne $Doc -and ($Doc -is [System.Collections.IDictionary]) -and $Doc.Contains('hooks')) {
+        $hooksNode = $Doc['hooks']
+    }
+    if ($null -ne $hooksNode -and -not ($hooksNode -is [System.Collections.IDictionary])) {
+        throw "INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping"
+    }
+
+    $managedSpecs = $script:SpecKitGraphManagedHooks
+    $managedByEvent = @{}
+    foreach ($ms in $managedSpecs) { $managedByEvent[$ms['event']] = $ms }
+
+    $unrelatedCount = 0
+    $otherSgCount = 0
+    $sgByEvent = @{}
+
+    if ($null -ne $hooksNode) {
+        foreach ($evKey in $hooksNode.Keys) {
+            $evStr = [string]$evKey
+            $coerced = Get-SpecKitGraphCoercedHookList -Value $hooksNode[$evKey] -EventName $evStr
+            foreach ($entry in $coerced.items) {
+                if (Test-SpecKitGraphHookEntry -Entry $entry) {
+                    if ($managedByEvent.ContainsKey($evStr)) {
+                        if (-not $sgByEvent.ContainsKey($evStr)) { $sgByEvent[$evStr] = $entry }
+                    } else {
+                        $otherSgCount++
+                    }
+                } elseif ($entry -is [System.Collections.IDictionary]) {
+                    $unrelatedCount++
+                }
+            }
+        }
+    }
+
+    $managedHooks = New-Object System.Collections.Specialized.OrderedDictionary
+    $activeCount = 0
+    $missingCount = 0
+    foreach ($ms in $managedSpecs) {
+        $ev = $ms['event']
+        $mode = $ms['mode']
+        if (-not $sgByEvent.ContainsKey($ev)) {
+            $missingCount++
+            $info = New-Object System.Collections.Specialized.OrderedDictionary
+            $info['present'] = $false
+            $info['mode'] = $mode
+            $info['enabled'] = $null
+            $info['optional'] = $null
+            $info['condition'] = $null
+            $info['effective_status'] = 'missing'
+            $managedHooks[$ev] = $info
+        } else {
+            $e = $sgByEvent[$ev]
+            $enabledVal = $true
+            if ($e.Contains('enabled') -and $null -ne $e['enabled']) {
+                if ($e['enabled'] -is [bool]) { $enabledVal = [bool]$e['enabled'] }
+                else { $enabledVal = ([string]$e['enabled']).Trim().ToLowerInvariant() -ne 'false' }
+            }
+            $optionalVal = $true
+            if ($e.Contains('optional') -and $null -ne $e['optional']) {
+                if ($e['optional'] -is [bool]) { $optionalVal = [bool]$e['optional'] }
+                else { $optionalVal = ([string]$e['optional']).Trim().ToLowerInvariant() -ne 'false' }
+            }
+            $condVal = $null
+            if ($e.Contains('condition') -and $null -ne $e['condition']) {
+                $condVal = [string]$e['condition']
+            }
+            $effStatus = 'active'
+            if (-not $enabledVal) {
+                $effStatus = 'disabled'
+            } elseif ($null -ne $condVal -and -not [string]::IsNullOrWhiteSpace($condVal)) {
+                $effStatus = 'skipped_by_condition'
+            } else {
+                $activeCount++
+            }
+            $info = New-Object System.Collections.Specialized.OrderedDictionary
+            $info['present'] = $true
+            $info['mode'] = $mode
+            $info['enabled'] = $enabledVal
+            $info['optional'] = $optionalVal
+            $info['condition'] = $condVal
+            $info['effective_status'] = $effStatus
+            $managedHooks[$ev] = $info
+        }
+    }
+
+    $overallState = 'partial'
+    if ($activeCount -eq $managedSpecs.Count) {
+        $overallState = 'on'
+    } elseif ($missingCount -eq $managedSpecs.Count -and $otherSgCount -eq 0) {
+        $overallState = 'off'
+    }
+
+    $out = New-Object System.Collections.Specialized.OrderedDictionary
+    $out['action'] = $Action
+    $out['extensions_file'] = '.specify/extensions.yml'
+    $out['file_exists'] = $FileExists
+    $out['overall_state'] = $overallState
+    $out['modified'] = $Modified
+    $out['removed_count'] = $RemovedCount
+    $out['unrelated_hook_count'] = $unrelatedCount
+    $out['managed_hooks'] = $managedHooks
+    return $out
+}
+
+function Invoke-SpecKitGraphHooks {
+    param(
+        [AllowEmptyString()][string]$RepoRoot = '.',
+        [Parameter(Mandatory = $true)][string]$Action,
+        [switch]$AsJson
+    )
+    $act = if ([string]::IsNullOrWhiteSpace($Action)) { '' } else { $Action.Trim().ToLowerInvariant() }
+    if ($act -ne 'on' -and $act -ne 'off' -and $act -ne 'status') {
+        throw "INVALID_GRAPH_HOOK_ACTION: '$Action' (expected on, off, or status)"
+    }
+
+    $rootPath = if ([string]::IsNullOrWhiteSpace($RepoRoot)) { '.' } else { $RepoRoot }
+    $repoFull = Resolve-SpecKitGraphLiteralPath $rootPath
+    $extFull = [System.IO.Path]::Combine([System.IO.Path]::Combine($repoFull, '.specify'), 'extensions.yml')
+    $exists = [System.IO.File]::Exists($extFull)
+
+    if ($act -eq 'status') {
+        if (-not $exists) {
+            $res = Get-SpecKitGraphHooksSummary -Action 'status' -FileExists $false -Modified $false -RemovedCount 0 -Doc $null
+            if ($AsJson) { return ($res | ConvertTo-Json -Depth 12 -Compress) }
+            return $res
+        }
+        $raw = Read-SpecKitGraphTextUtf8 -LiteralPath $extFull
+        $doc = ConvertFrom-SpecKitGraphYaml -Text $raw
+        $res = Get-SpecKitGraphHooksSummary -Action 'status' -FileExists $true -Modified $false -RemovedCount 0 -Doc $doc
+        if ($AsJson) { return ($res | ConvertTo-Json -Depth 12 -Compress) }
+        return $res
+    }
+
+    if ($act -eq 'off') {
+        if (-not $exists) {
+            $res = Get-SpecKitGraphHooksSummary -Action 'off' -FileExists $false -Modified $false -RemovedCount 0 -Doc $null
+            if ($AsJson) { return ($res | ConvertTo-Json -Depth 12 -Compress) }
+            return $res
+        }
+        $raw = Read-SpecKitGraphTextUtf8 -LiteralPath $extFull
+        $doc = ConvertFrom-SpecKitGraphYaml -Text $raw
+        $removedCount = 0
+        if ($doc.Contains('hooks') -and $null -ne $doc['hooks']) {
+            if (-not ($doc['hooks'] -is [System.Collections.IDictionary])) {
+                throw "INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping"
+            }
+            $hooksMap = $doc['hooks']
+            $evKeys = @()
+            foreach ($k in $hooksMap.Keys) { $evKeys += [string]$k }
+            foreach ($ev in $evKeys) {
+                if ($null -eq $hooksMap[$ev]) { continue }
+                $coerced = Get-SpecKitGraphCoercedHookList -Value $hooksMap[$ev] -EventName $ev
+                $kept = New-Object System.Collections.Generic.List[object]
+                $evRemoved = 0
+                foreach ($entry in $coerced.items) {
+                    if (Test-SpecKitGraphHookEntry -Entry $entry) {
+                        $evRemoved++
+                    } else {
+                        $kept.Add($entry)
+                    }
+                }
+                if ($evRemoved -gt 0) {
+                    $removedCount += $evRemoved
+                    if ($kept.Count -eq 0) {
+                        $hooksMap.Remove($ev)
+                    } else {
+                        $hooksMap[$ev] = $kept
+                    }
+                }
+            }
+        }
+        $modified = ($removedCount -gt 0)
+        if ($modified) {
+            if ($doc.Count -eq 0) {
+                $doc['hooks'] = New-Object System.Collections.Specialized.OrderedDictionary
+            }
+            $yamlOut = ConvertTo-SpecKitGraphYaml -Doc $doc
+            Write-SpecKitGraphTextUtf8Lf -LiteralPath $extFull -Content $yamlOut
+        }
+        $res = Get-SpecKitGraphHooksSummary -Action 'off' -FileExists $true -Modified $modified -RemovedCount $removedCount -Doc $doc
+        if ($AsJson) { return ($res | ConvertTo-Json -Depth 12 -Compress) }
+        return $res
+    }
+
+    # Action: on
+    $doc = $null
+    $oldBytes = $null
+    if ($exists) {
+        $oldBytes = [System.IO.File]::ReadAllBytes($extFull)
+        $raw = Read-SpecKitGraphTextUtf8 -LiteralPath $extFull
+        $doc = ConvertFrom-SpecKitGraphYaml -Text $raw
+    } else {
+        $doc = New-Object System.Collections.Specialized.OrderedDictionary
+    }
+    if (-not $doc.Contains('hooks') -or $null -eq $doc['hooks']) {
+        $doc['hooks'] = New-Object System.Collections.Specialized.OrderedDictionary
+    } elseif (-not ($doc['hooks'] -is [System.Collections.IDictionary])) {
+        throw "INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping"
+    }
+    $hooksMap = $doc['hooks']
+    $allEvKeys = @()
+    foreach ($k in $hooksMap.Keys) { $allEvKeys += [string]$k }
+    foreach ($ev in $allEvKeys) {
+        if ($hooksMap[$ev] -is [System.Collections.IDictionary]) {
+            $coerced = Get-SpecKitGraphCoercedHookList -Value $hooksMap[$ev] -EventName $ev
+            $hooksMap[$ev] = $coerced.items
+        }
+    }
+    foreach ($ms in $script:SpecKitGraphManagedHooks) {
+        $ev = $ms['event']
+        $kept = New-Object System.Collections.Generic.List[object]
+        if ($hooksMap.Contains($ev) -and $null -ne $hooksMap[$ev]) {
+            $coerced = Get-SpecKitGraphCoercedHookList -Value $hooksMap[$ev] -EventName $ev
+            foreach ($entry in $coerced.items) {
+                if (-not (Test-SpecKitGraphHookEntry -Entry $entry)) { $kept.Add($entry) }
+            }
+        }
+        $kept.Add((New-SpecKitGraphCanonicalHookEntry -Spec $ms))
+        $hooksMap[$ev] = $kept
+    }
+    $yamlOut = ConvertTo-SpecKitGraphYaml -Doc $doc
+    $newBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($yamlOut)
+    $modified = $true
+    if ($null -ne $oldBytes -and $oldBytes.Length -eq $newBytes.Length) {
+        $same = $true
+        for ($bi = 0; $bi -lt $oldBytes.Length; $bi++) {
+            if ($oldBytes[$bi] -ne $newBytes[$bi]) { $same = $false; break }
+        }
+        if ($same) { $modified = $false }
+    }
+    if ($modified) {
+        Write-SpecKitGraphTextUtf8Lf -LiteralPath $extFull -Content $yamlOut
+    }
+    $res = Get-SpecKitGraphHooksSummary -Action 'on' -FileExists $true -Modified $modified -RemovedCount 0 -Doc $doc
+    if ($AsJson) { return ($res | ConvertTo-Json -Depth 12 -Compress) }
+    return $res
+}
 ```
 
 ### C.2 Bash Helpers (Python 3 with Node.js Fallback)
@@ -2064,7 +2959,626 @@ def main():
         sys.exit(cmd_local_impact(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8]))
     if cmd == "apply_tasks":
         sys.exit(cmd_apply_tasks(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))
+    if cmd == "hooks":
+        sys.exit(cmd_hooks(sys.argv[2], sys.argv[3]))
     sys.exit(2)
+
+MANAGED_HOOKS = [
+    {
+        "event": "after_clarify",
+        "mode": "scout",
+        "prompt": "Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan",
+        "description": "SpecKit Graph scout (graph-context.md)",
+    },
+    {
+        "event": "before_analyze",
+        "mode": "impact",
+        "prompt": "Audit blast radius, missing tests, and [P] wave collisions into impact-report.md (tasks.md read-only)",
+        "description": "SpecKit Graph impact (impact-report.md)",
+    },
+    {
+        "event": "after_converge",
+        "mode": "sync",
+        "prompt": "Run sync ONLY when converged (0 open [ ] tasks and >=1 [x]/[X] task); skip if convergence was not reached",
+        "description": "SpecKit Graph sync (post-converge only)",
+    },
+]
+
+def canonical_hook_entry(spec):
+    return {
+        "extension": "speckit-graph",
+        "command": "speckit.graph",
+        "enabled": True,
+        "optional": False,
+        "priority": 10,
+        "prompt": spec["prompt"],
+        "description": spec["description"],
+        "condition": None,
+    }
+
+def is_sg_hook(entry):
+    if not isinstance(entry, dict):
+        return False
+    ext = str(entry.get("extension") or "").strip()
+    cmd = str(entry.get("command") or "").strip()
+    return ext == "speckit-graph" or cmd == "speckit.graph"
+
+def yaml_find_colon(text):
+    in_s, in_d, esc, depth, prev_q = False, False, False, 0, False
+    n = len(text)
+    i = 0
+    while i < n:
+        c = text[i]
+        if in_d:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_d = False
+                prev_q = True
+            i += 1
+            continue
+        if in_s:
+            if c == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                in_s = False
+                prev_q = True
+            i += 1
+            continue
+        at_b = (i == 0) or (text[i - 1] in (" ", "\t", ":", "[", "{", ","))
+        if c == '"' and at_b:
+            in_d = True
+            prev_q = False
+            i += 1
+            continue
+        if c == "'" and at_b:
+            in_s = True
+            prev_q = False
+            i += 1
+            continue
+        if c in ("[", "{"):
+            depth += 1
+            prev_q = False
+            i += 1
+            continue
+        if c in ("]", "}"):
+            depth -= 1
+            prev_q = False
+            i += 1
+            continue
+        if depth == 0 and c == ":":
+            if i + 1 == n or text[i + 1] in (" ", "\t") or prev_q:
+                return i
+        if c not in (" ", "\t"):
+            prev_q = False
+        i += 1
+    return -1
+
+def yaml_unquote(text, line_no):
+    s = text.strip()
+    if len(s) < 2:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed quoted string at line {line_no}")
+    q = s[0]
+    if q == "'":
+        if s[-1] != "'":
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected trailing characters after single-quoted string at line {line_no}")
+        out, i, end = [], 1, len(s) - 1
+        while i < end:
+            c = s[i]
+            if c == "'":
+                if i + 1 < end and s[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected trailing characters after single-quoted string at line {line_no}")
+            out.append(c)
+            i += 1
+        return "".join(out)
+    if q == '"':
+        out, i, closed = [], 1, False
+        esc_map = {"\\": "\\", '"': '"', "/": "/", "n": "\n", "r": "\r", "t": "\t"}
+        while i < len(s):
+            c = s[i]
+            if c == "\\":
+                if i + 1 >= len(s):
+                    raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed escape in double-quoted string at line {line_no}")
+                out.append(esc_map.get(s[i + 1], s[i + 1]))
+                i += 2
+                continue
+            if c == '"':
+                if i != len(s) - 1:
+                    raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected trailing characters after double-quoted string at line {line_no}")
+                closed = True
+                break
+            out.append(c)
+            i += 1
+        if not closed:
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed double-quoted string at line {line_no}")
+        return "".join(out)
+    return s
+
+def yaml_split_flow(inner, line_no):
+    parts, in_s, in_d, esc, depth, start = [], False, False, False, 0, 0
+    i, n = 0, len(inner)
+    while i < n:
+        c = inner[i]
+        if in_d:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_d = False
+            i += 1
+            continue
+        if in_s:
+            if c == "'":
+                if i + 1 < n and inner[i + 1] == "'":
+                    i += 2
+                    continue
+                in_s = False
+            i += 1
+            continue
+        at_b = (i == 0) or (inner[i - 1] in (" ", "\t", ":", "[", "{", ","))
+        if c == '"' and at_b:
+            in_d = True
+            i += 1
+            continue
+        if c == "'" and at_b:
+            in_s = True
+            i += 1
+            continue
+        if c in ("[", "{"):
+            depth += 1
+        elif c in ("]", "}"):
+            depth -= 1
+            if depth < 0:
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unmatched closing bracket in flow collection at line {line_no}")
+        elif depth == 0 and c == ",":
+            seg = inner[start:i].strip()
+            if not seg:
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Empty element in flow collection at line {line_no}")
+            parts.append(seg)
+            start = i + 1
+        i += 1
+    if in_s or in_d or depth != 0:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed flow collection at line {line_no}")
+    tail = inner[start:].strip()
+    if not tail:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Trailing comma in flow collection at line {line_no}")
+    parts.append(tail)
+    return parts
+
+def yaml_parse_key(raw_key, line_no):
+    s = raw_key.strip()
+    if not s:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Empty mapping key at line {line_no}")
+    return yaml_unquote(s, line_no) if s[0] in ("'", '"') else s
+
+def yaml_parse_inline(text, line_no):
+    s = text.strip()
+    if not s:
+        return None
+    if s[0] in ("'", '"'):
+        return yaml_unquote(s, line_no)
+    if s[0] == "[":
+        if s[-1] != "]":
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed flow sequence at line {line_no}")
+        inner = s[1:-1].strip()
+        return [yaml_parse_inline(it, line_no) for it in yaml_split_flow(inner, line_no)] if inner else []
+    if s[0] == "{":
+        if s[-1] != "}":
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed flow mapping at line {line_no}")
+        inner = s[1:-1].strip()
+        m = {}
+        if inner:
+            for it in yaml_split_flow(inner, line_no):
+                cpos = yaml_find_colon(it)
+                if cpos < 0:
+                    raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Expected ':' in flow mapping at line {line_no}")
+                k = yaml_parse_key(it[:cpos], line_no)
+                vs = it[cpos + 1:].strip()
+                m[k] = yaml_parse_inline(vs, line_no) if vs else None
+        return m
+    if s[0] in ("]", "}", ","):
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected token '{s}' at line {line_no}")
+    if s in ("null", "Null", "NULL", "~"):
+        return None
+    if s in ("true", "True", "TRUE"):
+        return True
+    if s in ("false", "False", "FALSE"):
+        return False
+    if re.match(r"^-?\d+$", s):
+        return int(s)
+    if re.match(r"^-?\d+\.\d+$", s):
+        return float(s)
+    return s
+
+def yaml_is_seq(content):
+    return content == "-" or content.startswith("- ")
+
+def yaml_parse_node(tokens, idx, indent):
+    if yaml_is_seq(tokens[idx][2]):
+        return yaml_parse_seq(tokens, idx, indent)
+    return yaml_parse_map(tokens, idx, indent)
+
+def yaml_parse_map(tokens, idx, map_indent):
+    m, n = {}, len(tokens)
+    while idx < n and tokens[idx][1] == map_indent:
+        line_no, _, content = tokens[idx]
+        if yaml_is_seq(content):
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected sequence item in mapping at line {line_no}")
+        cpos = yaml_find_colon(content)
+        if cpos < 0:
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Expected mapping entry 'key: value' at line {line_no}")
+        k = yaml_parse_key(content[:cpos], line_no)
+        rest = content[cpos + 1:].strip()
+        idx += 1
+        if rest:
+            val = yaml_parse_inline(rest, line_no)
+            if idx < n and tokens[idx][1] > map_indent:
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected indentation under inline value at line {tokens[idx][0]}")
+            m[k] = val
+        else:
+            if idx < n and tokens[idx][1] > map_indent:
+                val, idx = yaml_parse_node(tokens, idx, tokens[idx][1])
+                m[k] = val
+            elif idx < n and tokens[idx][1] == map_indent and yaml_is_seq(tokens[idx][2]):
+                val, idx = yaml_parse_seq(tokens, idx, map_indent)
+                m[k] = val
+            else:
+                m[k] = None
+    if idx < n and tokens[idx][1] > map_indent:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Invalid indentation at line {tokens[idx][0]}")
+    return m, idx
+
+def yaml_parse_seq(tokens, idx, seq_indent):
+    arr, n = [], len(tokens)
+    while idx < n and tokens[idx][1] == seq_indent and yaml_is_seq(tokens[idx][2]):
+        line_no, _, content = tokens[idx]
+        after = content[1:]
+        rest = after.lstrip(" ")
+        item_indent = seq_indent + 1 + (len(after) - len(rest))
+        idx += 1
+        if not rest:
+            if idx < n and tokens[idx][1] > seq_indent:
+                val, idx = yaml_parse_node(tokens, idx, tokens[idx][1])
+                arr.append(val)
+            else:
+                arr.append(None)
+            continue
+        if yaml_is_seq(rest):
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Nested inline '- -' sequence not supported at line {line_no}")
+        cpos = yaml_find_colon(rest)
+        if cpos >= 0:
+            imap = {}
+            k = yaml_parse_key(rest[:cpos], line_no)
+            vrest = rest[cpos + 1:].strip()
+            if vrest:
+                val = yaml_parse_inline(vrest, line_no)
+                if idx < n and tokens[idx][1] > item_indent:
+                    raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected indentation under inline value at line {tokens[idx][0]}")
+                imap[k] = val
+            else:
+                if idx < n and tokens[idx][1] > item_indent:
+                    imap[k], idx = yaml_parse_node(tokens, idx, tokens[idx][1])
+                elif idx < n and tokens[idx][1] == item_indent and yaml_is_seq(tokens[idx][2]):
+                    imap[k], idx = yaml_parse_seq(tokens, idx, item_indent)
+                else:
+                    imap[k] = None
+            if idx < n and tokens[idx][1] == item_indent and not yaml_is_seq(tokens[idx][2]):
+                more, idx = yaml_parse_map(tokens, idx, item_indent)
+                imap.update(more)
+            if idx < n and tokens[idx][1] > seq_indent:
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Invalid indentation in sequence item at line {tokens[idx][0]}")
+            arr.append(imap)
+        else:
+            val = yaml_parse_inline(rest, line_no)
+            if idx < n and tokens[idx][1] > seq_indent:
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected indentation under sequence scalar at line {tokens[idx][0]}")
+            arr.append(val)
+    if idx < n and tokens[idx][1] > seq_indent:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Invalid indentation after sequence at line {tokens[idx][0]}")
+    return arr, idx
+
+def parse_yaml_doc(text):
+    clean = text[1:] if text.startswith("\ufeff") else text
+    tokens = []
+    for ln_idx, line in enumerate(clean.splitlines(), start=1):
+        if not line.strip():
+            continue
+        indent = 0
+        while indent < len(line):
+            ch = line[indent]
+            if ch == " ":
+                indent += 1
+            elif ch == "\t":
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Tab indentation at line {ln_idx}")
+            else:
+                break
+        raw = line[indent:]
+        if not raw.strip() or raw.startswith("#"):
+            continue
+        in_s, in_d, esc, cut = False, False, False, len(raw)
+        i, n = 0, len(raw)
+        while i < n:
+            c = raw[i]
+            if in_d:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_d = False
+                i += 1
+                continue
+            if in_s:
+                if c == "'":
+                    if i + 1 < n and raw[i + 1] == "'":
+                        i += 2
+                        continue
+                    in_s = False
+                i += 1
+                continue
+            at_b = (i == 0) or (raw[i - 1] in (" ", "\t", ":", "[", "{", ","))
+            if c == "#" and (i == 0 or raw[i - 1] in (" ", "\t")):
+                cut = i
+                break
+            if c == '"' and at_b:
+                in_d = True
+            elif c == "'" and at_b:
+                in_s = True
+            i += 1
+        if in_s or in_d or esc:
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed quoted string at line {ln_idx}")
+        content = raw[:cut].rstrip()
+        if content:
+            tokens.append((ln_idx, indent, content))
+    if not tokens:
+        return {}
+    if len(tokens) == 1 and tokens[0][2].startswith("{"):
+        val = yaml_parse_inline(tokens[0][2], tokens[0][0])
+        if not isinstance(val, dict):
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line {tokens[0][0]}")
+        return val
+    if yaml_is_seq(tokens[0][2]) or yaml_find_colon(tokens[0][2]) < 0:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line {tokens[0][0]}")
+    root, next_idx = yaml_parse_map(tokens, 0, tokens[0][1])
+    if next_idx < len(tokens):
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected content at line {tokens[next_idx][0]}")
+    return root
+
+def yaml_fmt_scalar(val):
+    if val is None:
+        return "null"
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (int, float)):
+        return str(val)
+    s = str(val)
+    need_q = (
+        len(s) == 0 or s[0] == " " or s[-1] == " "
+        or bool(re.match(r"^(?:true|false|yes|no|on|off|null|~)$", s, re.IGNORECASE))
+        or bool(re.match(r"^-?\d+(?:\.\d+)?$", s))
+        or any(ch in s for ch in ("#", "[", "]", "{", "}", "'", '"', "\n", "\r", "\t", ","))
+        or (": " in s) or s.endswith(":")
+        or s.startswith(("- ", "? ", "&", "*", "!", "|", ">", "%", "@", "`")) or s == "-"
+    )
+    if not need_q:
+        return s
+    esc = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return f'"{esc}"'
+
+def yaml_dump_lines(val, indent):
+    pad = " " * indent
+    lines = []
+    if isinstance(val, dict):
+        if not val:
+            return [pad + "{}"]
+        for k, v in val.items():
+            ks = yaml_fmt_scalar(str(k))
+            if isinstance(v, dict):
+                if not v:
+                    lines.append(f"{pad}{ks}: {{}}")
+                else:
+                    lines.append(f"{pad}{ks}:")
+                    lines.extend(yaml_dump_lines(v, indent + 2))
+            elif isinstance(v, list):
+                if not v:
+                    lines.append(f"{pad}{ks}: []")
+                else:
+                    lines.append(f"{pad}{ks}:")
+                    lines.extend(yaml_dump_lines(v, indent + 2))
+            else:
+                lines.append(f"{pad}{ks}: {yaml_fmt_scalar(v)}")
+        return lines
+    if isinstance(val, list):
+        if not val:
+            return [pad + "[]"]
+        for it in val:
+            if isinstance(it, dict) and it:
+                first = True
+                for ik, iv in it.items():
+                    iks = yaml_fmt_scalar(str(ik))
+                    pref = f"{pad}- " if first else f"{pad}  "
+                    first = False
+                    if isinstance(iv, dict):
+                        if not iv:
+                            lines.append(f"{pref}{iks}: {{}}")
+                        else:
+                            lines.append(f"{pref}{iks}:")
+                            lines.extend(yaml_dump_lines(iv, indent + 4))
+                    elif isinstance(iv, list):
+                        if not iv:
+                            lines.append(f"{pref}{iks}: []")
+                        else:
+                            lines.append(f"{pref}{iks}:")
+                            lines.extend(yaml_dump_lines(iv, indent + 4))
+                    else:
+                        lines.append(f"{pref}{iks}: {yaml_fmt_scalar(iv)}")
+            elif isinstance(it, list):
+                if not it:
+                    lines.append(f"{pad}- []")
+                else:
+                    lines.append(f"{pad}-")
+                    lines.extend(yaml_dump_lines(it, indent + 2))
+            elif isinstance(it, dict):
+                lines.append(f"{pad}- {{}}")
+            else:
+                lines.append(f"{pad}- {yaml_fmt_scalar(it)}")
+        return lines
+    return [pad + yaml_fmt_scalar(val)]
+
+def dump_yaml_doc(doc):
+    if isinstance(doc, dict) and not doc:
+        return "hooks: {}\n"
+    return "\n".join(yaml_dump_lines(doc, 0)) + "\n"
+
+def coerce_hook_list(val, ev_name):
+    if val is None:
+        return []
+    if isinstance(val, dict):
+        return [val]
+    if isinstance(val, list):
+        return list(val)
+    raise RuntimeError(f"INVALID_EXTENSIONS_YAML: 'hooks.{ev_name}' must be a list or mapping")
+
+def hooks_summary(action, file_exists, modified, removed_count, doc):
+    hooks_node = doc.get("hooks") if isinstance(doc, dict) else None
+    if hooks_node is not None and not isinstance(hooks_node, dict):
+        raise RuntimeError("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping")
+    managed_by_ev = {ms["event"]: ms for ms in MANAGED_HOOKS}
+    unrelated_count, other_sg_count, sg_by_ev = 0, 0, {}
+    if hooks_node is not None:
+        for ev_k, ev_v in hooks_node.items():
+            ev_s = str(ev_k)
+            for entry in coerce_hook_list(ev_v, ev_s):
+                if is_sg_hook(entry):
+                    if ev_s in managed_by_ev:
+                        sg_by_ev.setdefault(ev_s, entry)
+                    else:
+                        other_sg_count += 1
+                elif isinstance(entry, dict):
+                    unrelated_count += 1
+    managed_out, active_c, missing_c = {}, 0, 0
+    for ms in MANAGED_HOOKS:
+        ev, mode = ms["event"], ms["mode"]
+        if ev not in sg_by_ev:
+            missing_c += 1
+            managed_out[ev] = {
+                "present": False, "mode": mode, "enabled": None,
+                "optional": None, "condition": None, "effective_status": "missing",
+            }
+        else:
+            e = sg_by_ev[ev]
+            en_raw = e.get("enabled")
+            enabled_v = True if en_raw is None else (en_raw if isinstance(en_raw, bool) else str(en_raw).strip().lower() != "false")
+            op_raw = e.get("optional")
+            optional_v = True if op_raw is None else (op_raw if isinstance(op_raw, bool) else str(op_raw).strip().lower() != "false")
+            cond_raw = e.get("condition")
+            cond_v = None if cond_raw is None else str(cond_raw)
+            if not enabled_v:
+                eff = "disabled"
+            elif cond_v is not None and cond_v.strip() != "":
+                eff = "skipped_by_condition"
+            else:
+                eff = "active"
+                active_c += 1
+            managed_out[ev] = {
+                "present": True, "mode": mode, "enabled": enabled_v,
+                "optional": optional_v, "condition": cond_v, "effective_status": eff,
+            }
+    if active_c == len(MANAGED_HOOKS):
+        overall = "on"
+    elif missing_c == len(MANAGED_HOOKS) and other_sg_count == 0:
+        overall = "off"
+    else:
+        overall = "partial"
+    return {
+        "action": action,
+        "extensions_file": ".specify/extensions.yml",
+        "file_exists": file_exists,
+        "overall_state": overall,
+        "modified": modified,
+        "removed_count": removed_count,
+        "unrelated_hook_count": unrelated_count,
+        "managed_hooks": managed_out,
+    }
+
+def cmd_hooks(repo_fs, action):
+    act = (action or "").strip().lower()
+    if act not in ("on", "off", "status"):
+        sys.stderr.write(f"INVALID_GRAPH_HOOK_ACTION: '{action}' (expected on, off, or status)\n")
+        return 1
+    root = repo_fs if (repo_fs and repo_fs.strip()) else "."
+    ext_path = os.path.join(os.path.abspath(root), ".specify", "extensions.yml")
+    exists = os.path.isfile(ext_path)
+
+    if act == "status":
+        doc = parse_yaml_doc(read_utf8(ext_path)) if exists else None
+        print(json.dumps(hooks_summary("status", exists, False, 0, doc), separators=(",", ":")))
+        return 0
+
+    if act == "off":
+        if not exists:
+            print(json.dumps(hooks_summary("off", False, False, 0, None), separators=(",", ":")))
+            return 0
+        doc = parse_yaml_doc(read_utf8(ext_path))
+        removed_count = 0
+        hooks_node = doc.get("hooks")
+        if hooks_node is not None:
+            if not isinstance(hooks_node, dict):
+                raise RuntimeError("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping")
+            for ev in list(hooks_node.keys()):
+                if hooks_node[ev] is None:
+                    continue
+                entries = coerce_hook_list(hooks_node[ev], str(ev))
+                kept = [e for e in entries if not is_sg_hook(e)]
+                ev_rem = len(entries) - len(kept)
+                if ev_rem > 0:
+                    removed_count += ev_rem
+                    if not kept:
+                        del hooks_node[ev]
+                    else:
+                        hooks_node[ev] = kept
+        modified = removed_count > 0
+        if modified:
+            if not doc:
+                doc["hooks"] = {}
+            write_utf8_lf(ext_path, dump_yaml_doc(doc))
+        print(json.dumps(hooks_summary("off", True, modified, removed_count, doc), separators=(",", ":")))
+        return 0
+
+    old_bytes = None
+    if exists:
+        with open(ext_path, "rb") as fh:
+            old_bytes = fh.read()
+        doc = parse_yaml_doc(read_utf8(ext_path))
+    else:
+        doc = {}
+    if doc.get("hooks") is None:
+        doc["hooks"] = {}
+    elif not isinstance(doc["hooks"], dict):
+        raise RuntimeError("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping")
+    hooks_node = doc["hooks"]
+    for ev in list(hooks_node.keys()):
+        if isinstance(hooks_node[ev], dict):
+            hooks_node[ev] = coerce_hook_list(hooks_node[ev], str(ev))
+    for ms in MANAGED_HOOKS:
+        ev = ms["event"]
+        kept = [e for e in coerce_hook_list(hooks_node.get(ev), ev) if not is_sg_hook(e)]
+        kept.append(canonical_hook_entry(ms))
+        hooks_node[ev] = kept
+    yaml_out = dump_yaml_doc(doc)
+    new_bytes = yaml_out.encode("utf-8")
+    modified = (old_bytes != new_bytes)
+    if modified:
+        write_utf8_lf(ext_path, yaml_out)
+    print(json.dumps(hooks_summary("on", True, modified, 0, doc), separators=(",", ":")))
+    return 0
 
 if __name__ == "__main__":
     main()
@@ -2747,6 +4261,586 @@ function cmdApplyTasks(tasksFs, tasksDisp, findingsJson, applyFlag) {
   return 0;
 }
 
+const MANAGED_HOOKS = [
+  {
+    event: "after_clarify",
+    mode: "scout",
+    prompt: "Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan",
+    description: "SpecKit Graph scout (graph-context.md)",
+  },
+  {
+    event: "before_analyze",
+    mode: "impact",
+    prompt: "Audit blast radius, missing tests, and [P] wave collisions into impact-report.md (tasks.md read-only)",
+    description: "SpecKit Graph impact (impact-report.md)",
+  },
+  {
+    event: "after_converge",
+    mode: "sync",
+    prompt: "Run sync ONLY when converged (0 open [ ] tasks and >=1 [x]/[X] task); skip if convergence was not reached",
+    description: "SpecKit Graph sync (post-converge only)",
+  },
+];
+
+function isYamlMap(v) {
+  return v instanceof Map;
+}
+
+function canonicalHookEntry(spec) {
+  const m = new Map();
+  m.set("extension", "speckit-graph");
+  m.set("command", "speckit.graph");
+  m.set("enabled", true);
+  m.set("optional", false);
+  m.set("priority", 10);
+  m.set("prompt", spec.prompt);
+  m.set("description", spec.description);
+  m.set("condition", null);
+  return m;
+}
+
+function isSgHook(entry) {
+  if (!isYamlMap(entry)) return false;
+  const ext = entry.get("extension") !== null && entry.get("extension") !== undefined ? String(entry.get("extension")).trim() : "";
+  const cmd = entry.get("command") !== null && entry.get("command") !== undefined ? String(entry.get("command")).trim() : "";
+  return ext === "speckit-graph" || cmd === "speckit.graph";
+}
+
+function yamlFindColon(text) {
+  let inS = false, inD = false, esc = false, depth = 0, prevQ = false;
+  const n = text.length;
+  for (let i = 0; i < n; i++) {
+    const c = text[i];
+    if (inD) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') { inD = false; prevQ = true; }
+      continue;
+    }
+    if (inS) {
+      if (c === "'") {
+        if (i + 1 < n && text[i + 1] === "'") { i++; continue; }
+        inS = false;
+        prevQ = true;
+      }
+      continue;
+    }
+    const atB = i === 0 || text[i - 1] === " " || text[i - 1] === "\t" || text[i - 1] === ":" || text[i - 1] === "[" || text[i - 1] === "{" || text[i - 1] === ",";
+    if (c === '"' && atB) { inD = true; prevQ = false; continue; }
+    if (c === "'" && atB) { inS = true; prevQ = false; continue; }
+    if (c === "[" || c === "{") { depth++; prevQ = false; continue; }
+    if (c === "]" || c === "}") { depth--; prevQ = false; continue; }
+    if (depth === 0 && c === ":") {
+      if (i + 1 === n || text[i + 1] === " " || text[i + 1] === "\t" || prevQ) return i;
+    }
+    if (c !== " " && c !== "\t") prevQ = false;
+  }
+  return -1;
+}
+
+function yamlUnquote(text, lineNo) {
+  const s = text.trim();
+  if (s.length < 2) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed quoted string at line ${lineNo}`);
+  const q = s[0];
+  if (q === "'") {
+    if (s[s.length - 1] !== "'") throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected trailing characters after single-quoted string at line ${lineNo}`);
+    let out = "";
+    const end = s.length - 1;
+    for (let i = 1; i < end; i++) {
+      const c = s[i];
+      if (c === "'") {
+        if (i + 1 < end && s[i + 1] === "'") { out += "'"; i++; continue; }
+        throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected trailing characters after single-quoted string at line ${lineNo}`);
+      }
+      out += c;
+    }
+    return out;
+  }
+  if (q === '"') {
+    const escMap = { "\\": "\\", '"': '"', "/": "/", n: "\n", r: "\r", t: "\t" };
+    let out = "", closed = false;
+    for (let i = 1; i < s.length; i++) {
+      const c = s[i];
+      if (c === "\\") {
+        if (i + 1 >= s.length) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed escape in double-quoted string at line ${lineNo}`);
+        const nx = s[i + 1];
+        out += Object.prototype.hasOwnProperty.call(escMap, nx) ? escMap[nx] : nx;
+        i++;
+        continue;
+      }
+      if (c === '"') {
+        if (i !== s.length - 1) throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected trailing characters after double-quoted string at line ${lineNo}`);
+        closed = true;
+        break;
+      }
+      out += c;
+    }
+    if (!closed) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed double-quoted string at line ${lineNo}`);
+    return out;
+  }
+  return s;
+}
+
+function yamlSplitFlow(inner, lineNo) {
+  const parts = [];
+  let inS = false, inD = false, esc = false, depth = 0, start = 0;
+  const n = inner.length;
+  for (let i = 0; i < n; i++) {
+    const c = inner[i];
+    if (inD) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inD = false;
+      continue;
+    }
+    if (inS) {
+      if (c === "'") {
+        if (i + 1 < n && inner[i + 1] === "'") { i++; continue; }
+        inS = false;
+      }
+      continue;
+    }
+    const atB = i === 0 || inner[i - 1] === " " || inner[i - 1] === "\t" || inner[i - 1] === ":" || inner[i - 1] === "[" || inner[i - 1] === "{" || inner[i - 1] === ",";
+    if (c === '"' && atB) { inD = true; continue; }
+    if (c === "'" && atB) { inS = true; continue; }
+    if (c === "[" || c === "{") depth++;
+    else if (c === "]" || c === "}") {
+      depth--;
+      if (depth < 0) throw new Error(`INVALID_EXTENSIONS_YAML: Unmatched closing bracket in flow collection at line ${lineNo}`);
+    } else if (depth === 0 && c === ",") {
+      const seg = inner.slice(start, i).trim();
+      if (!seg) throw new Error(`INVALID_EXTENSIONS_YAML: Empty element in flow collection at line ${lineNo}`);
+      parts.push(seg);
+      start = i + 1;
+    }
+  }
+  if (inS || inD || depth !== 0) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed flow collection at line ${lineNo}`);
+  const tail = inner.slice(start).trim();
+  if (!tail) throw new Error(`INVALID_EXTENSIONS_YAML: Trailing comma in flow collection at line ${lineNo}`);
+  parts.push(tail);
+  return parts;
+}
+
+function yamlParseKey(rawKey, lineNo) {
+  const s = rawKey.trim();
+  if (!s) throw new Error(`INVALID_EXTENSIONS_YAML: Empty mapping key at line ${lineNo}`);
+  return (s[0] === "'" || s[0] === '"') ? yamlUnquote(s, lineNo) : s;
+}
+
+function yamlParseInline(text, lineNo) {
+  const s = text.trim();
+  if (!s) return null;
+  if (s[0] === "'" || s[0] === '"') return yamlUnquote(s, lineNo);
+  if (s[0] === "[") {
+    if (s[s.length - 1] !== "]") throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed flow sequence at line ${lineNo}`);
+    const inner = s.slice(1, -1).trim();
+    return inner ? yamlSplitFlow(inner, lineNo).map((it) => yamlParseInline(it, lineNo)) : [];
+  }
+  if (s[0] === "{") {
+    if (s[s.length - 1] !== "}") throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed flow mapping at line ${lineNo}`);
+    const inner = s.slice(1, -1).trim();
+    const m = new Map();
+    if (inner) {
+      for (const it of yamlSplitFlow(inner, lineNo)) {
+        const cpos = yamlFindColon(it);
+        if (cpos < 0) throw new Error(`INVALID_EXTENSIONS_YAML: Expected ':' in flow mapping at line ${lineNo}`);
+        const k = yamlParseKey(it.slice(0, cpos), lineNo);
+        const vs = it.slice(cpos + 1).trim();
+        m.set(k, vs ? yamlParseInline(vs, lineNo) : null);
+      }
+    }
+    return m;
+  }
+  if (s[0] === "]" || s[0] === "}" || s[0] === ",") throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected token '${s}' at line ${lineNo}`);
+  if (s === "null" || s === "Null" || s === "NULL" || s === "~") return null;
+  if (s === "true" || s === "True" || s === "TRUE") return true;
+  if (s === "false" || s === "False" || s === "FALSE") return false;
+  if (/^-?\d+$/.test(s)) return parseInt(s, 10);
+  if (/^-?\d+\.\d+$/.test(s)) return parseFloat(s);
+  return s;
+}
+
+function yamlIsSeq(content) {
+  return content === "-" || content.startsWith("- ");
+}
+
+function yamlParseNode(tokens, idx, indent) {
+  return yamlIsSeq(tokens[idx].content) ? yamlParseSeq(tokens, idx, indent) : yamlParseMap(tokens, idx, indent);
+}
+
+function yamlParseMap(tokens, idx, mapIndent) {
+  const m = new Map();
+  const n = tokens.length;
+  while (idx < n && tokens[idx].indent === mapIndent) {
+    const { lineNo, content } = tokens[idx];
+    if (yamlIsSeq(content)) throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected sequence item in mapping at line ${lineNo}`);
+    const cpos = yamlFindColon(content);
+    if (cpos < 0) throw new Error(`INVALID_EXTENSIONS_YAML: Expected mapping entry 'key: value' at line ${lineNo}`);
+    const k = yamlParseKey(content.slice(0, cpos), lineNo);
+    const rest = content.slice(cpos + 1).trim();
+    idx++;
+    if (rest) {
+      const val = yamlParseInline(rest, lineNo);
+      if (idx < n && tokens[idx].indent > mapIndent) throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected indentation under inline value at line ${tokens[idx].lineNo}`);
+      m.set(k, val);
+    } else {
+      if (idx < n && tokens[idx].indent > mapIndent) {
+        const sub = yamlParseNode(tokens, idx, tokens[idx].indent);
+        m.set(k, sub.value);
+        idx = sub.nextIdx;
+      } else if (idx < n && tokens[idx].indent === mapIndent && yamlIsSeq(tokens[idx].content)) {
+        const sub = yamlParseSeq(tokens, idx, mapIndent);
+        m.set(k, sub.value);
+        idx = sub.nextIdx;
+      } else {
+        m.set(k, null);
+      }
+    }
+  }
+  if (idx < n && tokens[idx].indent > mapIndent) throw new Error(`INVALID_EXTENSIONS_YAML: Invalid indentation at line ${tokens[idx].lineNo}`);
+  return { value: m, nextIdx: idx };
+}
+
+function yamlParseSeq(tokens, idx, seqIndent) {
+  const arr = [];
+  const n = tokens.length;
+  while (idx < n && tokens[idx].indent === seqIndent && yamlIsSeq(tokens[idx].content)) {
+    const { lineNo, content } = tokens[idx];
+    const after = content.slice(1);
+    const rest = after.replace(/^ +/, "");
+    const itemIndent = seqIndent + 1 + (after.length - rest.length);
+    idx++;
+    if (!rest) {
+      if (idx < n && tokens[idx].indent > seqIndent) {
+        const sub = yamlParseNode(tokens, idx, tokens[idx].indent);
+        arr.push(sub.value);
+        idx = sub.nextIdx;
+      } else {
+        arr.push(null);
+      }
+      continue;
+    }
+    if (yamlIsSeq(rest)) throw new Error(`INVALID_EXTENSIONS_YAML: Nested inline '- -' sequence not supported at line ${lineNo}`);
+    const cpos = yamlFindColon(rest);
+    if (cpos >= 0) {
+      const imap = new Map();
+      const k = yamlParseKey(rest.slice(0, cpos), lineNo);
+      const vrest = rest.slice(cpos + 1).trim();
+      if (vrest) {
+        const val = yamlParseInline(vrest, lineNo);
+        if (idx < n && tokens[idx].indent > itemIndent) throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected indentation under inline value at line ${tokens[idx].lineNo}`);
+        imap.set(k, val);
+      } else {
+        if (idx < n && tokens[idx].indent > itemIndent) {
+          const sub = yamlParseNode(tokens, idx, tokens[idx].indent);
+          imap.set(k, sub.value);
+          idx = sub.nextIdx;
+        } else if (idx < n && tokens[idx].indent === itemIndent && yamlIsSeq(tokens[idx].content)) {
+          const sub = yamlParseSeq(tokens, idx, itemIndent);
+          imap.set(k, sub.value);
+          idx = sub.nextIdx;
+        } else {
+          imap.set(k, null);
+        }
+      }
+      if (idx < n && tokens[idx].indent === itemIndent && !yamlIsSeq(tokens[idx].content)) {
+        const more = yamlParseMap(tokens, idx, itemIndent);
+        for (const [mk, mv] of more.value.entries()) imap.set(mk, mv);
+        idx = more.nextIdx;
+      }
+      if (idx < n && tokens[idx].indent > seqIndent) throw new Error(`INVALID_EXTENSIONS_YAML: Invalid indentation in sequence item at line ${tokens[idx].lineNo}`);
+      arr.push(imap);
+    } else {
+      const val = yamlParseInline(rest, lineNo);
+      if (idx < n && tokens[idx].indent > seqIndent) throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected indentation under sequence scalar at line ${tokens[idx].lineNo}`);
+      arr.push(val);
+    }
+  }
+  if (idx < n && tokens[idx].indent > seqIndent) throw new Error(`INVALID_EXTENSIONS_YAML: Invalid indentation after sequence at line ${tokens[idx].lineNo}`);
+  return { value: arr, nextIdx: idx };
+}
+
+function parseYamlDoc(text) {
+  const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const lines = clean.split(/\r?\n/);
+  const tokens = [];
+  for (let lnIdx = 0; lnIdx < lines.length; lnIdx++) {
+    const lineNo = lnIdx + 1;
+    const line = lines[lnIdx];
+    if (!line.trim()) continue;
+    let indent = 0;
+    while (indent < line.length) {
+      const ch = line[indent];
+      if (ch === " ") indent++;
+      else if (ch === "\t") throw new Error(`INVALID_EXTENSIONS_YAML: Tab indentation at line ${lineNo}`);
+      else break;
+    }
+    const raw = line.slice(indent);
+    if (!raw.trim() || raw.startsWith("#")) continue;
+    let inS = false, inD = false, esc = false, cut = raw.length;
+    for (let i = 0; i < raw.length; i++) {
+      const c = raw[i];
+      if (inD) {
+        if (esc) esc = false;
+        else if (c === "\\") esc = true;
+        else if (c === '"') inD = false;
+        continue;
+      }
+      if (inS) {
+        if (c === "'") {
+          if (i + 1 < raw.length && raw[i + 1] === "'") { i++; continue; }
+          inS = false;
+        }
+        continue;
+      }
+      const atB = i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t" || raw[i - 1] === ":" || raw[i - 1] === "[" || raw[i - 1] === "{" || raw[i - 1] === ",";
+      if (c === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t")) { cut = i; break; }
+      if (c === '"' && atB) inD = true;
+      else if (c === "'" && atB) inS = true;
+    }
+    if (inS || inD || esc) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed quoted string at line ${lineNo}`);
+    const content = raw.slice(0, cut).replace(/\s+$/, "");
+    if (content) tokens.push({ lineNo, indent, content });
+  }
+  if (!tokens.length) return new Map();
+  if (tokens.length === 1 && tokens[0].content.startsWith("{")) {
+    const val = yamlParseInline(tokens[0].content, tokens[0].lineNo);
+    if (!isYamlMap(val)) throw new Error(`INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line ${tokens[0].lineNo}`);
+    return val;
+  }
+  if (yamlIsSeq(tokens[0].content) || yamlFindColon(tokens[0].content) < 0) {
+    throw new Error(`INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line ${tokens[0].lineNo}`);
+  }
+  const root = yamlParseMap(tokens, 0, tokens[0].indent);
+  if (root.nextIdx < tokens.length) throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected content at line ${tokens[root.nextIdx].lineNo}`);
+  return root.value;
+}
+
+function yamlFmtScalar(val) {
+  if (val === null || val === undefined) return "null";
+  if (typeof val === "boolean") return val ? "true" : "false";
+  if (typeof val === "number") return String(val);
+  const s = String(val);
+  const needQ = (
+    s.length === 0 || s[0] === " " || s[s.length - 1] === " "
+    || /^(?:true|false|yes|no|on|off|null|~)$/i.test(s)
+    || /^-?\d+(?:\.\d+)?$/.test(s)
+    || /[[\]{}'"\n\r\t,#]/.test(s)
+    || s.includes(": ") || s.endsWith(":")
+    || /^(?:- |\? |[&*!|>%@`])/.test(s) || s === "-"
+  );
+  if (!needQ) return s;
+  const esc = s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
+  return `"${esc}"`;
+}
+
+function yamlDumpLines(val, indent) {
+  const pad = " ".repeat(indent);
+  const lines = [];
+  if (isYamlMap(val)) {
+    if (val.size === 0) return [pad + "{}"];
+    for (const [k, v] of val.entries()) {
+      const ks = yamlFmtScalar(String(k));
+      if (isYamlMap(v)) {
+        if (v.size === 0) lines.push(`${pad}${ks}: {}`);
+        else { lines.push(`${pad}${ks}:`); lines.push(...yamlDumpLines(v, indent + 2)); }
+      } else if (Array.isArray(v)) {
+        if (v.length === 0) lines.push(`${pad}${ks}: []`);
+        else { lines.push(`${pad}${ks}:`); lines.push(...yamlDumpLines(v, indent + 2)); }
+      } else {
+        lines.push(`${pad}${ks}: ${yamlFmtScalar(v)}`);
+      }
+    }
+    return lines;
+  }
+  if (Array.isArray(val)) {
+    if (val.length === 0) return [pad + "[]"];
+    for (const it of val) {
+      if (isYamlMap(it) && it.size > 0) {
+        let first = true;
+        for (const [ik, iv] of it.entries()) {
+          const iks = yamlFmtScalar(String(ik));
+          const pref = first ? `${pad}- ` : `${pad}  `;
+          first = false;
+          if (isYamlMap(iv)) {
+            if (iv.size === 0) lines.push(`${pref}${iks}: {}`);
+            else { lines.push(`${pref}${iks}:`); lines.push(...yamlDumpLines(iv, indent + 4)); }
+          } else if (Array.isArray(iv)) {
+            if (iv.length === 0) lines.push(`${pref}${iks}: []`);
+            else { lines.push(`${pref}${iks}:`); lines.push(...yamlDumpLines(iv, indent + 4)); }
+          } else {
+            lines.push(`${pref}${iks}: ${yamlFmtScalar(iv)}`);
+          }
+        }
+      } else if (Array.isArray(it)) {
+        if (it.length === 0) lines.push(`${pad}- []`);
+        else { lines.push(`${pad}-`); lines.push(...yamlDumpLines(it, indent + 2)); }
+      } else if (isYamlMap(it)) {
+        lines.push(`${pad}- {}`);
+      } else {
+        lines.push(`${pad}- ${yamlFmtScalar(it)}`);
+      }
+    }
+    return lines;
+  }
+  return [pad + yamlFmtScalar(val)];
+}
+
+function dumpYamlDoc(doc) {
+  if (isYamlMap(doc) && doc.size === 0) return "hooks: {}\n";
+  return yamlDumpLines(doc, 0).join("\n") + "\n";
+}
+
+function coerceHookList(val, evName) {
+  if (val === null || val === undefined) return [];
+  if (isYamlMap(val)) return [val];
+  if (Array.isArray(val)) return [...val];
+  throw new Error(`INVALID_EXTENSIONS_YAML: 'hooks.${evName}' must be a list or mapping`);
+}
+
+function hooksSummary(action, fileExists, modified, removedCount, doc) {
+  const hooksNode = isYamlMap(doc) && doc.has("hooks") ? doc.get("hooks") : null;
+  if (hooksNode !== null && hooksNode !== undefined && !isYamlMap(hooksNode)) {
+    throw new Error("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping");
+  }
+  const managedByEv = new Map(MANAGED_HOOKS.map((ms) => [ms.event, ms]));
+  let unrelatedCount = 0, otherSgCount = 0;
+  const sgByEv = new Map();
+  if (hooksNode) {
+    for (const [evK, evV] of hooksNode.entries()) {
+      const evS = String(evK);
+      for (const entry of coerceHookList(evV, evS)) {
+        if (isSgHook(entry)) {
+          if (managedByEv.has(evS)) {
+            if (!sgByEv.has(evS)) sgByEv.set(evS, entry);
+          } else {
+            otherSgCount++;
+          }
+        } else if (isYamlMap(entry)) {
+          unrelatedCount++;
+        }
+      }
+    }
+  }
+  const managedOut = {};
+  let activeC = 0, missingC = 0;
+  for (const ms of MANAGED_HOOKS) {
+    const ev = ms.event, mode = ms.mode;
+    if (!sgByEv.has(ev)) {
+      missingC++;
+      managedOut[ev] = { present: false, mode, enabled: null, optional: null, condition: null, effective_status: "missing" };
+    } else {
+      const e = sgByEv.get(ev);
+      const enRaw = e.has("enabled") ? e.get("enabled") : undefined;
+      const enabledV = (en_null(enRaw)) ? true : (typeof enRaw === "boolean" ? enRaw : String(enRaw).trim().toLowerCase() !== "false");
+      const opRaw = e.has("optional") ? e.get("optional") : undefined;
+      const optionalV = (en_null(opRaw)) ? true : (typeof opRaw === "boolean" ? opRaw : String(opRaw).trim().toLowerCase() !== "false");
+      const condRaw = e.has("condition") ? e.get("condition") : null;
+      const condV = (condRaw === null || condRaw === undefined) ? null : String(condRaw);
+      let eff = "active";
+      if (!enabledV) eff = "disabled";
+      else if (condV !== null && condV.trim() !== "") eff = "skipped_by_condition";
+      else activeC++;
+      managedOut[ev] = { present: true, mode, enabled: enabledV, optional: optionalV, condition: condV, effective_status: eff };
+    }
+  }
+  let overall = "partial";
+  if (activeC === MANAGED_HOOKS.length) overall = "on";
+  else if (missingC === MANAGED_HOOKS.length && otherSgCount === 0) overall = "off";
+  return {
+    action,
+    extensions_file: ".specify/extensions.yml",
+    file_exists: fileExists,
+    overall_state: overall,
+    modified,
+    removed_count: removedCount,
+    unrelated_hook_count: unrelatedCount,
+    managed_hooks: managedOut,
+  };
+}
+
+function en_null(v) {
+  return v === null || v === undefined;
+}
+
+function cmdHooks(repoFs, action) {
+  const act = (action || "").trim().toLowerCase();
+  if (act !== "on" && act !== "off" && act !== "status") {
+    process.stderr.write(`INVALID_GRAPH_HOOK_ACTION: '${action}' (expected on, off, or status)\n`);
+    return 1;
+  }
+  const root = (repoFs && repoFs.trim()) ? repoFs : ".";
+  const extPath = path.join(path.resolve(root), ".specify", "extensions.yml");
+  const exists = isFile(extPath);
+
+  if (act === "status") {
+    const doc = exists ? parseYamlDoc(readUtf8(extPath)) : null;
+    console.log(JSON.stringify(hooksSummary("status", exists, false, 0, doc)));
+    return 0;
+  }
+
+  if (act === "off") {
+    if (!exists) {
+      console.log(JSON.stringify(hooksSummary("off", false, false, 0, null)));
+      return 0;
+    }
+    const doc = parseYamlDoc(readUtf8(extPath));
+    let removedCount = 0;
+    const hooksNode = doc.has("hooks") ? doc.get("hooks") : null;
+    if (hooksNode !== null && hooksNode !== undefined) {
+      if (!isYamlMap(hooksNode)) throw new Error("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping");
+      for (const ev of Array.from(hooksNode.keys())) {
+        const cur = hooksNode.get(ev);
+        if (cur === null || cur === undefined) continue;
+        const entries = coerceHookList(cur, String(ev));
+        const kept = entries.filter((e) => !isSgHook(e));
+        const evRem = entries.length - kept.length;
+        if (evRem > 0) {
+          removedCount += evRem;
+          if (kept.length === 0) hooksNode.delete(ev);
+          else hooksNode.set(ev, kept);
+        }
+      }
+    }
+    const modified = removedCount > 0;
+    if (modified) {
+      if (doc.size === 0) doc.set("hooks", new Map());
+      writeUtf8Lf(extPath, dumpYamlDoc(doc));
+    }
+    console.log(JSON.stringify(hooksSummary("off", true, modified, removedCount, doc)));
+    return 0;
+  }
+
+  let oldBuf = null;
+  let doc;
+  if (exists) {
+    oldBuf = fs.readFileSync(extPath);
+    doc = parseYamlDoc(readUtf8(extPath));
+  } else {
+    doc = new Map();
+  }
+  const curHooks = doc.has("hooks") ? doc.get("hooks") : null;
+  if (curHooks === null || curHooks === undefined) doc.set("hooks", new Map());
+  else if (!isYamlMap(curHooks)) throw new Error("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping");
+  const hooksNode = doc.get("hooks");
+  for (const ev of Array.from(hooksNode.keys())) {
+    const val = hooksNode.get(ev);
+    if (isYamlMap(val)) hooksNode.set(ev, coerceHookList(val, String(ev)));
+  }
+  for (const ms of MANAGED_HOOKS) {
+    const ev = ms.event;
+    const kept = coerceHookList(hooksNode.has(ev) ? hooksNode.get(ev) : null, ev).filter((e) => !isSgHook(e));
+    kept.push(canonicalHookEntry(ms));
+    hooksNode.set(ev, kept);
+  }
+  const yamlOut = dumpYamlDoc(doc);
+  const newBuf = Buffer.from(yamlOut, "utf8");
+  const modified = !oldBuf || Buffer.compare(oldBuf, newBuf) !== 0;
+  if (modified) writeUtf8Lf(extPath, yamlOut);
+  console.log(JSON.stringify(hooksSummary("on", true, modified, 0, doc)));
+  return 0;
+}
+
 const markerIdx = process.argv.indexOf("__SPECKIT_ARGS__");
 const argv = markerIdx >= 0 ? process.argv.slice(markerIdx + 1) : process.argv.slice(2);
 const cmd = argv[0];
@@ -2754,6 +4848,7 @@ if (cmd === "resolve_mode") process.exit(cmdResolveMode(argv[1] || "", argv[2] |
 if (cmd === "local_scout") process.exit(cmdLocalScout(argv[1] || "", argv[2] || "", argv[3] || "", argv[4] || "", argv[5] || "", argv[6] || "15", argv[7] || "", argv[8] || ""));
 if (cmd === "local_impact") process.exit(cmdLocalImpact(argv[1] || "", argv[2] || "", argv[3] || "", argv[4] || "", argv[5] || "", argv[6] || "", argv[7] || ""));
 if (cmd === "apply_tasks") process.exit(cmdApplyTasks(argv[1] || "", argv[2] || "", argv[3] || "[]", argv[4] || ""));
+if (cmd === "hooks") process.exit(cmdHooks(argv[1] || "", argv[2] || ""));
 process.exit(2);
 SPECKIT_GRAPH_NODE_EOF
 }
@@ -2803,6 +4898,15 @@ speckit_graph_apply_tasks() {
   local tasks_fs
   tasks_fs="$(_speckit_graph_fs_path "${1:-}")"
   _speckit_graph_exec apply_tasks "$tasks_fs" "$tasks_disp" "${2:-[]}" "${3:-}"
+}
+
+speckit_graph_hooks() {
+  _speckit_graph_detect_runtime || return 1
+  local repo_fs=""
+  if [ -n "${1:-}" ]; then
+    repo_fs="$(_speckit_graph_fs_path "$1")"
+  fi
+  _speckit_graph_exec hooks "$repo_fs" "${2:-}"
 }
 ```
 
@@ -2873,3 +4977,72 @@ speckit_graph_apply_tasks() {
 - [HIGH] Verify and update impacted caller 'src/cli.ts' for changes in 'src/auth.ts' per impact:caller:src/cli.ts->src/auth.ts
 - [MEDIUM] Add or update automated tests covering 'src/auth.ts' per impact:test:src/auth.ts
 ```
+
+---
+
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.1`)
+
+### E.1 Canonical Spec Kit `v1.5.0` `.specify/extensions.yml` Entries
+
+`/speckit-graph hooks on` manages the following 3 entries in `<REPO_ROOT>/.specify/extensions.yml`:
+
+```yaml
+hooks:
+  after_clarify:
+    - extension: speckit-graph
+      command: speckit.graph
+      enabled: true
+      optional: false
+      priority: 10
+      prompt: "Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan"
+      description: "SpecKit Graph scout (graph-context.md)"
+      condition: null
+  before_analyze:
+    - extension: speckit-graph
+      command: speckit.graph
+      enabled: true
+      optional: false
+      priority: 10
+      prompt: "Audit blast radius, missing tests, and [P] wave collisions into impact-report.md (tasks.md read-only)"
+      description: "SpecKit Graph impact (impact-report.md)"
+      condition: null
+  after_converge:
+    - extension: speckit-graph
+      command: speckit.graph
+      enabled: true
+      optional: false
+      priority: 10
+      prompt: "Run sync ONLY when converged (0 open [ ] tasks and >=1 [x]/[X] task); skip if convergence was not reached"
+      description: "SpecKit Graph sync (post-converge only)"
+      condition: null
+```
+
+- **`command: speckit.graph`**: Spec Kit `v1.5.0` maps dots to hyphens (`speckit.graph` -> `/speckit-graph`).
+- **`condition: null` & `optional: false`**: Core `SKILL.md` files skip any hook with a non-empty `condition` and invoke mandatory `optional: false` hooks automatically (`EXECUTE_COMMAND: speckit.graph`).
+- **Hook-Event Mode Routing & `after_converge` Deferral**:
+  - `after_clarify` -> `scout` (`<FEATURE_DIR>/graph-context.md`).
+  - `before_analyze` -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only).
+  - `after_converge` -> `sync` **ONLY** when `✅ Converged` (`0` open `- [ ]` tasks and `>= 1` `[x]`/`[X]` task) **AND** not inside an active `/speckit-autoloop` run (`.specify/.autoloop-state.json` for `<FEATURE_DIR>` is not `running`/`awaiting_confirmation`); otherwise emits `[speckit-graph] Skipping after_converge sync: convergence not finalized yet.` and exits `0` without triggering `impact` or `sync`.
+
+### E.2 Shared JSON Output Schema (`Invoke-SpecKitGraphHooks -AsJson` / `speckit_graph_hooks`)
+
+```json
+{
+  "action": "status",
+  "extensions_file": ".specify/extensions.yml",
+  "file_exists": true,
+  "overall_state": "on",
+  "modified": false,
+  "removed_count": 0,
+  "unrelated_hook_count": 1,
+  "managed_hooks": {
+    "after_clarify": { "present": true, "mode": "scout", "enabled": true, "optional": false, "condition": null, "effective_status": "active" },
+    "before_analyze": { "present": true, "mode": "impact", "enabled": true, "optional": false, "condition": null, "effective_status": "active" },
+    "after_converge": { "present": true, "mode": "sync", "enabled": true, "optional": false, "condition": null, "effective_status": "active" }
+  }
+}
+```
+
+- Invalid actions fail with `INVALID_GRAPH_HOOK_ACTION` before touching disk.
+- Corrupt, tab-indented, unclosed-quote, or non-mapping `.specify/extensions.yml` fails with `INVALID_EXTENSIONS_YAML` without modifying the file.
+- All writes are strictly **UTF-8 without BOM** and **LF (`\n`)**.

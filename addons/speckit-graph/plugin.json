@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-graph",
   "displayName": "SpecKit Graph (Graphify Bridge)",
-  "version": "1.6.0",
-  "description": "Optional Dual-Backend code-graph intelligence addon for SpecKit Plus: codebase scouting & Reuse Map generation (scout), blast-radius, missing-test & [P] parallel wave dependency collision analysis (impact), and user-confirmed durable memory / local AST graph sync (sync) across Hosted Graphify MCP and Open-Source Graphify CLI.",
+  "version": "1.6.1",
+  "description": "Optional Dual-Backend code-graph intelligence addon for SpecKit Plus: codebase scouting & Reuse Map generation (scout), blast-radius, missing-test & [P] parallel wave dependency collision analysis (impact), user-confirmed durable memory / local AST graph sync (sync), and per-project Spec Kit v1.5.0 hook management (hooks on | off | status) across Hosted Graphify MCP and Open-Source Graphify CLI.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "vietdq99tb",

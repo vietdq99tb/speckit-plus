@@ -1,4 +1,4 @@
-# SpecKit Plus Workflow Bridge Rules (v1.6.0)
+# SpecKit Plus Workflow Bridge Rules (v1.6.1)
 
 Global rules bridging `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, `/speckit-autoloop`, and the 9 core `speckit-*` skills across sessions without altering any core `SKILL.md` file.
 
