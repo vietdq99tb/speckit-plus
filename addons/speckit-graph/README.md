@@ -1,6 +1,6 @@
-# SpecKit Graph (`v1.6.2`) — Optional Code-Graph Intelligence Addon
+# SpecKit Graph (`v1.6.3`) — Optional Code-Graph Intelligence Addon
 
-**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.2`)** built on top of Spec Kit `v1.5.1`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
+**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.3`)** built on top of Spec Kit `v1.5.1`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
 
 ---
 

@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1, macOS/Li
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.2"
+  version: "1.6.3"
 ---
 
 ## User Input
@@ -21,7 +21,7 @@ You **MUST** consider `$ARGUMENTS` before proceeding. Always respond in the user
 | Argument / Flag | Scope | Behavior |
 | :--- | :--- | :--- |
 | `scout` \| `impact` \| `sync` | Optional 1st keyword | Explicit execution mode. When omitted, resolve deterministically via **Smart Auto-Select** (`Resolve-SpecKitGraphMode` / `speckit_graph_resolve_mode`) or **Hook-Event Mode Routing** when triggered by `.specify/extensions.yml`. |
-| `hooks <on \| off \| status>` | Project-level | Manage Spec Kit `v1.5.0` `.specify/extensions.yml` hooks (`on`/`off`/`status`) without requiring `<FEATURE_DIR>`, MCP, or CLI; skips `before_graph`/`after_graph` hooks. Invalid sub-action fails with `INVALID_GRAPH_HOOK_ACTION`. |
+| `hooks <on \| off \| status>` | Project-level | Manage Spec Kit `v1.5.1` `.specify/extensions.yml` hooks (`on`/`off`/`status`) without requiring `<FEATURE_DIR>`, MCP, or CLI; skips `before_graph`/`after_graph` hooks. Invalid sub-action fails with `INVALID_GRAPH_HOOK_ACTION`. |
 | `--apply` | `impact` only | Opt-in **Append-Only** `tasks.md` remediation task write after **SpecKit Plus Bridge Rule 3** open `- [ ]` deduplication. Without `--apply`, `tasks.md` stays **0-byte Read-Only** unless the user explicitly confirms interactive application. |
 | `--feature-dir <path>` | All modes | Explicit feature dir override. When omitted, run `.specify/scripts/powershell/check-prerequisites.ps1`, `.specify/scripts/bash/check-prerequisites.sh`, or `.specify/scripts/python/check_prerequisites.py` with `SPECIFY_FEATURE_NO_PERSIST=1` (`-PathsOnly`/`--paths-only`), else check `.specify/feature.json` (`"feature_directory"`), current `NNN-*` Git branch, or latest `specs/<NNN-*>`. |
 | `--graph-path <path>` | Local backend | Explicit `graph.json` path via `Resolve-SpecKitGraphPath` / `speckit_graph_resolve_path`. Defaults to `$GRAPHIFY_OUT/graph.json` when strictly inside `<REPO_ROOT>`, else `<REPO_ROOT>/graphify-out/graph.json`; dirs/`<REPO_ROOT>` fail with `INVALID_GRAPH_PATH`. |
@@ -62,7 +62,7 @@ When the 1st arg is `hooks`, resolve `<REPO_ROOT>` and run `Invoke-SpecKitGraphH
 When invoked via `.specify/extensions.yml` (empty `$ARGUMENTS`), route by triggering event before Smart Auto-Select:
 
 - **`hooks.before_plan`** (legacy **`hooks.after_clarify`**) -> **`scout`** (`<FEATURE_DIR>/graph-context.md`), even if `plan.md` exists; never run `impact`/`sync`.
-- **`hooks.after_tasks`** (legacy **`hooks.before_analyze`**) -> **`impact`** (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only, never `--apply`, stamping `<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->` so `/speckit-autoloop` hits cache); never run `sync`.
+- **`hooks.after_tasks`** (legacy **`hooks.before_analyze`**) -> **`impact`** (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only, never `--apply`, stamping `- **Code + Tasks SHA-256**: <code_tasks_sha256>` so `/speckit-autoloop` hits cache); never run `sync`.
 - **`hooks.after_converge`** -> **`sync`** **ONLY** when outcome is `converged` (`✅ Converged`, never `tasks_appended`/`open_tasks_pending`), `.specify/.autoloop-state.json` for `<FEATURE_DIR>` is NOT active (`running`/`awaiting_confirmation`), AND `Resolve-SpecKitGraphMode` / `speckit_graph_resolve_mode` returns `'sync'` (`0` open `- [ ]`, `>= 1` `[x]`/`[X]`). Else **MUST NOT** trigger `impact`/`sync` — emit `[speckit-graph] Skipping after_converge sync: convergence not finalized yet.` and exit `0`.
 
 ---
@@ -76,7 +76,7 @@ When invoked via `.specify/extensions.yml` (empty `$ARGUMENTS`), route by trigge
    - Resolve `<MODE>` (`scout`, `impact`, or `sync`) via explicit keyword, **Hook-Event Mode Routing**, or Smart Auto-Select.
 
 2. **Pre-Execution Hooks (`hooks.before_graph` & `hooks.before_graph_<mode>`)**:
-   - If `.specify/extensions.yml` exists in `<REPO_ROOT>`, read `hooks.before_graph` then `hooks.before_graph_<mode>` (`before_graph_{scout,impact,sync}`), deduplicated in order, under Spec Kit `v1.5.0` rules:
+   - If `.specify/extensions.yml` exists in `<REPO_ROOT>`, read `hooks.before_graph` then `hooks.before_graph_<mode>` (`before_graph_{scout,impact,sync}`), deduplicated in order, under Spec Kit `v1.5.1` rules:
      - On invalid YAML, **never skip silently**: report parser error and state no hooks (`optional: false` included) were checked, then continue.
      - Skip `enabled: false` (default enabled) and non-empty `condition` (run only when absent/null/empty); map `.` -> `-` (`speckit.git.commit` -> `/speckit-git-commit`).
      - Mandatory (`optional: false`): emit `## Extension Hooks` / `**Automatic Pre-Hook**: {extension}` / ``Executing: `/{command}` `` / `EXECUTE_COMMAND: {command}` / `Wait for the result of the hook command before proceeding.`, then invoke `/{command}` and wait.
@@ -154,7 +154,7 @@ Audit blast radius, unaddressed callers/cross-repo consumers, missing linked tes
 
 1. **Extract Target Files & `[P]` Task Mappings**:
    - Parse repo-relative code paths and symbol targets from `tasks.md` (recording phase headers and open `- [ ]` `[P]` parallel tasks), `plan.md`, and `$ARGUMENTS`.
-   - Apply the **Spec Kit `v1.5.0` `Entity.field` False-Positive Guard**: never treat bare `data-model.md` citations (`User.email`, `Order.status`), version strings (`v1.6.2`), or runtime labels (`Node.js`) as file paths.
+   - Apply the **Spec Kit `v1.5.1` `Entity.field` False-Positive Guard**: never treat bare `data-model.md` citations (`User.email`, `Order.status`), version strings (`v1.6.3`), or runtime labels (`Node.js`) as file paths.
 
 2. **Query Active Backend**:
    - **Hosted Graphify MCP (Mandatory 2-Step File -> Symbol Fanout)**:
@@ -164,7 +164,7 @@ Audit blast radius, unaddressed callers/cross-repo consumers, missing linked tes
    - **Local `graph.json`**:
      - Run `Invoke-SpecKitGraphLocalImpact` (PowerShell) or `speckit_graph_local_impact` (Bash) with `-GraphPath`, `-TasksPath`, `-PlanPath`, `-TargetPaths`, `-RepoRoot`, and `-OutputMarkdownPath`.
 
-3. **Write `<FEATURE_DIR>/impact-report.md`** (UTF-8 no-BOM LF) with all 6 required sections (and when `tasks.md` exists, including during `hooks.after_tasks`, stamp `<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->` so a subsequent `/speckit-autoloop` run hits cache and skips re-running `impact`):
+3. **Write `<FEATURE_DIR>/impact-report.md`** (UTF-8 no-BOM LF) with all 6 required sections (when `tasks.md` exists, stamp `- **Code + Tasks SHA-256**: <code_tasks_sha256>` — auto-emitted by `local_impact`, or via `Get-SpecKitGraphCodeTasksSha256` / `speckit_graph_code_tasks_sha256` for Hosted MCP — so `/speckit-autoloop` hits cache; `/speckit-autoloop` also accepts `<!-- speckit-graph-impact-sha256: <hex> -->`):
    1. `# Change Impact Report (<feature-slug>)`
    2. `## Snapshot & Scope Metadata` (`Backend`, `Graph Commit` vs `Local HEAD`, `Graph Commit Reachable`, `Stale/Modified Files Checked Locally`, `Target Files`)
    3. `## Unaddressed Callers & Cross-Repository Consumers` (callers/importers outside `plan.md`/`tasks.md`, grouped by `by_repo` when workspace graphs cross repositories)
@@ -201,5 +201,5 @@ Persist durable post-convergence architectural knowledge and/or refresh the loca
 
 ## Mandatory Post-Execution Hooks & Completion Summary
 
-1. Check `.specify/extensions.yml` for `hooks.after_graph` then `hooks.after_graph_<mode>` (`after_graph_{scout,impact,sync}`), deduplicated in order, using Spec Kit `v1.5.0` hook rules (report invalid YAML; skip `enabled: false`/non-empty `condition`; map `.`->`-`; invoke `optional: false` via `EXECUTE_COMMAND: {command}` and wait; display `optional: true`).
+1. Check `.specify/extensions.yml` for `hooks.after_graph` then `hooks.after_graph_<mode>` (`after_graph_{scout,impact,sync}`), deduplicated in order, using Spec Kit `v1.5.1` hook rules (report invalid YAML; skip `enabled: false`/non-empty `condition`; map `.`->`-`; invoke `optional: false` via `EXECUTE_COMMAND: {command}` and wait; display `optional: true`).
 2. Summarize resolved mode, backend + `Graph Commit` vs `HEAD` drift, written artifact (`graph-context.md`/`impact-report.md`) or `sync` status, and next Spec Kit command.

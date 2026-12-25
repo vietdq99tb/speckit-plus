@@ -5,6 +5,7 @@ ADDON_ONLY=false
 WITH_GRAPHIFY=false
 TARGET="antigravity"
 CONFIG_ROOT=""
+CONFIG_ROOT_SET=false
 WORKSPACE_PATH="$(pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -12,7 +13,7 @@ while [[ $# -gt 0 ]]; do
     --addon-only) ADDON_ONLY=true; shift ;;
     --with-graphify) WITH_GRAPHIFY=true; shift ;;
     --target) [[ $# -ge 2 ]] || { echo "Missing value for --target" >&2; exit 1; }; TARGET="$2"; shift 2 ;;
-    --config-root) [[ $# -ge 2 ]] || { echo "Missing value for --config-root" >&2; exit 1; }; CONFIG_ROOT="$2"; shift 2 ;;
+    --config-root) [[ $# -ge 2 ]] || { echo "Missing value for --config-root" >&2; exit 1; }; CONFIG_ROOT_SET=true; CONFIG_ROOT="$2"; shift 2 ;;
     --workspace-path) [[ $# -ge 2 ]] || { echo "Missing value for --workspace-path" >&2; exit 1; }; WORKSPACE_PATH="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -42,8 +43,17 @@ fi
 
 _norm_one_posix() {
   local f="$1"
+  if [[ ! -s "${f}" ]]; then
+    return 0
+  fi
+  local fsize last_hex ends_nl=0
+  fsize="$(wc -c < "${f}" | tr -d '[:space:]')"
+  last_hex="$(LC_ALL=C od -An -tx1 -j $((fsize - 1)) -N 1 "${f}" 2>/dev/null | tr -d '[:space:]')"
+  if [[ "${last_hex}" == "0a" || "${last_hex}" == "0d" ]]; then
+    ends_nl=1
+  fi
   local tmp_f="${f}.tmp.$$"
-  LC_ALL=C awk 'NR==1{sub(/^\357\273\277/,"")} {gsub(/\r$/,""); gsub(/\r/,"\n"); printf "%s%s", (NR>1 ? "\n" : ""), $0} END{if (NR>0) printf "\n"}' "${f}" > "${tmp_f}"
+  LC_ALL=C awk -v ends_nl="${ends_nl}" 'BEGIN{BINMODE=3} NR==1{sub(/^\357\273\277/,"")} {sub(/\r$/,""); gsub(/\r/,"\n"); printf "%s%s", (NR>1 ? "\n" : ""), $0} END{if (NR>0 && ends_nl==1) printf "\n"}' "${f}" > "${tmp_f}"
   mv -f "${tmp_f}" "${f}"
 }
 
@@ -56,7 +66,7 @@ normalize_utf8_lf() {
     fi
     "${PY_RT}" - "${py_target}" <<'PY'
 import pathlib, sys
-exts = {".md", ".mdc", ".json", ".svg", ".yml", ".yaml", ".ps1", ".sh", ".py"}
+exts = {".md", ".mdc", ".ps1", ".psm1", ".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".svg", ".txt"}
 root = pathlib.Path(sys.argv[1])
 files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in exts]
 for p in files:
@@ -74,7 +84,7 @@ PY
     "${NODE_BIN}" - "${node_target}" <<'JS'
 const fs = require("fs");
 const path = require("path");
-const exts = new Set([".md", ".mdc", ".json", ".svg", ".yml", ".yaml", ".ps1", ".sh", ".py"]);
+const exts = new Set([".md", ".mdc", ".ps1", ".psm1", ".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".svg", ".txt"]);
 function normFile(p) {
   let buf = fs.readFileSync(p);
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
@@ -98,12 +108,17 @@ JS
     if [[ -f "${target_path}" ]]; then
       _norm_one_posix "${target_path}"
     elif [[ -d "${target_path}" ]]; then
+      local base ext_low
       while IFS= read -r -d '' f; do
-        case "${f##*.}" in
-          md|MD|mdc|MDC|json|JSON|svg|SVG|yml|YML|yaml|YAML|ps1|PS1|sh|SH|py|PY)
-            _norm_one_posix "${f}"
-            ;;
-        esac
+        base="${f##*/}"
+        if [[ "${base}" == *.* && "${base#.}" == *.* ]]; then
+          ext_low="$(printf '%s' "${base##*.}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+          case "${ext_low}" in
+            md|mdc|ps1|psm1|sh|bash|py|js|mjs|cjs|json|yml|yaml|svg|txt)
+              _norm_one_posix "${f}"
+              ;;
+          esac
+        fi
       done < <(find "${target_path}" -type f -print0)
     fi
   fi
@@ -135,7 +150,7 @@ case "${TARGET}" in
       echo "Error: --workspace-path cannot be empty or whitespace when --target is 'workspace'." >&2
       exit 1
     fi
-    if [[ -n "${CONFIG_ROOT}" ]]; then
+    if [[ "${CONFIG_ROOT_SET}" == "true" && -n "${CONFIG_ROOT}" ]]; then
       echo "[WARN] --config-root is ignored when --target is 'workspace' (using --workspace-path)."
     fi
     BASE_DIR="${WORKSPACE_PATH}/.agents"
@@ -146,6 +161,11 @@ case "${TARGET}" in
     exit 1
     ;;
 esac
+
+if [[ "${TARGET}" != "workspace" && "${CONFIG_ROOT_SET}" == "true" && -z "${CONFIG_ROOT//[[:space:]]/}" ]]; then
+  echo "Error: --config-root cannot be empty or whitespace." >&2
+  exit 1
+fi
 
 if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   GRAPH_DEST_DIR="${BASE_DIR}/plugins/speckit-graph"
@@ -186,7 +206,7 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -209,7 +229,7 @@ elif [[ "${TARGET}" == "cursor" ]]; then
   mkdir -p "${BASE_DIR}/rules"
   {
     printf '%s\n' "---" "description: SpecKit Plus Workflow Bridge Rules" "alwaysApply: true" "---" ""
-    cat "${REPO_ROOT}/rules/AGENTS.md"
+    LC_ALL=C awk 'NR==1{sub(/^\357\273\277/,"")} {print}' "${REPO_ROOT}/rules/AGENTS.md"
   } > "${BASE_DIR}/rules/speckit-bridge.mdc"
   normalize_utf8_lf "${BASE_DIR}/rules/speckit-bridge.mdc"
   echo "[OK] Installed Cursor bridge rule -> ${BASE_DIR}/rules/speckit-bridge.mdc"
@@ -317,4 +337,4 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   fi
 fi
 
-echo "SpecKit Plus v1.6.2 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.3 installation complete for target '${TARGET}'!"

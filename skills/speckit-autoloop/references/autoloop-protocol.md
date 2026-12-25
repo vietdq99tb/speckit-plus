@@ -1,4 +1,4 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.2`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.3`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), zero-token graph impact cache & stamp helpers (`Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash` / `autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.6.2",
+  "version": "1.6.3",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -1025,7 +1025,7 @@ function Initialize-AutoloopState {
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumedGraph = ([bool]$Graph) -or ($null -ne $existing.graph_enabled -and [bool]$existing.graph_enabled)
             $resumed = [ordered]@{
-                version                    = '1.6.2'
+                version                    = '1.6.3'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
@@ -1047,7 +1047,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.6.2'
+        version                    = '1.6.3'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
@@ -1215,7 +1215,7 @@ function Step-AutoloopState {
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $graphEnabled = if ($null -ne $st.graph_enabled) { [bool]$st.graph_enabled } else { $false }
     $updated = [ordered]@{
-        version                    = '1.6.2'
+        version                    = '1.6.3'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
@@ -1371,7 +1371,7 @@ if (fs.existsSync(sp) && !reset) {
     const hasOpen = openCnt > 0;
     const keepConfirm = exStatus === "awaiting_confirmation" && !fpChanged && !hasOpen;
     const resumed = {
-      version: "1.6.2",
+      version: "1.6.3",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1393,7 +1393,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.6.2",
+  version: "1.6.3",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1474,7 +1474,7 @@ if os.path.isfile(sp) and not reset:
         has_open = open_cnt > 0
         keep_confirm = (ex_status == "awaiting_confirmation") and (not fp_changed) and (not has_open)
         resumed = {
-            "version": "1.6.2",
+            "version": "1.6.3",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1496,7 +1496,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.6.2",
+    "version": "1.6.3",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1677,7 +1677,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.6.2",
+  version: "1.6.3",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1813,7 +1813,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.6.2",
+    "version": "1.6.3",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
@@ -1928,6 +1928,9 @@ function Get-AutoloopGraphImpactDecision {
         $rawImp = [System.IO.File]::ReadAllText($impactReportFull, $utf8NoBom)
         if ($rawImp.Length -gt 0 -and $rawImp[0] -eq [char]0xFEFF) { $rawImp = $rawImp.Substring(1) }
         $hm = [regex]::Match($rawImp, '(?im)^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b')
+        if (-not $hm.Success) {
+            $hm = [regex]::Match($rawImp, '(?i)<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->')
+        }
         if ($hm.Success) {
             $recordedHash = $hm.Groups[1].Value.ToLowerInvariant()
         }
@@ -2019,6 +2022,15 @@ function Set-AutoloopImpactReportHash {
     if ($norm.Length -gt 0) {
         foreach ($ln in ($norm -split "`n")) { $lines.Add($ln) }
     }
+
+    $staleCommentPattern = '(?i)^\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$'
+    $inlineCommentPattern = '(?i)\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->'
+    $cleanedLines = New-Object System.Collections.Generic.List[string]
+    foreach ($ln in $lines) {
+        if ($ln -match $staleCommentPattern) { continue }
+        $cleanedLines.Add([regex]::Replace($ln, $inlineCommentPattern, ''))
+    }
+    $lines = $cleanedLines
 
     $hashLine = "- **Code + Tasks SHA-256**: $hex"
     $existingIdxs = New-Object System.Collections.Generic.List[int]
@@ -2190,7 +2202,8 @@ const impactExists = fs.existsSync(impactReportFull) && fs.statSync(impactReport
 let recordedHash = null;
 if (impactExists) {
   const rawImp = fs.readFileSync(impactReportFull, "utf8").replace(/^\uFEFF/, "");
-  const m = rawImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im);
+  const m = rawImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im)
+    || rawImp.match(/<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->/i);
   if (m) recordedHash = m[1].toLowerCase();
 }
 
@@ -2276,7 +2289,10 @@ recorded_hash = None
 if impact_exists:
     with open(impact_report_full, "r", encoding="utf-8-sig") as fh:
         raw_imp = fh.read()
-    m = re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", raw_imp, re.I | re.M)
+    m = (
+        re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", raw_imp, re.I | re.M)
+        or re.search(r"<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->", raw_imp, re.I)
+    )
     if m:
         recorded_hash = m.group(1).lower()
 
@@ -2373,7 +2389,14 @@ if (!fs.existsSync(impFull) || !fs.statSync(impFull).isFile()) {
 }
 let norm = fs.readFileSync(impFull, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 if (norm.endsWith("\n")) norm = norm.slice(0, -1);
-const lines = norm.length > 0 ? norm.split("\n") : [];
+const rawLines = norm.length > 0 ? norm.split("\n") : [];
+const staleCommentRe = /^\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$/i;
+const inlineCommentRe = /\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->/gi;
+const lines = [];
+for (const ln of rawLines) {
+  if (staleCommentRe.test(ln)) continue;
+  lines.push(ln.replace(inlineCommentRe, ""));
+}
 const hashLine = `- **Code + Tasks SHA-256**: ${hex}`;
 
 const existingIdxs = [];
@@ -2443,7 +2466,10 @@ with open(imp_full, "r", encoding="utf-8-sig") as fh:
 norm = raw.replace("\r\n", "\n").replace("\r", "\n")
 if norm.endswith("\n"):
     norm = norm[:-1]
-lines = norm.split("\n") if norm else []
+raw_lines = norm.split("\n") if norm else []
+stale_comment_re = re.compile(r"^\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$", re.I)
+inline_comment_re = re.compile(r"\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->", re.I)
+lines = [inline_comment_re.sub("", ln) for ln in raw_lines if not stale_comment_re.match(ln)]
 hash_line = f"- **Code + Tasks SHA-256**: {hex_val}"
 
 existing_idxs = [i for i, ln in enumerate(lines) if re.match(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:", ln, re.I)]

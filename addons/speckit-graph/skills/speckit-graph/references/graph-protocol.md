@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.2`)
+# SpecKit Graph Protocol Reference (`v1.6.3`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -868,7 +868,7 @@ function Remove-SpecKitGraphNegatedTests {
     param([AllowEmptyString()][string]$NormText)
     if ([string]::IsNullOrWhiteSpace($NormText)) { return '' }
     $s = [regex]::Replace($NormText, '\bspecs/[^\s`]+|\bspec\.md\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+)?(?:any\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b', '')
     return $s
 }
 
@@ -1007,11 +1007,245 @@ function Test-SpecKitGraphOpenTaskCoversCaller {
         }
     }
 
-    if ($NormLine -match '(?i)\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|refactors?|refactoring|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b') {
+    if ($NormLine -match '(?i)\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b') {
         if ($otherTargetPaths.Count -eq 0) { return $true }
         if (-not [string]::IsNullOrEmpty($tLow) -and $otherTargetPaths.Contains($tLow)) { return $true }
     }
     return $false
+}
+
+function Get-SpecKitGraphCodeTasksSha256 {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TasksPath,
+        [string]$RepoRoot = (Get-Location).ProviderPath,
+        [switch]$AsJson
+    )
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $isWin = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.Platform -eq 'Win32NT')
+    $pathCmp = if ($isWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    function Normalize-Rel([string]$P) {
+        if ([string]::IsNullOrWhiteSpace($P)) { return '' }
+        $n = $P.Replace('\', '/')
+        while ($n.StartsWith('./', [System.StringComparison]::Ordinal)) { $n = $n.Substring(2) }
+        return $n.TrimEnd('/')
+    }
+    function Get-BytesSha256([byte[]]$Data) {
+        if ($null -eq $Data) { $Data = [byte[]]@() }
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hash = $sha.ComputeHash($Data, 0, $Data.Length)
+            return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    }
+    function Get-FileSha256OrMissing([string]$FullPath) {
+        if (Test-Path -LiteralPath $FullPath -PathType Leaf) {
+            return Get-BytesSha256 ([System.IO.File]::ReadAllBytes($FullPath))
+        }
+        return 'MISSING'
+    }
+    function Get-GitRawBytes([string]$GitDir, [string[]]$GitArgs) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'git'
+        $allArgs = @('-C', $GitDir) + $GitArgs
+        $psi.Arguments = (($allArgs | ForEach-Object {
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
+        }) -join ' ')
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = $null
+        $ms = $null
+        try {
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($ms)
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $outTask.Wait()
+            $errTxt = $errTask.GetAwaiter().GetResult()
+            $proc.WaitForExit()
+            return [pscustomobject]@{ ExitCode = $proc.ExitCode; Bytes = $ms.ToArray(); StdErr = $errTxt }
+        } catch {
+            return [pscustomobject]@{ ExitCode = 1; Bytes = [byte[]]@(); StdErr = $_.Exception.Message }
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($proc) { $proc.Dispose() }
+        }
+    }
+
+    $rootFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepoRoot)
+    $gitCheckRes = Get-GitRawBytes $rootFull @('rev-parse', '--is-inside-work-tree')
+    $isGit = ($gitCheckRes.ExitCode -eq 0 -and [System.Text.Encoding]::UTF8.GetString($gitCheckRes.Bytes).Trim() -eq 'true')
+    $baseDir = $rootFull
+    if ($isGit) {
+        $topRes = Get-GitRawBytes $rootFull @('rev-parse', '--show-toplevel')
+        $topTxt = [System.Text.Encoding]::UTF8.GetString($topRes.Bytes).Trim()
+        if ($topRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topTxt)) {
+            $baseDir = [System.IO.Path]::GetFullPath($topTxt)
+        }
+    }
+
+    $tasksFull = if ([System.IO.Path]::IsPathRooted($TasksPath)) {
+        [System.IO.Path]::GetFullPath($TasksPath)
+    } else {
+        [System.IO.Path]::GetFullPath((Join-Path $baseDir $TasksPath))
+    }
+    if (-not (Test-Path -LiteralPath $tasksFull -PathType Leaf)) {
+        throw "Tasks file not found: $tasksFull"
+    }
+
+    $tasksSha256 = Get-FileSha256OrMissing $tasksFull
+    $baseNorm = $baseDir.Replace('\', '/').TrimEnd('/')
+    $tasksNorm = $tasksFull.Replace('\', '/')
+    $tasksRel = ''
+    if ($tasksNorm.StartsWith($baseNorm + '/', $pathCmp)) {
+        $tasksRel = $tasksNorm.Substring($baseNorm.Length + 1)
+    }
+    $checklistsRel = ''
+    $impactReportRel = ''
+    $graphContextRel = ''
+    if ($tasksRel) {
+        $tasksDirRel = if ($tasksRel.Contains('/')) { $tasksRel.Substring(0, $tasksRel.LastIndexOf('/')) } else { '' }
+        $checklistsRel = if ($tasksDirRel) { "$tasksDirRel/checklists" } else { 'checklists' }
+        $impactReportRel = if ($tasksDirRel) { "$tasksDirRel/impact-report.md" } else { 'impact-report.md' }
+        $graphContextRel = if ($tasksDirRel) { "$tasksDirRel/graph-context.md" } else { 'graph-context.md' }
+    }
+    $graphOutRel = ''
+    $rawGraphOut = $env:GRAPHIFY_OUT
+    if (-not [string]::IsNullOrWhiteSpace($rawGraphOut)) {
+        $trimGo = $rawGraphOut.Trim()
+        if ($trimGo -ne '.' -and $trimGo -ne '..') {
+            $goFull = if ([System.IO.Path]::IsPathRooted($trimGo)) {
+                [System.IO.Path]::GetFullPath($trimGo)
+            } else {
+                [System.IO.Path]::GetFullPath((Join-Path $baseDir $trimGo))
+            }
+            $goNorm = $goFull.Replace('\', '/').TrimEnd('/')
+            if ($goNorm.Length -gt $baseNorm.Length -and $goNorm.StartsWith($baseNorm + '/', $pathCmp)) {
+                $graphOutRel = Normalize-Rel ($goNorm.Substring($baseNorm.Length + 1))
+            }
+        }
+    }
+
+    $excludedDirNames = @('.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', 'node_modules', '.venv', 'venv')
+    function Test-IsExcludedPath([string]$Rel) {
+        $r = Normalize-Rel $Rel
+        if ([string]::IsNullOrWhiteSpace($r)) { return $true }
+        if ($tasksRel -and $r.Equals($tasksRel, $pathCmp)) { return $true }
+        if ($checklistsRel -and ($r.Equals($checklistsRel, $pathCmp) -or $r.StartsWith($checklistsRel + '/', $pathCmp))) { return $true }
+        if ($impactReportRel -and $r.Equals($impactReportRel, $pathCmp)) { return $true }
+        if ($graphContextRel -and $r.Equals($graphContextRel, $pathCmp)) { return $true }
+        if ($r.Equals('.specify/discussions/graph-context-latest.md', $pathCmp)) { return $true }
+        if ($r.Equals('graphify-out', $pathCmp) -or $r.StartsWith('graphify-out/', $pathCmp)) { return $true }
+        if ($graphOutRel -and ($r.Equals($graphOutRel, $pathCmp) -or $r.StartsWith($graphOutRel + '/', $pathCmp))) { return $true }
+        if ($r.Equals('.specify/.autoloop-state.json', $pathCmp) -or $r.Equals('.specify/.team-implement-state.json', $pathCmp)) { return $true }
+        if ($r.Equals('.specify/.worktrees', $pathCmp) -or $r.StartsWith('.specify/.worktrees/', $pathCmp)) { return $true }
+        if ($r.EndsWith('.pyc', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        foreach ($seg in ($r -split '/')) {
+            if ($isWin) {
+                if ($excludedDirNames -contains $seg) { return $true }
+            } else {
+                if ($excludedDirNames -ccontains $seg) { return $true }
+            }
+        }
+        return $false
+    }
+
+    $fpLines = New-Object System.Collections.Generic.List[string]
+    if ($isGit) {
+        $headRes = Get-GitRawBytes $baseDir @('rev-parse', '--verify', '--quiet', 'HEAD')
+        $headTxt = [System.Text.Encoding]::UTF8.GetString($headRes.Bytes).Trim()
+        if ($headRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($headTxt)) {
+            $fpLines.Add("HEAD|$headTxt")
+        } else {
+            $fpLines.Add("HEAD|UNBORN")
+        }
+
+        $idxMap = @{}
+        $lsIdx = Get-GitRawBytes $baseDir @('-c', 'core.quotepath=false', 'ls-files', '-s', '-z')
+        if ($lsIdx.ExitCode -eq 0 -and $lsIdx.Bytes.Length -gt 0) {
+            foreach ($rec in ([System.Text.Encoding]::UTF8.GetString($lsIdx.Bytes) -split "`0")) {
+                if ([string]::IsNullOrEmpty($rec)) { continue }
+                $tabIdx = $rec.IndexOf("`t")
+                if ($tabIdx -lt 0) { continue }
+                $metaParts = ($rec.Substring(0, $tabIdx) -split '\s+')
+                $pRel = Normalize-Rel ($rec.Substring($tabIdx + 1))
+                if ($metaParts.Length -ge 3) {
+                    $entryVal = "$($metaParts[2]):$($metaParts[1])"
+                    if ($idxMap.ContainsKey($pRel)) { $idxMap[$pRel] = $idxMap[$pRel] + ',' + $entryVal } else { $idxMap[$pRel] = $entryVal }
+                }
+            }
+        }
+
+        $candSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach ($cmdArgs in @(
+            @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z'),
+            @('-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '-z'),
+            @('-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard', '-z')
+        )) {
+            $res = Get-GitRawBytes $baseDir $cmdArgs
+            if ($res.ExitCode -eq 0 -and $res.Bytes.Length -gt 0) {
+                foreach ($p in ([System.Text.Encoding]::UTF8.GetString($res.Bytes) -split "`0")) {
+                    $n = Normalize-Rel $p
+                    if (-not (Test-IsExcludedPath $n)) { [void]$candSet.Add($n) }
+                }
+            }
+        }
+        [string[]]$sortedPaths = @($candSet)
+        [Array]::Sort($sortedPaths, [System.StringComparer]::Ordinal)
+        foreach ($rel in $sortedPaths) {
+            $wtHash = Get-FileSha256OrMissing (Join-Path $baseDir ($rel.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+            $idxVal = if ($idxMap.ContainsKey($rel)) { $idxMap[$rel] } else { 'NONE' }
+            $fpLines.Add("FILE|$rel|$wtHash|$idxVal")
+        }
+    } else {
+        $fpLines.Add("GIT|NONE")
+        $rootPrefix = $baseDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        $fileSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        $stack = New-Object System.Collections.Generic.Stack[string]
+        $stack.Push($baseDir)
+        while ($stack.Count -gt 0) {
+            $curr = $stack.Pop()
+            foreach ($sub in (Get-ChildItem -LiteralPath $curr -Directory -Force -ErrorAction SilentlyContinue)) {
+                $relDir = Normalize-Rel ($sub.FullName.Substring($rootPrefix.Length))
+                if ($isWin) {
+                    if ($excludedDirNames -contains $sub.Name) { continue }
+                } else {
+                    if ($excludedDirNames -ccontains $sub.Name) { continue }
+                }
+                if ($relDir.Equals('.specify/.worktrees', $pathCmp) -or $relDir.StartsWith('.specify/.worktrees/', $pathCmp)) { continue }
+                if ($relDir.Equals('graphify-out', $pathCmp) -or $relDir.StartsWith('graphify-out/', $pathCmp)) { continue }
+                if ($graphOutRel -and ($relDir.Equals($graphOutRel, $pathCmp) -or $relDir.StartsWith($graphOutRel + '/', $pathCmp))) { continue }
+                $stack.Push($sub.FullName)
+            }
+            foreach ($item in (Get-ChildItem -LiteralPath $curr -File -Force -ErrorAction SilentlyContinue)) {
+                $rel = Normalize-Rel ($item.FullName.Substring($rootPrefix.Length))
+                if (-not (Test-IsExcludedPath $rel)) { [void]$fileSet.Add($rel) }
+            }
+        }
+        [string[]]$sortedPaths = @($fileSet)
+        [Array]::Sort($sortedPaths, [System.StringComparer]::Ordinal)
+        foreach ($rel in $sortedPaths) {
+            $wtHash = Get-FileSha256OrMissing (Join-Path $baseDir ($rel.Replace('/', [System.IO.Path]::DirectorySeparatorChar)))
+            $fpLines.Add("FILE|$rel|$wtHash")
+        }
+    }
+
+    $fpHash = Get-BytesSha256 ($utf8NoBom.GetBytes(($fpLines -join "`n")))
+    $codeTasksSha256 = Get-BytesSha256 ($utf8NoBom.GetBytes("$fpHash|$tasksSha256"))
+    $result = [ordered]@{
+        code_tasks_sha256 = $codeTasksSha256
+        code_fingerprint  = $fpHash
+        tasks_sha256      = $tasksSha256
+    }
+    if ($AsJson) {
+        return ($result | ConvertTo-Json -Depth 4 -Compress)
+    }
+    return [pscustomobject]$result
 }
 
 function Invoke-SpecKitGraphLocalImpact {
@@ -1195,10 +1429,6 @@ function Invoke-SpecKitGraphLocalImpact {
 
     $coveredTargets = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     foreach ($lr in $linkedArr) { [void]$coveredTargets.Add($lr.target_file) }
-    $taskTestFiles = New-Object System.Collections.Generic.List[string]
-    foreach ($otf in $openTaskFiles) {
-        if (Test-SpecKitGraphTestFile $otf) { $taskTestFiles.Add($otf) }
-    }
 
     $missingRows = New-Object System.Collections.Generic.List[object]
     foreach ($tf in $targetArr) {
@@ -1308,6 +1538,14 @@ function Invoke-SpecKitGraphLocalImpact {
     }
     $findingArr = @($findingRows.ToArray())
 
+    $codeTasksSha256 = $null
+    if (-not [string]::IsNullOrWhiteSpace($TasksPath)) {
+        $tasksHashFull = Resolve-SpecKitGraphLiteralPath $TasksPath
+        if (Test-Path -LiteralPath $tasksHashFull -PathType Leaf) {
+            $codeTasksSha256 = (Get-SpecKitGraphCodeTasksSha256 -TasksPath $tasksHashFull -RepoRoot $repoFull).code_tasks_sha256
+        }
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($OutputMarkdownPath)) {
         $outFull = Resolve-SpecKitGraphLiteralPath $OutputMarkdownPath
         $outDirName = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($outFull))
@@ -1326,7 +1564,11 @@ function Invoke-SpecKitGraphLocalImpact {
         [void]$sb.Append("- **Local HEAD**: $headText`n")
         [void]$sb.Append("- **Graph Commit Reachable**: $reachText`n")
         [void]$sb.Append("- **Stale/Modified Files Checked Locally**: $staleText`n")
-        [void]$sb.Append("- **Target Files**: $targText`n`n")
+        [void]$sb.Append("- **Target Files**: $targText`n")
+        if (-not [string]::IsNullOrEmpty($codeTasksSha256)) {
+            [void]$sb.Append("- **Code + Tasks SHA-256**: $codeTasksSha256`n")
+        }
+        [void]$sb.Append("`n")
         [void]$sb.Append("## Unaddressed Callers & Cross-Repository Consumers`n`n")
         if ($callerArr.Count -eq 0) {
             [void]$sb.Append("- None detected outside plan.md / tasks.md.`n")
@@ -1382,6 +1624,7 @@ function Invoke-SpecKitGraphLocalImpact {
         missing_tests          = @($missingArr)
         parallel_collisions    = @($collisionArr)
         recommended_findings   = @($findingArr)
+        code_tasks_sha256      = $codeTasksSha256
     }
 }
 
@@ -3049,6 +3292,7 @@ _speckit_graph_run_py() {
   local py_bin="$1"
   shift
   "$py_bin" - "$@" <<'SPECKIT_GRAPH_PY_EOF'
+import hashlib
 import json
 import os
 import re
@@ -3636,7 +3880,7 @@ def strip_negated_tests(norm_text):
     if not norm_text:
         return ""
     s = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", norm_text)
-    return re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b", "", s, flags=re.IGNORECASE)
+    return re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+)?(?:any\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b", "", s, flags=re.IGNORECASE)
 
 def test_file_matches_target(test_path, target_path):
     t_low = norm_posix(target_path).lower()
@@ -3724,7 +3968,7 @@ def open_task_covers_caller(norm_line, source_ref, caller_file, target_file):
                     break
             if not has_conflict:
                 return True
-    if re.search(r"\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|refactors?|refactoring|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b", norm_line, re.IGNORECASE):
+    if re.search(r"\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b", norm_line, re.IGNORECASE):
         if not other_targets or (t_low and t_low in other_targets):
             return True
     return False
@@ -3737,6 +3981,188 @@ def parse_target_arg(raw):
         arr = json.loads(s)
         return [str(x) for x in arr if x is not None] if isinstance(arr, list) else []
     return [p.strip() for p in s.split(",") if p.strip()]
+
+def compute_code_tasks_sha256(tasks_input, repo_input=""):
+    is_win = (sys.platform == "win32")
+
+    def norm_rel(p):
+        if not p:
+            return ""
+        n = p.replace("\\", "/")
+        while n.startswith("./"):
+            n = n[2:]
+        return n.rstrip("/")
+
+    def sha256_file(full):
+        if not os.path.isfile(full):
+            return "MISSING"
+        h = hashlib.sha256()
+        with open(full, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def run_git_raw(cwd, args):
+        try:
+            p = subprocess.run(["git", "-C", cwd] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return p.returncode, p.stdout
+        except Exception:
+            return 1, b""
+
+    root_full = os.path.abspath(repo_input if (repo_input and str(repo_input).strip()) else ".")
+    rc, out = run_git_raw(root_full, ["rev-parse", "--is-inside-work-tree"])
+    is_git = (rc == 0 and out.decode("utf-8", errors="replace").strip() == "true")
+    if is_git:
+        _, top_out = run_git_raw(root_full, ["rev-parse", "--show-toplevel"])
+        top_txt = top_out.decode("utf-8", errors="replace").strip()
+        base_dir = os.path.abspath(top_txt) if top_txt else root_full
+    else:
+        base_dir = root_full
+
+    tasks_full = os.path.abspath(tasks_input) if os.path.isabs(tasks_input) else os.path.abspath(os.path.join(base_dir, tasks_input))
+    if not os.path.isfile(tasks_full):
+        raise RuntimeError(f"Tasks file not found: {tasks_full}")
+
+    tasks_sha256 = sha256_file(tasks_full)
+    base_norm = base_dir.replace("\\", "/").rstrip("/")
+    tasks_norm = tasks_full.replace("\\", "/")
+
+    def path_eq(a, b):
+        return a.lower() == b.lower() if is_win else a == b
+
+    def path_starts(a, prefix):
+        return a.lower().startswith(prefix.lower()) if is_win else a.startswith(prefix)
+
+    tasks_rel = ""
+    if path_starts(tasks_norm, base_norm + "/"):
+        tasks_rel = tasks_norm[len(base_norm) + 1:]
+
+    checklists_rel = ""
+    impact_report_rel = ""
+    graph_context_rel = ""
+    if tasks_rel:
+        slash = tasks_rel.rfind("/")
+        tasks_dir_rel = tasks_rel[:slash] if slash >= 0 else ""
+        checklists_rel = f"{tasks_dir_rel}/checklists" if tasks_dir_rel else "checklists"
+        impact_report_rel = f"{tasks_dir_rel}/impact-report.md" if tasks_dir_rel else "impact-report.md"
+        graph_context_rel = f"{tasks_dir_rel}/graph-context.md" if tasks_dir_rel else "graph-context.md"
+
+    graph_out_rel = ""
+    raw_graph_out = (os.environ.get("GRAPHIFY_OUT") or "").strip()
+    if raw_graph_out and raw_graph_out not in (".", ".."):
+        go_full = os.path.abspath(raw_graph_out) if os.path.isabs(raw_graph_out) else os.path.abspath(os.path.join(base_dir, raw_graph_out))
+        go_norm = go_full.replace("\\", "/").rstrip("/")
+        if len(go_norm) > len(base_norm) and path_starts(go_norm, base_norm + "/"):
+            graph_out_rel = norm_rel(go_norm[len(base_norm) + 1:])
+
+    excluded_dirs = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"}
+
+    def is_excluded_dir_name(name):
+        return (name.lower() if is_win else name) in excluded_dirs
+
+    def is_excluded(rel):
+        r = norm_rel(rel)
+        if not r:
+            return True
+        if tasks_rel and path_eq(r, tasks_rel):
+            return True
+        if checklists_rel and (path_eq(r, checklists_rel) or path_starts(r, checklists_rel + "/")):
+            return True
+        if impact_report_rel and path_eq(r, impact_report_rel):
+            return True
+        if graph_context_rel and path_eq(r, graph_context_rel):
+            return True
+        if path_eq(r, ".specify/discussions/graph-context-latest.md"):
+            return True
+        if path_eq(r, "graphify-out") or path_starts(r, "graphify-out/"):
+            return True
+        if graph_out_rel and (path_eq(r, graph_out_rel) or path_starts(r, graph_out_rel + "/")):
+            return True
+        if path_eq(r, ".specify/.autoloop-state.json") or path_eq(r, ".specify/.team-implement-state.json"):
+            return True
+        if path_eq(r, ".specify/.worktrees") or path_starts(r, ".specify/.worktrees/"):
+            return True
+        if r.lower().endswith(".pyc"):
+            return True
+        for seg in r.split("/"):
+            if is_excluded_dir_name(seg):
+                return True
+        return False
+
+    fp_lines = []
+    if is_git:
+        rc_h, out_h = run_git_raw(base_dir, ["rev-parse", "--verify", "--quiet", "HEAD"])
+        head_txt = out_h.decode("utf-8", errors="replace").strip()
+        fp_lines.append(f"HEAD|{head_txt}" if rc_h == 0 and head_txt else "HEAD|UNBORN")
+
+        idx_map = {}
+        rc_i, out_i = run_git_raw(base_dir, ["-c", "core.quotepath=false", "ls-files", "-s", "-z"])
+        if rc_i == 0 and out_i:
+            for rec in out_i.decode("utf-8", errors="surrogateescape").split("\0"):
+                if not rec or "\t" not in rec:
+                    continue
+                meta, p_raw = rec.split("\t", 1)
+                parts = meta.strip().split()
+                p_rel = norm_rel(p_raw)
+                if len(parts) >= 3:
+                    val = f"{parts[2]}:{parts[1]}"
+                    idx_map[p_rel] = f"{idx_map[p_rel]},{val}" if p_rel in idx_map else val
+
+        cand = set()
+        for args in (
+            ["-c", "core.quotepath=false", "diff", "--name-only", "-z"],
+            ["-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z"],
+            ["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"],
+        ):
+            rc_c, out_c = run_git_raw(base_dir, args)
+            if rc_c == 0 and out_c:
+                for p_raw in out_c.decode("utf-8", errors="surrogateescape").split("\0"):
+                    n = norm_rel(p_raw)
+                    if not is_excluded(n):
+                        cand.add(n)
+        for rel in sorted(cand):
+            wt_hash = sha256_file(os.path.join(base_dir, *rel.split("/")))
+            idx_val = idx_map.get(rel, "NONE")
+            fp_lines.append(f"FILE|{rel}|{wt_hash}|{idx_val}")
+    else:
+        fp_lines.append("GIT|NONE")
+        files = set()
+        for dirpath, dirnames, filenames in os.walk(base_dir):
+            rel_dir = norm_rel(os.path.relpath(dirpath, base_dir))
+            if rel_dir == ".":
+                rel_dir = ""
+            kept = []
+            for d in dirnames:
+                sub_rel = f"{rel_dir}/{d}" if rel_dir else d
+                if is_excluded_dir_name(d):
+                    continue
+                if path_eq(sub_rel, ".specify/.worktrees") or path_starts(sub_rel, ".specify/.worktrees/"):
+                    continue
+                if path_eq(sub_rel, "graphify-out") or path_starts(sub_rel, "graphify-out/"):
+                    continue
+                if graph_out_rel and (path_eq(sub_rel, graph_out_rel) or path_starts(sub_rel, graph_out_rel + "/")):
+                    continue
+                kept.append(d)
+            dirnames[:] = kept
+            for f in filenames:
+                rel = f"{rel_dir}/{f}" if rel_dir else f
+                if not is_excluded(rel):
+                    files.add(rel)
+        for rel in sorted(files):
+            wt_hash = sha256_file(os.path.join(base_dir, *rel.split("/")))
+            fp_lines.append(f"FILE|{rel}|{wt_hash}")
+
+    fp_hash = hashlib.sha256("\n".join(fp_lines).encode("utf-8")).hexdigest()
+    code_tasks_sha256 = hashlib.sha256(f"{fp_hash}|{tasks_sha256}".encode("utf-8")).hexdigest()
+    return {
+        "code_tasks_sha256": code_tasks_sha256,
+        "code_fingerprint": fp_hash,
+        "tasks_sha256": tasks_sha256,
+    }
+
+def cmd_code_tasks_sha256(tasks_fs, repo_fs):
+    print(json.dumps(compute_code_tasks_sha256(tasks_fs, repo_fs), separators=(",", ":")))
+    return 0
 
 def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_fs, out_fs):
     r_hint = repo_fs if (repo_fs and str(repo_fs).strip()) else "."
@@ -3872,6 +4298,10 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
             "summary": f"Add or update automated tests covering '{mt['target_file']}'",
         })
 
+    code_tasks_sha256 = None
+    if tasks_fs and tasks_fs.strip() and os.path.isfile(tasks_fs):
+        code_tasks_sha256 = compute_code_tasks_sha256(os.path.abspath(tasks_fs), repo_full)["code_tasks_sha256"]
+
     if out_fs and out_fs.strip():
         slug = os.path.basename(os.path.dirname(os.path.abspath(out_fs))) or "workspace"
         gc_t = parsed["graph_commit"] if parsed["graph_commit"] else "null (unrecorded)"
@@ -3883,8 +4313,11 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
             f"# Change Impact Report ({slug})", "", "## Snapshot & Scope Metadata", "",
             "- **Backend**: local_graph_json", f"- **Graph Commit**: {gc_t}", f"- **Local HEAD**: {hd_t}",
             f"- **Graph Commit Reachable**: {rc_t}", f"- **Stale/Modified Files Checked Locally**: {st_t}",
-            f"- **Target Files**: {tg_t}", "", "## Unaddressed Callers & Cross-Repository Consumers", "",
+            f"- **Target Files**: {tg_t}",
         ]
+        if code_tasks_sha256:
+            md.append(f"- **Code + Tasks SHA-256**: {code_tasks_sha256}")
+        md.extend(["", "## Unaddressed Callers & Cross-Repository Consumers", ""])
         if not caller_rows:
             md.append("- None detected outside plan.md / tasks.md.")
         else:
@@ -3923,6 +4356,7 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
         "graph_commit_reachable": bool(drift["graph_commit_reachable"]), "stale_files": drift["stale_files"],
         "target_files": target_arr, "unaddressed_callers": caller_rows, "linked_tests": linked_rows,
         "missing_tests": missing_rows, "parallel_collisions": collisions, "recommended_findings": findings,
+        "code_tasks_sha256": code_tasks_sha256,
     }, separators=(",", ":")))
     return 0
 
@@ -4044,6 +4478,8 @@ def main():
         sys.exit(cmd_local_impact(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8]))
     if cmd == "apply_tasks":
         sys.exit(cmd_apply_tasks(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))
+    if cmd == "code_tasks_sha256":
+        sys.exit(cmd_code_tasks_sha256(sys.argv[2], sys.argv[3]))
     if cmd == "hooks":
         sys.exit(cmd_hooks(sys.argv[2], sys.argv[3]))
     sys.exit(2)
@@ -5053,6 +5489,7 @@ SPECKIT_GRAPH_PY_EOF
 
 _speckit_graph_run_node() {
   node - __SPECKIT_ARGS__ "$@" <<'SPECKIT_GRAPH_NODE_EOF'
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const childProcess = require("child_process");
@@ -5589,7 +6026,7 @@ function extractLinePathTokens(normText) {
 function stripNegatedTests(normText) {
   if (!normText) return "";
   const s = normText.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
-  return s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b/gi, "");
+  return s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+)?(?:any\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b/gi, "");
 }
 
 function testFileMatchesTarget(testPath, targetPath) {
@@ -5673,7 +6110,7 @@ function openTaskCoversCaller(normLine, sourceRef, callerFile, targetFile) {
       if (!hasConflict) return true;
     }
   }
-  if (/\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|refactors?|refactoring|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b/i.test(normLine)) {
+  if (/\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b/i.test(normLine)) {
     if (!otherTargets.length || (tLow && otherTargets.includes(tLow))) return true;
   }
   return false;
@@ -5687,6 +6124,173 @@ function parseTargetArg(raw) {
     return Array.isArray(arr) ? arr.filter((x) => x !== null && x !== undefined).map(String) : [];
   }
   return s.split(",").map((x) => x.trim()).filter(Boolean);
+}
+
+function computeCodeTasksSha256(tasksInput, repoInput) {
+  const isWin = process.platform === "win32";
+  const normRel = (p) => {
+    if (!p) return "";
+    let n = p.replace(/\\/g, "/");
+    while (n.startsWith("./")) n = n.slice(2);
+    return n.replace(/\/+$/, "");
+  };
+  const sha256Bytes = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+  const sha256File = (full) => {
+    try {
+      const st = fs.statSync(full);
+      if (!st.isFile()) return "MISSING";
+      return sha256Bytes(fs.readFileSync(full));
+    } catch {
+      return "MISSING";
+    }
+  };
+  const runGitRaw = (cwd, args) => {
+    try {
+      const res = childProcess.spawnSync("git", ["-C", cwd, ...args], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
+      return { code: res.status === null ? 1 : res.status, buf: res.stdout || Buffer.alloc(0) };
+    } catch {
+      return { code: 1, buf: Buffer.alloc(0) };
+    }
+  };
+
+  const rootFull = path.resolve((repoInput && String(repoInput).trim()) ? repoInput : ".");
+  const gitCheck = runGitRaw(rootFull, ["rev-parse", "--is-inside-work-tree"]);
+  const isGit = gitCheck.code === 0 && gitCheck.buf.toString("utf8").trim() === "true";
+  let baseDir = rootFull;
+  if (isGit) {
+    const topTxt = runGitRaw(rootFull, ["rev-parse", "--show-toplevel"]).buf.toString("utf8").trim();
+    if (topTxt) baseDir = path.resolve(topTxt);
+  }
+  const tasksFull = path.isAbsolute(tasksInput) ? path.resolve(tasksInput) : path.resolve(baseDir, tasksInput);
+  if (!fs.existsSync(tasksFull) || !fs.statSync(tasksFull).isFile()) {
+    throw new Error(`Tasks file not found: ${tasksFull}`);
+  }
+
+  const tasksSha256 = sha256File(tasksFull);
+  const baseNorm = baseDir.replace(/\\/g, "/").replace(/\/+$/, "");
+  const tasksNorm = tasksFull.replace(/\\/g, "/");
+  const pathEq = (a, b) => (isWin ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const pathStarts = (a, prefix) => (isWin ? a.toLowerCase().startsWith(prefix.toLowerCase()) : a.startsWith(prefix));
+  let tasksRel = "";
+  if (pathStarts(tasksNorm, baseNorm + "/")) {
+    tasksRel = tasksNorm.slice(baseNorm.length + 1);
+  }
+  let checklistsRel = "";
+  let impactReportRel = "";
+  let graphContextRel = "";
+  if (tasksRel) {
+    const slash = tasksRel.lastIndexOf("/");
+    const tasksDirRel = slash >= 0 ? tasksRel.slice(0, slash) : "";
+    checklistsRel = tasksDirRel ? `${tasksDirRel}/checklists` : "checklists";
+    impactReportRel = tasksDirRel ? `${tasksDirRel}/impact-report.md` : "impact-report.md";
+    graphContextRel = tasksDirRel ? `${tasksDirRel}/graph-context.md` : "graph-context.md";
+  }
+  let graphOutRel = "";
+  const rawGraphOut = process.env.GRAPHIFY_OUT || "";
+  if (rawGraphOut.trim() && rawGraphOut.trim() !== "." && rawGraphOut.trim() !== "..") {
+    const goFull = path.resolve(baseDir, rawGraphOut.trim());
+    const goNorm = goFull.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (goNorm.length > baseNorm.length && pathStarts(goNorm, baseNorm + "/")) {
+      graphOutRel = normRel(goNorm.slice(baseNorm.length + 1));
+    }
+  }
+  const excludedDirs = new Set([".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"]);
+  const isExcludedDirName = (name) => excludedDirs.has(isWin ? name.toLowerCase() : name);
+  const isExcluded = (rel) => {
+    const r = normRel(rel);
+    if (!r) return true;
+    if (tasksRel && pathEq(r, tasksRel)) return true;
+    if (checklistsRel && (pathEq(r, checklistsRel) || pathStarts(r, checklistsRel + "/"))) return true;
+    if (impactReportRel && pathEq(r, impactReportRel)) return true;
+    if (graphContextRel && pathEq(r, graphContextRel)) return true;
+    if (pathEq(r, ".specify/discussions/graph-context-latest.md")) return true;
+    if (pathEq(r, "graphify-out") || pathStarts(r, "graphify-out/")) return true;
+    if (graphOutRel && (pathEq(r, graphOutRel) || pathStarts(r, graphOutRel + "/"))) return true;
+    if (pathEq(r, ".specify/.autoloop-state.json") || pathEq(r, ".specify/.team-implement-state.json")) return true;
+    if (pathEq(r, ".specify/.worktrees") || pathStarts(r, ".specify/.worktrees/")) return true;
+    if (r.toLowerCase().endsWith(".pyc")) return true;
+    for (const seg of r.split("/")) {
+      if (isExcludedDirName(seg)) return true;
+    }
+    return false;
+  };
+  const fpLines = [];
+  if (isGit) {
+    const headRes = runGitRaw(baseDir, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    const headTxt = headRes.buf.toString("utf8").trim();
+    fpLines.push(headRes.code === 0 && headTxt ? `HEAD|${headTxt}` : "HEAD|UNBORN");
+
+    const idxMap = new Map();
+    const lsIdx = runGitRaw(baseDir, ["-c", "core.quotepath=false", "ls-files", "-s", "-z"]);
+    if (lsIdx.code === 0 && lsIdx.buf.length > 0) {
+      for (const rec of lsIdx.buf.toString("utf8").split("\0")) {
+        if (!rec) continue;
+        const tab = rec.indexOf("\t");
+        if (tab < 0) continue;
+        const parts = rec.slice(0, tab).trim().split(/\s+/);
+        const pRel = normRel(rec.slice(tab + 1));
+        if (parts.length >= 3) {
+          const val = `${parts[2]}:${parts[1]}`;
+          idxMap.set(pRel, idxMap.has(pRel) ? `${idxMap.get(pRel)},${val}` : val);
+        }
+      }
+    }
+    const cand = new Set();
+    for (const args of [
+      ["-c", "core.quotepath=false", "diff", "--name-only", "-z"],
+      ["-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z"],
+      ["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"],
+    ]) {
+      const r = runGitRaw(baseDir, args);
+      if (r.code === 0 && r.buf.length > 0) {
+        for (const p of r.buf.toString("utf8").split("\0")) {
+          const n = normRel(p);
+          if (!isExcluded(n)) cand.add(n);
+        }
+      }
+    }
+    for (const rel of Array.from(cand).sort(cmpOrd)) {
+      const wtHash = sha256File(path.join(baseDir, ...rel.split("/")));
+      const idxVal = idxMap.has(rel) ? idxMap.get(rel) : "NONE";
+      fpLines.push(`FILE|${rel}|${wtHash}|${idxVal}`);
+    }
+  } else {
+    fpLines.push("GIT|NONE");
+    const files = new Set();
+    const walk = (dir) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        const rel = normRel(path.relative(baseDir, full));
+        if (ent.isDirectory()) {
+          if (isExcludedDirName(ent.name)) continue;
+          if (pathEq(rel, ".specify/.worktrees") || pathStarts(rel, ".specify/.worktrees/")) continue;
+          if (pathEq(rel, "graphify-out") || pathStarts(rel, "graphify-out/")) continue;
+          if (graphOutRel && (pathEq(rel, graphOutRel) || pathStarts(rel, graphOutRel + "/"))) continue;
+          walk(full);
+        } else if (ent.isFile()) {
+          if (!isExcluded(rel)) files.add(rel);
+        }
+      }
+    };
+    walk(baseDir);
+    for (const rel of Array.from(files).sort(cmpOrd)) {
+      const wtHash = sha256File(path.join(baseDir, ...rel.split("/")));
+      fpLines.push(`FILE|${rel}|${wtHash}`);
+    }
+  }
+
+  const fpHash = sha256Bytes(Buffer.from(fpLines.join("\n"), "utf8"));
+  const codeTasksSha256 = sha256Bytes(Buffer.from(`${fpHash}|${tasksSha256}`, "utf8"));
+  return {
+    code_tasks_sha256: codeTasksSha256,
+    code_fingerprint: fpHash,
+    tasks_sha256: tasksSha256,
+  };
+}
+
+function cmdCodeTasksSha256(tasksFs, repoFs) {
+  console.log(JSON.stringify(computeCodeTasksSha256(tasksFs, repoFs)));
+  return 0;
 }
 
 function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs, outFs) {
@@ -5834,6 +6438,11 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
     findings.push({ source_ref: `impact:test:${mt.target_file}`, gap_type: "missing", severity: "MEDIUM", category: "missing_test", target_file: mt.target_file, caller_file: "", summary: `Add or update automated tests covering '${mt.target_file}'` });
   }
 
+  let codeTasksSha256 = null;
+  if (tasksFs && tasksFs.trim() && isFile(tasksFs)) {
+    codeTasksSha256 = computeCodeTasksSha256(path.resolve(tasksFs), repoFull).code_tasks_sha256;
+  }
+
   if (outFs && outFs.trim()) {
     const slug = path.basename(path.dirname(path.resolve(outFs))) || "workspace";
     const gcT = parsed.graph_commit || "null (unrecorded)";
@@ -5845,8 +6454,10 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
       `# Change Impact Report (${slug})`, "", "## Snapshot & Scope Metadata", "",
       "- **Backend**: local_graph_json", `- **Graph Commit**: ${gcT}`, `- **Local HEAD**: ${hdT}`,
       `- **Graph Commit Reachable**: ${rcT}`, `- **Stale/Modified Files Checked Locally**: ${stT}`,
-      `- **Target Files**: ${tgT}`, "", "## Unaddressed Callers & Cross-Repository Consumers", "",
+      `- **Target Files**: ${tgT}`,
     ];
+    if (codeTasksSha256) md.push(`- **Code + Tasks SHA-256**: ${codeTasksSha256}`);
+    md.push("", "## Unaddressed Callers & Cross-Repository Consumers", "");
     if (!callerRows.length) md.push("- None detected outside plan.md / tasks.md.");
     else for (const uc of callerRows) md.push(`- \`${uc.caller_file}\` (\`${uc.caller_symbol}\`) --[${uc.relation}]--> \`${uc.target_file}\` (\`${uc.target_symbol}\`)`);
     md.push("", "## Linked Tests & Missing Test Coverage Gaps", "");
@@ -5870,6 +6481,7 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
     head_sha: drift.head_sha, graph_commit_reachable: Boolean(drift.graph_commit_reachable), stale_files: drift.stale_files,
     target_files: targetArr, unaddressed_callers: callerRows, linked_tests: linkedRows,
     missing_tests: missingRows, parallel_collisions: collisions, recommended_findings: findings,
+    code_tasks_sha256: codeTasksSha256,
   }));
   return 0;
 }
@@ -6922,6 +7534,7 @@ if (cmd === "git_drift") process.exit(cmdGitDrift(argv[1] || "", argv[2] || "", 
 if (cmd === "local_scout") process.exit(cmdLocalScout(argv[1] || "", argv[2] || "", argv[3] || "", argv[4] || "", argv[5] || "", argv[6] || "15", argv[7] || "", argv[8] || ""));
 if (cmd === "local_impact") process.exit(cmdLocalImpact(argv[1] || "", argv[2] || "", argv[3] || "", argv[4] || "", argv[5] || "", argv[6] || "", argv[7] || ""));
 if (cmd === "apply_tasks") process.exit(cmdApplyTasks(argv[1] || "", argv[2] || "", argv[3] || "[]", argv[4] || ""));
+if (cmd === "code_tasks_sha256") process.exit(cmdCodeTasksSha256(argv[1] || "", argv[2] || ""));
 if (cmd === "hooks") process.exit(cmdHooks(argv[1] || "", argv[2] || ""));
 process.exit(2);
 SPECKIT_GRAPH_NODE_EOF
@@ -6989,6 +7602,18 @@ speckit_graph_local_scout() {
   repo_fs="$(_speckit_graph_fs_path "${2:-}")"
   out_fs="$(_speckit_graph_fs_path "${4:-}")"
   _speckit_graph_exec local_scout "$graph_fs" "$graph_disp" "$repo_fs" "${3:-}" "$out_fs" "${5:-15}" "${6:-}" "${7:-}"
+}
+
+speckit_graph_code_tasks_sha256() {
+  _speckit_graph_detect_runtime || return 1
+  local tasks_fs="" repo_fs=""
+  if [ -n "${1:-}" ]; then
+    tasks_fs="$(_speckit_graph_fs_path "$1")"
+  fi
+  if [ -n "${2:-}" ]; then
+    repo_fs="$(_speckit_graph_fs_path "$2")"
+  fi
+  _speckit_graph_exec code_tasks_sha256 "$tasks_fs" "$repo_fs"
 }
 
 speckit_graph_local_impact() {
@@ -7059,8 +7684,6 @@ speckit_graph_hooks() {
 ```markdown
 # Change Impact Report (<feature-slug>)
 
-<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->
-
 ## Snapshot & Scope Metadata
 
 - **Backend**: <Hosted Graphify MCP | local_graph_json>
@@ -7069,7 +7692,7 @@ speckit_graph_hooks() {
 - **Graph Commit Reachable**: <true | false>
 - **Stale/Modified Files Checked Locally**: <drifted files or None (0 drifted files)>
 - **Target Files**: <comma-separated target code paths>
-- **Code + Tasks SHA-256**: <64-hex sha256 stamped when tasks.md exists for /speckit-autoloop cache reuse>
+- **Code + Tasks SHA-256**: <64-hex code_tasks_sha256 — auto-emitted by local_impact, or computed via Get-SpecKitGraphCodeTasksSha256 / speckit_graph_code_tasks_sha256 for Hosted MCP; /speckit-autoloop also accepts <!-- speckit-graph-impact-sha256: <hex> -->>
 
 ## Unaddressed Callers & Cross-Repository Consumers
 
@@ -7094,9 +7717,9 @@ speckit_graph_hooks() {
 
 ---
 
-## E. Project-Level Hooks Schema & Helper Contract (`v1.6.2`)
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.3`)
 
-### E.1 Canonical Spec Kit `v1.5.0` `.specify/extensions.yml` Entries
+### E.1 Canonical Spec Kit `v1.5.1` `.specify/extensions.yml` Entries
 
 `/speckit-graph hooks on` manages the following 3 backbone entries in `<REPO_ROOT>/.specify/extensions.yml` via comment-preserving line-span surgery (and automatically migrates/removes legacy `speckit-graph` entries from other events such as `after_clarify` or `before_analyze` while preserving comments and non-`speckit-graph` hooks verbatim):
 
@@ -7131,11 +7754,11 @@ hooks:
       condition: null
 ```
 
-- **`command: speckit.graph`**: Spec Kit `v1.5.0` maps dots to hyphens (`speckit.graph` -> `/speckit-graph`).
+- **`command: speckit.graph`**: Spec Kit `v1.5.1` maps dots to hyphens (`speckit.graph` -> `/speckit-graph`).
 - **`condition: null` & `optional: false`**: Core `SKILL.md` files skip any hook with a non-empty `condition` and invoke mandatory `optional: false` hooks automatically (`EXECUTE_COMMAND: speckit.graph`).
 - **Hook-Event Mode Routing & `after_converge` Deferral**:
   - `before_plan` (and legacy `after_clarify`) -> `scout` (`<FEATURE_DIR>/graph-context.md`).
-  - `after_tasks` (and legacy `before_analyze`) -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only, stamping `<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->` so `/speckit-autoloop` sees a cache hit).
+  - `after_tasks` (and legacy `before_analyze`) -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only, stamping `- **Code + Tasks SHA-256**: <code_tasks_sha256>` — auto-emitted by `local_impact`, or via `Get-SpecKitGraphCodeTasksSha256` / `speckit_graph_code_tasks_sha256` for Hosted MCP; `/speckit-autoloop` also accepts `<!-- speckit-graph-impact-sha256: <hex> -->` — so `/speckit-autoloop` sees a cache hit).
   - `after_converge` -> `sync` **ONLY** when `✅ Converged` (`0` open `- [ ]` tasks and `>= 1` `[x]`/`[X]` task) **AND** not inside an active `/speckit-autoloop` run (`.specify/.autoloop-state.json` for `<FEATURE_DIR>` is not `running`/`awaiting_confirmation`); otherwise emits `[speckit-graph] Skipping after_converge sync: convergence not finalized yet.` and exits `0` without triggering `impact` or `sync`.
 
 ### E.2 Shared JSON Output Schema (`Invoke-SpecKitGraphHooks -AsJson` / `speckit_graph_hooks`)

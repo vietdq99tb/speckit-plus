@@ -4,6 +4,7 @@ param(
     [switch]$WithGraphify,
     [ValidateSet("antigravity", "agy", "codex", "claude", "cursor", "workspace")]
     [string]$Target = "antigravity",
+    [AllowEmptyString()]
     [string]$ConfigRoot = "",
     [AllowEmptyString()]
     [string]$WorkspacePath = (Get-Location).ProviderPath
@@ -34,10 +35,10 @@ function ConvertTo-Utf8LfString {
 
 function Convert-DirectoryTextFilesToUtf8Lf {
     param([Parameter(Mandatory = $true)][string]$DirPath)
-    $textExts = @(".md", ".mdc", ".json", ".svg", ".yml", ".yaml", ".ps1", ".sh", ".py")
+    $textExts = @(".md", ".mdc", ".ps1", ".psm1", ".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".svg", ".txt")
     $files = Get-ChildItem -LiteralPath $DirPath -Recurse -File
     foreach ($f in $files) {
-        if ($textExts -contains $f.Extension.ToLowerInvariant()) {
+        if (($f.Name.Length -gt 1) -and ($f.Name.Substring(1).Contains('.')) -and ($textExts -contains $f.Extension.ToLowerInvariant())) {
             $raw = [System.IO.File]::ReadAllText($f.FullName, $Utf8NoBom)
             $norm = ConvertTo-Utf8LfString $raw
             [System.IO.File]::WriteAllText($f.FullName, $norm, $Utf8NoBom)
@@ -49,11 +50,14 @@ if ($Target -eq "workspace") {
     if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
         throw "WorkspacePath cannot be empty or whitespace when -Target is 'workspace'."
     }
-    if (-not [string]::IsNullOrWhiteSpace($ConfigRoot)) {
+    if ($PSBoundParameters.ContainsKey('ConfigRoot') -and (-not [string]::IsNullOrEmpty($ConfigRoot))) {
         Write-Host "[WARN] -ConfigRoot is ignored when -Target is 'workspace' (using -WorkspacePath)."
     }
     $WorkspacePath = Resolve-LiteralProviderPath $WorkspacePath
 } else {
+    if ($PSBoundParameters.ContainsKey('ConfigRoot') -and [string]::IsNullOrWhiteSpace($ConfigRoot)) {
+        throw "ConfigRoot cannot be empty or whitespace when specified."
+    }
     if (-not [string]::IsNullOrWhiteSpace($ConfigRoot)) {
         $ConfigRoot = Resolve-LiteralProviderPath $ConfigRoot
     }
@@ -139,7 +143,7 @@ if ($Target -in @("antigravity", "agy")) {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -221,4 +225,4 @@ if ($WithGraphify -or $HadExistingGraph) {
     }
 }
 
-Write-Host "`nSpecKit Plus v1.6.2 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.6.3 installation complete for target '$Target'!"
