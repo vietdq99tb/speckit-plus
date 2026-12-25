@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.3`)
+# SpecKit Graph Protocol Reference (`v1.6.4`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -288,6 +288,34 @@ function Resolve-SpecKitGraphPath {
     return ConvertTo-SpecKitGraphCleanFullPosix $defaultFull
 }
 
+function Resolve-SpecKitGraphRepoOrCwdPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$PathArg,
+        [Parameter(Mandatory = $true)][string]$RepoFull,
+        [switch]$ForOutput
+    )
+    $trimmed = $PathArg.Trim()
+    if ([System.IO.Path]::IsPathRooted($trimmed)) {
+        return [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $trimmed))
+    }
+    $repoCand = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($RepoFull, $trimmed))
+    $cwdCand = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $trimmed))
+    if ($ForOutput) {
+        $repoParent = [System.IO.Path]::GetDirectoryName($repoCand)
+        if ([System.IO.File]::Exists($repoCand) -or (-not [string]::IsNullOrEmpty($repoParent) -and [System.IO.Directory]::Exists($repoParent))) {
+            return $repoCand
+        }
+        $cwdParent = [System.IO.Path]::GetDirectoryName($cwdCand)
+        if ([System.IO.File]::Exists($cwdCand) -or (-not [string]::IsNullOrEmpty($cwdParent) -and [System.IO.Directory]::Exists($cwdParent))) {
+            return $cwdCand
+        }
+        return $repoCand
+    }
+    if ([System.IO.File]::Exists($repoCand)) { return $repoCand }
+    if ([System.IO.File]::Exists($cwdCand)) { return $cwdCand }
+    return $repoCand
+}
+
 function Get-SpecKitGraphGitDrift {
     param(
         [AllowEmptyString()][string]$RepoRoot = '',
@@ -557,6 +585,17 @@ function Invoke-SpecKitGraphLocalScout {
     )
     $rHint = if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) { $RepoRoot } else { '.' }
     $graphFull = Resolve-SpecKitGraphPath -RepoRoot $rHint -GraphPath $GraphPath
+    $repoFull = ''
+    if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
+        $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $RepoRoot))
+    } else {
+        $gp = [System.IO.Path]::GetDirectoryName($graphFull)
+        if (-not [string]::IsNullOrEmpty($gp) -and ([System.IO.Path]::GetFileName($gp).ToLowerInvariant() -eq 'graphify-out')) {
+            $repoFull = [System.IO.Path]::GetDirectoryName($gp)
+        } else {
+            $repoFull = $gp
+        }
+    }
     $parsed = Read-SpecKitGraphParsed -GraphFullPath $graphFull
     $drift = Get-SpecKitGraphGitDrift -RepoRoot $RepoRoot -GraphFullPath $graphFull -GraphCommit ([string]$parsed.graph_commit)
 
@@ -661,7 +700,7 @@ function Invoke-SpecKitGraphLocalScout {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($OutputMarkdownPath)) {
-        $outFull = Resolve-SpecKitGraphLiteralPath $OutputMarkdownPath
+        $outFull = Resolve-SpecKitGraphRepoOrCwdPath -PathArg $OutputMarkdownPath -RepoFull $repoFull -ForOutput
         $topicVal = if (-not [string]::IsNullOrWhiteSpace($FeatureTopic)) { $FeatureTopic.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($Query)) { $Query.Trim() } else { 'Repository Code Graph' }
         $boundVal = if (-not [string]::IsNullOrWhiteSpace($BoundFeature)) { $BoundFeature.Trim() } else { 'Unbound' }
         $gcText = if ($null -ne $parsed.graph_commit) { $parsed.graph_commit } else { 'null (unrecorded)' }
@@ -868,7 +907,9 @@ function Remove-SpecKitGraphNegatedTests {
     param([AllowEmptyString()][string]$NormText)
     if ([string]::IsNullOrWhiteSpace($NormText)) { return '' }
     $s = [regex]::Replace($NormText, '\bspecs/[^\s`]+|\bspec\.md\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+)?(?:any\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:(?:do|does|did)\s+not|don''?t)\s+(?:add|write|include|run|create|implement|author|build)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\s+(?:are\s+|were\s+|will\s+be\s+)?(?:not\s+(?:added|written|included|implemented|created|run|needed|required)|excluded|omitted|skipped|deferred|pending|tbd)\b', '')
     return $s
 }
 
@@ -917,9 +958,28 @@ function Test-SpecKitGraphOpenTaskCoversMissingTest {
 
     $ntClean = Remove-SpecKitGraphNegatedTests -NormText $NormLine
     $tEsc = [regex]::Escape($tLow)
-    $hasTestIntent = ($ntClean -match '(?i)\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b')
-    if ($hasTestIntent -and ($ntClean -match "(?<![a-z0-9_./-])$tEsc(?![a-z0-9_./-])")) {
-        return $true
+    $testIntentRe = '(?i)\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b'
+    $tPattern = "(?i)(?<![a-z0-9_./-])$tEsc(?![a-z0-9_./-])"
+    foreach ($clause in ([regex]::Split($ntClean, ';|\s+(?:\u2014|--)\s+'))) {
+        $intentMatch = [regex]::Match($clause, $testIntentRe)
+        if (-not $intentMatch.Success) { continue }
+        $tMatches = [regex]::Matches($clause, $tPattern)
+        if ($tMatches.Count -eq 0) { continue }
+        $firstIntentIdx = $intentMatch.Index
+        $hasAtOrAfter = $false
+        foreach ($tm in $tMatches) {
+            if ($tm.Index -ge $firstIntentIdx) { $hasAtOrAfter = $true; break }
+        }
+        if ($hasAtOrAfter) { return $true }
+        $afterIntent = $clause.Substring($firstIntentIdx)
+        $afterPaths = (Get-SpecKitGraphLinePathTokens -NormText $afterIntent).items
+        $otherCodePaths = 0
+        foreach ($ap in $afterPaths) {
+            if ($ap -eq $tLow) { continue }
+            if (Test-SpecKitGraphTestFile $ap) { continue }
+            $otherCodePaths++
+        }
+        if ($otherCodePaths -eq 0) { return $true }
     }
 
     $stem = [System.IO.Path]::GetFileNameWithoutExtension($tLow)
@@ -1288,8 +1348,9 @@ function Invoke-SpecKitGraphLocalImpact {
     $openTaskFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $openTaskNormLines = New-Object System.Collections.Generic.List[string]
 
+    $tasksFull = ''
     if (-not [string]::IsNullOrWhiteSpace($TasksPath)) {
-        $tasksFull = Resolve-SpecKitGraphLiteralPath $TasksPath
+        $tasksFull = Resolve-SpecKitGraphRepoOrCwdPath -PathArg $TasksPath -RepoFull $repoFull
         if ([System.IO.File]::Exists($tasksFull)) {
             $tasksText = Read-SpecKitGraphTextUtf8 -LiteralPath $tasksFull
             $currentPhase = 'Phase 1 (Unphased)'
@@ -1343,7 +1404,7 @@ function Invoke-SpecKitGraphLocalImpact {
         foreach ($atf in $allTaskFiles) { [void]$targetSet.Add($atf) }
     }
     if (-not [string]::IsNullOrWhiteSpace($PlanPath)) {
-        $planFull = Resolve-SpecKitGraphLiteralPath $PlanPath
+        $planFull = Resolve-SpecKitGraphRepoOrCwdPath -PathArg $PlanPath -RepoFull $repoFull
         if ([System.IO.File]::Exists($planFull)) {
             $planText = Read-SpecKitGraphTextUtf8 -LiteralPath $planFull
             foreach ($pf in @(Get-SpecKitGraphExtractedPaths -Text $planText -GraphCodeFiles $graphCodeFiles -RepoFull $repoFull)) {
@@ -1539,15 +1600,12 @@ function Invoke-SpecKitGraphLocalImpact {
     $findingArr = @($findingRows.ToArray())
 
     $codeTasksSha256 = $null
-    if (-not [string]::IsNullOrWhiteSpace($TasksPath)) {
-        $tasksHashFull = Resolve-SpecKitGraphLiteralPath $TasksPath
-        if (Test-Path -LiteralPath $tasksHashFull -PathType Leaf) {
-            $codeTasksSha256 = (Get-SpecKitGraphCodeTasksSha256 -TasksPath $tasksHashFull -RepoRoot $repoFull).code_tasks_sha256
-        }
+    if (-not [string]::IsNullOrEmpty($tasksFull) -and (Test-Path -LiteralPath $tasksFull -PathType Leaf)) {
+        $codeTasksSha256 = (Get-SpecKitGraphCodeTasksSha256 -TasksPath $tasksFull -RepoRoot $repoFull).code_tasks_sha256
     }
 
     if (-not [string]::IsNullOrWhiteSpace($OutputMarkdownPath)) {
-        $outFull = Resolve-SpecKitGraphLiteralPath $OutputMarkdownPath
+        $outFull = Resolve-SpecKitGraphRepoOrCwdPath -PathArg $OutputMarkdownPath -RepoFull $repoFull -ForOutput
         $outDirName = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($outFull))
         $slug = if (-not [string]::IsNullOrWhiteSpace($outDirName)) { $outDirName } else { 'workspace' }
         $gcText = if ($null -ne $parsed.graph_commit) { $parsed.graph_commit } else { 'null (unrecorded)' }
@@ -3447,6 +3505,26 @@ def resolve_graph_path(repo_root=".", graph_path="", graphify_out=None):
             return clean_full_posix(os.path.abspath(os.path.join(go_full, "graph.json")))
     return clean_full_posix(default_full)
 
+def resolve_repo_or_cwd_path(path_arg, repo_full, for_output=False):
+    trimmed = str(path_arg).strip()
+    if os.path.isabs(trimmed):
+        return os.path.abspath(trimmed)
+    repo_cand = os.path.abspath(os.path.join(repo_full, trimmed))
+    cwd_cand = os.path.abspath(trimmed)
+    if for_output:
+        repo_parent = os.path.dirname(repo_cand)
+        if os.path.isfile(repo_cand) or (repo_parent and os.path.isdir(repo_parent)):
+            return repo_cand
+        cwd_parent = os.path.dirname(cwd_cand)
+        if os.path.isfile(cwd_cand) or (cwd_parent and os.path.isdir(cwd_parent)):
+            return cwd_cand
+        return repo_cand
+    if os.path.isfile(repo_cand):
+        return repo_cand
+    if os.path.isfile(cwd_cand):
+        return cwd_cand
+    return repo_cand
+
 def cmd_resolve_path(repo_fs, graph_raw, graphify_out_raw):
     print(resolve_graph_path(repo_fs or ".", graph_raw or "", graphify_out_raw))
     return 0
@@ -3647,6 +3725,10 @@ def cmd_local_scout(graph_fs, graph_disp, repo_fs, query, out_fs, top_limit_s, t
     top_limit = int(top_limit_s) if (top_limit_s and str(top_limit_s).strip()) else 15
     r_hint = repo_fs if (repo_fs and str(repo_fs).strip()) else "."
     graph_resolved = resolve_graph_path(r_hint, graph_fs)
+    repo_full = os.path.abspath(repo_fs) if (repo_fs and str(repo_fs).strip()) else ""
+    if not repo_full:
+        gp = os.path.dirname(os.path.abspath(graph_resolved))
+        repo_full = os.path.dirname(gp) if os.path.basename(gp).lower() == "graphify-out" else gp
     parsed = parse_graph(graph_resolved)
     drift = get_git_drift(repo_fs, graph_resolved, parsed["graph_commit"])
 
@@ -3719,6 +3801,7 @@ def cmd_local_scout(graph_fs, graph_disp, repo_fs, query, out_fs, top_limit_s, t
         syms = syms[:top_limit]
 
     if out_fs and out_fs.strip():
+        out_full = resolve_repo_or_cwd_path(out_fs, repo_full, for_output=True)
         t_val = topic.strip() if (topic and topic.strip()) else (query.strip() if (query and query.strip()) else "Repository Code Graph")
         b_val = bound.strip() if (bound and bound.strip()) else "Unbound"
         gc_t = parsed["graph_commit"] if parsed["graph_commit"] else "null (unrecorded)"
@@ -3750,7 +3833,7 @@ def cmd_local_scout(graph_fs, graph_disp, repo_fs, query, out_fs, top_limit_s, t
                 lsuf = f":{rs['location']}" if rs["location"] else ""
                 md.append(f"- `{rs['label']}` in `{rs['file']}{lsuf}` (in_degree: {rs['in_degree']})")
         md.extend(["", "## Prior Workspace Memory & Gotchas", "", "- None / Local AST backend", ""])
-        write_utf8_lf(out_fs, "\n".join(md))
+        write_utf8_lf(out_full, "\n".join(md))
 
     res = {
         "backend": "local_graph_json",
@@ -3880,7 +3963,10 @@ def strip_negated_tests(norm_text):
     if not norm_text:
         return ""
     s = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", norm_text)
-    return re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+)?(?:any\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:add|write|include|run|create|implement|author|build)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\s+(?:are\s+|were\s+|will\s+be\s+)?(?:not\s+(?:added|written|included|implemented|created|run|needed|required)|excluded|omitted|skipped|deferred|pending|tbd)\b", "", s, flags=re.IGNORECASE)
+    return s
 
 def test_file_matches_target(test_path, target_path):
     t_low = norm_posix(target_path).lower()
@@ -3911,12 +3997,28 @@ def open_task_covers_missing_test(norm_line, source_ref, target_file):
         return True
     nt_clean = strip_negated_tests(norm_line)
     t_esc = re.escape(t_low)
-    has_intent = bool(re.search(
+    test_intent_re = re.compile(
         r"\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b",
-        nt_clean, re.IGNORECASE
-    ))
-    if has_intent and re.search(rf"(?<![a-z0-9_./-]){t_esc}(?![a-z0-9_./-])", nt_clean):
-        return True
+        re.IGNORECASE,
+    )
+    t_re = re.compile(rf"(?<![a-z0-9_./-]){t_esc}(?![a-z0-9_./-])", re.IGNORECASE)
+    for clause in re.split(r";|\s+(?:\u2014|--)\s+", nt_clean):
+        intent_match = test_intent_re.search(clause)
+        if not intent_match:
+            continue
+        t_matches = list(t_re.finditer(clause))
+        if not t_matches:
+            continue
+        first_intent_idx = intent_match.start()
+        if any(m.start() >= first_intent_idx for m in t_matches):
+            return True
+        after_intent = clause[first_intent_idx:]
+        other_code_paths = [
+            ap for ap in extract_line_path_tokens(after_intent)
+            if ap != t_low and not is_test_file(ap)
+        ]
+        if not other_code_paths:
+            return True
     stem = os.path.splitext(t_low.split("/")[-1])[0]
     if not stem:
         return False
@@ -4179,26 +4281,29 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
         graph_code_by_lower.setdefault(gf.lower(), gf)
 
     parsed_tasks, all_task_files, open_task_files, open_task_lines = [], set(), set(), []
-    if tasks_fs and tasks_fs.strip() and os.path.isfile(tasks_fs):
-        cur_phase = "Phase 1 (Unphased)"
-        for ln in read_utf8(tasks_fs).splitlines():
-            if re.match(r"^##+\s+Phase\b", ln, re.IGNORECASE):
-                cur_phase = re.sub(r"^#+\s*", "", ln).strip()
-                continue
-            cm = re.match(r"^\s*-\s*\[([ xX])\]\s+(.*)$", ln)
-            if cm:
-                is_open = (cm.group(1) == " ")
-                body = cm.group(2)
-                tfiles = extract_paths(body, graph_code_files, repo_full)
-                all_task_files.update(tfiles)
-                if is_open:
-                    open_task_files.update(tfiles)
-                    open_task_lines.append(ln.replace("\\", "/").lower())
-                idm = re.match(r"^(?:\[[^\]]+\]\s*)*(T(\d+))\b", body)
-                if idm:
-                    tid, tnum = idm.group(1), int(idm.group(2))
-                    is_par = bool(re.search(r"(?:^|[\s\]])\[P\](?=$|[\s\[])", body))
-                    parsed_tasks.append({"id": tid, "num": tnum, "is_open": is_open, "is_parallel": is_par, "phase": cur_phase, "files": tfiles})
+    tasks_full = ""
+    if tasks_fs and tasks_fs.strip():
+        tasks_full = resolve_repo_or_cwd_path(tasks_fs, repo_full)
+        if os.path.isfile(tasks_full):
+            cur_phase = "Phase 1 (Unphased)"
+            for ln in read_utf8(tasks_full).splitlines():
+                if re.match(r"^##+\s+Phase\b", ln, re.IGNORECASE):
+                    cur_phase = re.sub(r"^#+\s*", "", ln).strip()
+                    continue
+                cm = re.match(r"^\s*-\s*\[([ xX])\]\s+(.*)$", ln)
+                if cm:
+                    is_open = (cm.group(1) == " ")
+                    body = cm.group(2)
+                    tfiles = extract_paths(body, graph_code_files, repo_full)
+                    all_task_files.update(tfiles)
+                    if is_open:
+                        open_task_files.update(tfiles)
+                        open_task_lines.append(ln.replace("\\", "/").lower())
+                    idm = re.match(r"^(?:\[[^\]]+\]\s*)*(T(\d+))\b", body)
+                    if idm:
+                        tid, tnum = idm.group(1), int(idm.group(2))
+                        is_par = bool(re.search(r"(?:^|[\s\]])\[P\](?=$|[\s\[])", body))
+                        parsed_tasks.append({"id": tid, "num": tnum, "is_open": is_open, "is_parallel": is_par, "phase": cur_phase, "files": tfiles})
 
     target_set = set()
     for tp in parse_target_arg(targets_raw):
@@ -4208,10 +4313,12 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
                 ntp = graph_code_by_lower[ntp.lower()]
             target_set.add(ntp)
     target_set.update(open_task_files if open_task_files else all_task_files)
-    if plan_fs and plan_fs.strip() and os.path.isfile(plan_fs):
-        for pf in extract_paths(read_utf8(plan_fs), graph_code_files, repo_full):
-            if pf in graph_code_files:
-                target_set.add(pf)
+    if plan_fs and plan_fs.strip():
+        plan_full = resolve_repo_or_cwd_path(plan_fs, repo_full)
+        if os.path.isfile(plan_full):
+            for pf in extract_paths(read_utf8(plan_full), graph_code_files, repo_full):
+                if pf in graph_code_files:
+                    target_set.add(pf)
     target_arr = sorted(target_set)
 
     caller_rows, seen_callers = [], set()
@@ -4299,11 +4406,12 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
         })
 
     code_tasks_sha256 = None
-    if tasks_fs and tasks_fs.strip() and os.path.isfile(tasks_fs):
-        code_tasks_sha256 = compute_code_tasks_sha256(os.path.abspath(tasks_fs), repo_full)["code_tasks_sha256"]
+    if tasks_full and os.path.isfile(tasks_full):
+        code_tasks_sha256 = compute_code_tasks_sha256(tasks_full, repo_full)["code_tasks_sha256"]
 
     if out_fs and out_fs.strip():
-        slug = os.path.basename(os.path.dirname(os.path.abspath(out_fs))) or "workspace"
+        out_full = resolve_repo_or_cwd_path(out_fs, repo_full, for_output=True)
+        slug = os.path.basename(os.path.dirname(out_full)) or "workspace"
         gc_t = parsed["graph_commit"] if parsed["graph_commit"] else "null (unrecorded)"
         hd_t = drift["head_sha"] if drift["head_sha"] else "null (non-git or unborn HEAD)"
         rc_t = "true" if drift["graph_commit_reachable"] else "false"
@@ -4348,7 +4456,7 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
             for fd in findings:
                 md.append(f"- [{fd['severity']}] {fd['summary']} per {fd['source_ref']}")
         md.append("")
-        write_utf8_lf(out_fs, "\n".join(md))
+        write_utf8_lf(out_full, "\n".join(md))
 
     print(json.dumps({
         "backend": "local_graph_json", "graph_path": norm_posix(graph_disp),
@@ -5648,6 +5756,25 @@ function resolveGraphPath(repoRoot = ".", graphPath = "", graphifyOut = undefine
   return cleanFullPosix(defaultFull);
 }
 
+function resolveRepoOrCwdPath(pathArg, repoFull, forOutput = false) {
+  const trimmed = String(pathArg).trim();
+  if (path.isAbsolute(trimmed)) {
+    return path.resolve(trimmed);
+  }
+  const repoCand = path.resolve(repoFull, trimmed);
+  const cwdCand = path.resolve(trimmed);
+  if (forOutput) {
+    const repoParent = path.dirname(repoCand);
+    if (isFile(repoCand) || (repoParent && isDir(repoParent))) return repoCand;
+    const cwdParent = path.dirname(cwdCand);
+    if (isFile(cwdCand) || (cwdParent && isDir(cwdParent))) return cwdCand;
+    return repoCand;
+  }
+  if (isFile(repoCand)) return repoCand;
+  if (isFile(cwdCand)) return cwdCand;
+  return repoCand;
+}
+
 function cmdResolvePath(repoFs, graphRaw, graphifyOutRaw) {
   console.log(resolveGraphPath(repoFs || ".", graphRaw || "", graphifyOutRaw));
   return 0;
@@ -5825,6 +5952,11 @@ function cmdLocalScout(graphFs, graphDisp, repoFs, query, outFs, topLimitS, topi
   const topLimit = (topLimitS && String(topLimitS).trim()) ? parseInt(topLimitS, 10) : 15;
   const rHint = (repoFs && String(repoFs).trim()) ? repoFs : ".";
   const graphResolved = resolveGraphPath(rHint, graphFs);
+  let repoFull = (repoFs && String(repoFs).trim()) ? path.resolve(repoFs) : "";
+  if (!repoFull) {
+    const gp = path.dirname(path.resolve(graphResolved));
+    repoFull = path.basename(gp).toLowerCase() === "graphify-out" ? path.dirname(gp) : gp;
+  }
   const parsed = parseGraph(graphResolved);
   const drift = getGitDrift(repoFs, graphResolved, parsed.graph_commit);
 
@@ -5886,6 +6018,7 @@ function cmdLocalScout(graphFs, graphDisp, repoFs, query, outFs, topLimitS, topi
   if (topLimit > 0) syms = syms.slice(0, topLimit);
 
   if (outFs && outFs.trim()) {
+    const outFull = resolveRepoOrCwdPath(outFs, repoFull, true);
     const tVal = (topic && topic.trim()) ? topic.trim() : ((query && query.trim()) ? query.trim() : "Repository Code Graph");
     const bVal = (bound && bound.trim()) ? bound.trim() : "Unbound";
     const gcT = parsed.graph_commit || "null (unrecorded)";
@@ -5904,7 +6037,7 @@ function cmdLocalScout(graphFs, graphDisp, repoFs, query, outFs, topLimitS, topi
     if (!syms.length) md.push("- None indexed in local graph.");
     else for (const rs of syms) md.push(`- \`${rs.label}\` in \`${rs.file}${rs.location ? ":" + rs.location : ""}\` (in_degree: ${rs.in_degree})`);
     md.push("", "## Prior Workspace Memory & Gotchas", "", "- None / Local AST backend", "");
-    writeUtf8Lf(outFs, md.join("\n"));
+    writeUtf8Lf(outFull, md.join("\n"));
   }
 
   console.log(JSON.stringify({
@@ -6025,8 +6158,11 @@ function extractLinePathTokens(normText) {
 
 function stripNegatedTests(normText) {
   if (!normText) return "";
-  const s = normText.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
-  return s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+)?(?:any\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b/gi, "");
+  let s = normText.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
+  s = s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b/gi, "");
+  s = s.replace(/\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:add|write|include|run|create|implement|author|build)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b/gi, "");
+  s = s.replace(/\b(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\s+(?:are\s+|were\s+|will\s+be\s+)?(?:not\s+(?:added|written|included|implemented|created|run|needed|required)|excluded|omitted|skipped|deferred|pending|tbd)\b/gi, "");
+  return s;
 }
 
 function testFileMatchesTarget(testPath, targetPath) {
@@ -6055,8 +6191,19 @@ function openTaskCoversMissingTest(normLine, sourceRef, targetFile) {
   if (sLow && normLine.includes(sLow)) return true;
   const ntClean = stripNegatedTests(normLine);
   const tEsc = escRe(tLow);
-  const hasIntent = /\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b/i.test(ntClean);
-  if (hasIntent && new RegExp(`(?<![a-z0-9_./-])${tEsc}(?![a-z0-9_./-])`).test(ntClean)) return true;
+  const testIntentRe = /\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b/i;
+  const tRe = new RegExp(`(?<![a-z0-9_./-])${tEsc}(?![a-z0-9_./-])`, "gi");
+  for (const clause of ntClean.split(/;|\s+(?:\u2014|--)\s+/)) {
+    const intentMatch = testIntentRe.exec(clause);
+    if (!intentMatch) continue;
+    const tMatches = Array.from(clause.matchAll(tRe));
+    if (!tMatches.length) continue;
+    const firstIntentIdx = intentMatch.index;
+    if (tMatches.some((m) => m.index >= firstIntentIdx)) return true;
+    const afterIntent = clause.slice(firstIntentIdx);
+    const otherCodePaths = extractLinePathTokens(afterIntent).filter((ap) => ap !== tLow && !isTestFile(ap));
+    if (otherCodePaths.length === 0) return true;
+  }
   const stem = path.parse(tLow.split("/").pop()).name;
   if (!stem) return false;
   const stemEsc = escRe(stem);
@@ -6311,21 +6458,25 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
   }
 
   const parsedTasks = [], allTaskFiles = new Set(), openTaskFiles = new Set(), openTaskLines = [];
-  if (tasksFs && tasksFs.trim() && isFile(tasksFs)) {
-    let curPhase = "Phase 1 (Unphased)";
-    for (const ln of readUtf8(tasksFs).split(/\r?\n/)) {
-      if (/^##+\s+Phase\b/i.test(ln)) { curPhase = ln.replace(/^#+\s*/, "").trim(); continue; }
-      const cm = ln.match(/^\s*-\s*\[([ xX])\]\s+(.*)$/);
-      if (cm) {
-        const isOpen = cm[1] === " ", body = cm[2];
-        const tfiles = extractPaths(body, graphCodeFiles, repoFull);
-        for (const tf of tfiles) { allTaskFiles.add(tf); if (isOpen) openTaskFiles.add(tf); }
-        if (isOpen) openTaskLines.push(ln.replace(/\\/g, "/").toLowerCase());
-        const idm = body.match(/^(?:\[[^\]]+\]\s*)*(T(\d+))\b/);
-        if (idm) {
-          const tid = idm[1], tnum = parseInt(idm[2], 10);
-          const isPar = /(?:^|[\s\]])\[P\](?=$|[\s\[])/.test(body);
-          parsedTasks.push({ id: tid, num: tnum, is_open: isOpen, is_parallel: isPar, phase: curPhase, files: tfiles });
+  let tasksFull = "";
+  if (tasksFs && tasksFs.trim()) {
+    tasksFull = resolveRepoOrCwdPath(tasksFs, repoFull);
+    if (isFile(tasksFull)) {
+      let curPhase = "Phase 1 (Unphased)";
+      for (const ln of readUtf8(tasksFull).split(/\r?\n/)) {
+        if (/^##+\s+Phase\b/i.test(ln)) { curPhase = ln.replace(/^#+\s*/, "").trim(); continue; }
+        const cm = ln.match(/^\s*-\s*\[([ xX])\]\s+(.*)$/);
+        if (cm) {
+          const isOpen = cm[1] === " ", body = cm[2];
+          const tfiles = extractPaths(body, graphCodeFiles, repoFull);
+          for (const tf of tfiles) { allTaskFiles.add(tf); if (isOpen) openTaskFiles.add(tf); }
+          if (isOpen) openTaskLines.push(ln.replace(/\\/g, "/").toLowerCase());
+          const idm = body.match(/^(?:\[[^\]]+\]\s*)*(T(\d+))\b/);
+          if (idm) {
+            const tid = idm[1], tnum = parseInt(idm[2], 10);
+            const isPar = /(?:^|[\s\]])\[P\](?=$|[\s\[])/.test(body);
+            parsedTasks.push({ id: tid, num: tnum, is_open: isOpen, is_parallel: isPar, phase: curPhase, files: tfiles });
+          }
         }
       }
     }
@@ -6343,9 +6494,12 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
     }
   }
   for (const f of (openTaskFiles.size > 0 ? openTaskFiles : allTaskFiles)) targetSet.add(f);
-  if (planFs && planFs.trim() && isFile(planFs)) {
-    for (const pf of extractPaths(readUtf8(planFs), graphCodeFiles, repoFull)) {
-      if (graphCodeFiles.has(pf)) targetSet.add(pf);
+  if (planFs && planFs.trim()) {
+    const planFull = resolveRepoOrCwdPath(planFs, repoFull);
+    if (isFile(planFull)) {
+      for (const pf of extractPaths(readUtf8(planFull), graphCodeFiles, repoFull)) {
+        if (graphCodeFiles.has(pf)) targetSet.add(pf);
+      }
     }
   }
   const targetArr = Array.from(targetSet).sort(cmpOrd);
@@ -6439,12 +6593,13 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
   }
 
   let codeTasksSha256 = null;
-  if (tasksFs && tasksFs.trim() && isFile(tasksFs)) {
-    codeTasksSha256 = computeCodeTasksSha256(path.resolve(tasksFs), repoFull).code_tasks_sha256;
+  if (tasksFull && isFile(tasksFull)) {
+    codeTasksSha256 = computeCodeTasksSha256(tasksFull, repoFull).code_tasks_sha256;
   }
 
   if (outFs && outFs.trim()) {
-    const slug = path.basename(path.dirname(path.resolve(outFs))) || "workspace";
+    const outFull = resolveRepoOrCwdPath(outFs, repoFull, true);
+    const slug = path.basename(path.dirname(outFull)) || "workspace";
     const gcT = parsed.graph_commit || "null (unrecorded)";
     const hdT = drift.head_sha || "null (non-git or unborn HEAD)";
     const rcT = drift.graph_commit_reachable ? "true" : "false";
@@ -6473,7 +6628,7 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
     if (!findings.length) md.push("- No remediation gaps detected.");
     else for (const fd of findings) md.push(`- [${fd.severity}] ${fd.summary} per ${fd.source_ref}`);
     md.push("");
-    writeUtf8Lf(outFs, md.join("\n"));
+    writeUtf8Lf(outFull, md.join("\n"));
   }
 
   console.log(JSON.stringify({
@@ -7598,9 +7753,9 @@ speckit_graph_local_scout() {
   _speckit_graph_detect_runtime || return 1
   local graph_disp="${1:-}"
   local graph_fs repo_fs out_fs
-  graph_fs="$(_speckit_graph_fs_path "${1:-}")"
+  graph_fs="$(_speckit_graph_maybe_fs_path "${1:-}")"
   repo_fs="$(_speckit_graph_fs_path "${2:-}")"
-  out_fs="$(_speckit_graph_fs_path "${4:-}")"
+  out_fs="$(_speckit_graph_maybe_fs_path "${4:-}")"
   _speckit_graph_exec local_scout "$graph_fs" "$graph_disp" "$repo_fs" "${3:-}" "$out_fs" "${5:-15}" "${6:-}" "${7:-}"
 }
 
@@ -7620,11 +7775,11 @@ speckit_graph_local_impact() {
   _speckit_graph_detect_runtime || return 1
   local graph_disp="${1:-}"
   local graph_fs tasks_fs plan_fs repo_fs out_fs
-  graph_fs="$(_speckit_graph_fs_path "${1:-}")"
-  tasks_fs="$(_speckit_graph_fs_path "${2:-}")"
-  plan_fs="$(_speckit_graph_fs_path "${3:-}")"
+  graph_fs="$(_speckit_graph_maybe_fs_path "${1:-}")"
+  tasks_fs="$(_speckit_graph_maybe_fs_path "${2:-}")"
+  plan_fs="$(_speckit_graph_maybe_fs_path "${3:-}")"
   repo_fs="$(_speckit_graph_fs_path "${5:-}")"
-  out_fs="$(_speckit_graph_fs_path "${6:-}")"
+  out_fs="$(_speckit_graph_maybe_fs_path "${6:-}")"
   _speckit_graph_exec local_impact "$graph_fs" "$graph_disp" "$tasks_fs" "$plan_fs" "${4:-}" "$repo_fs" "$out_fs"
 }
 
@@ -7717,7 +7872,7 @@ speckit_graph_hooks() {
 
 ---
 
-## E. Project-Level Hooks Schema & Helper Contract (`v1.6.3`)
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.4`)
 
 ### E.1 Canonical Spec Kit `v1.5.1` `.specify/extensions.yml` Entries
 

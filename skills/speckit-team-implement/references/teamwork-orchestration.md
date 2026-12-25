@@ -1,4 +1,4 @@
-# Multi-Provider Teamwork Orchestration Protocol (`v1.6.3`)
+# Multi-Provider Teamwork Orchestration Protocol (`v1.6.4`)
 
 This reference defines specialist prompts, cross-OS SHA-256 non-mutation guards, cross-provider AI agent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`, `Copilot`), workspace isolation semantics (`inherit` vs `branch` vs `share` / `git worktree`), mandatory merge-before-review rules, and resumable wave state persistence.
 
@@ -2012,7 +2012,7 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
 ### 4.2 Wave State Schema (`.specify/.team-implement-state.json`)
 ```json
 {
-  "version": "1.6.3",
+  "version": "1.6.4",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "isolation_mode": "branch",

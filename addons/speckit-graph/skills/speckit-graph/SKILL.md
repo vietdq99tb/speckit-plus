@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1, macOS/Li
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.3"
+  version: "1.6.4"
 ---
 
 ## User Input
@@ -154,7 +154,7 @@ Audit blast radius, unaddressed callers/cross-repo consumers, missing linked tes
 
 1. **Extract Target Files & `[P]` Task Mappings**:
    - Parse repo-relative code paths and symbol targets from `tasks.md` (recording phase headers and open `- [ ]` `[P]` parallel tasks), `plan.md`, and `$ARGUMENTS`.
-   - Apply the **Spec Kit `v1.5.1` `Entity.field` False-Positive Guard**: never treat bare `data-model.md` citations (`User.email`, `Order.status`), version strings (`v1.6.3`), or runtime labels (`Node.js`) as file paths.
+   - Apply the **Spec Kit `v1.5.1` `Entity.field` False-Positive Guard**: never treat bare `data-model.md` citations (`User.email`, `Order.status`), version strings (`v1.6.4`), or runtime labels (`Node.js`) as file paths.
 
 2. **Query Active Backend**:
    - **Hosted Graphify MCP (Mandatory 2-Step File -> Symbol Fanout)**:

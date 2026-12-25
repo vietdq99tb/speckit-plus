@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-plus",
   "displayName": "SpecKit Plus",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Cross-platform (PowerShell 7+/5.1, Bash, Python --script py), multi-agent Spec-Driven Development (SDD) + Teamwork suite built on Spec Kit v1.5.1: Socratic discovery (speckit-discuss), multi-agent debate council (speckit-council), resumable wave-based teamwork implementation with SHA-256 verification (speckit-team-implement), 3-agent closed-loop implement-converge automation with 2-pass blind confirmation (speckit-autoloop), optional Dual-Backend code-graph intelligence addon (addons/speckit-graph), per-feature discussion binding, and v1.5.1 core Spec Kit skills.",
   "logo": "assets/logo.svg",
   "author": {

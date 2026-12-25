@@ -41,6 +41,7 @@ if command -v node >/dev/null 2>&1; then
   fi
 fi
 
+# BEGIN{BINMODE=3} prevents MSYS2/Git Bash gawk text-mode \r stripping and is harmlessly ignored on BSD awk/mawk.
 _norm_one_posix() {
   local f="$1"
   if [[ ! -s "${f}" ]]; then
@@ -206,7 +207,7 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -227,10 +228,16 @@ elif [[ "${TARGET}" == "claude" ]]; then
   echo "[OK] Installed Claude Code bridge rule -> ${BASE_DIR}/rules/speckit-bridge.md"
 elif [[ "${TARGET}" == "cursor" ]]; then
   mkdir -p "${BASE_DIR}/rules"
+  CURSOR_BODY_TMP="${BASE_DIR}/rules/.speckit-bridge.body.tmp.$$"
+  trap 'rm -f "${CURSOR_BODY_TMP:-}"' EXIT
+  cp "${REPO_ROOT}/rules/AGENTS.md" "${CURSOR_BODY_TMP}"
+  normalize_utf8_lf "${CURSOR_BODY_TMP}"
   {
     printf '%s\n' "---" "description: SpecKit Plus Workflow Bridge Rules" "alwaysApply: true" "---" ""
-    LC_ALL=C awk 'NR==1{sub(/^\357\273\277/,"")} {print}' "${REPO_ROOT}/rules/AGENTS.md"
+    cat "${CURSOR_BODY_TMP}"
   } > "${BASE_DIR}/rules/speckit-bridge.mdc"
+  rm -f "${CURSOR_BODY_TMP}"
+  trap - EXIT
   normalize_utf8_lf "${BASE_DIR}/rules/speckit-bridge.mdc"
   echo "[OK] Installed Cursor bridge rule -> ${BASE_DIR}/rules/speckit-bridge.mdc"
 else
@@ -337,4 +344,4 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   fi
 fi
 
-echo "SpecKit Plus v1.6.3 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.4 installation complete for target '${TARGET}'!"

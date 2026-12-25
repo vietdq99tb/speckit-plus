@@ -6,7 +6,7 @@ metadata:
   author: "github-spec-kit"
   source: "templates/commands/checklist.md"
   version: "1.5.1"
-  speckit_plus_version: "1.6.3"
+  speckit_plus_version: "1.6.4"
 ---
 
 

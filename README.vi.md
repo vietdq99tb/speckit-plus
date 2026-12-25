@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.6.3`)
+# SpecKit Plus (`v1.6.4`)
 
 > 🌐 **Ngôn ngữ / Language:** [English](./README.md) | **Tiếng Việt**
 
@@ -6,7 +6,7 @@
 
 ---
 
-## Điểm nhấn cốt lõi ở bản `v1.6.3`
+## Điểm nhấn cốt lõi ở bản `v1.6.4`
 
 1. **Thảo luận Socratic & Hội đồng Phản biện Đa Agent ở đầu phễu (`/speckit-discuss` & `/speckit-council`):**
    - Khảo sát mã nguồn thực tế, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `spec.md` hay `plan.md`.
@@ -34,7 +34,7 @@
 6. **Đồng bộ đầy đủ GitHub Spec Kit `v1.5.1`:**
    - **Trích dẫn ràng buộc trường chuẩn từ `data-model.md` & Phân tích sai lệch:** `/speckit-tasks` trích dẫn trực tiếp `data-model.md` cùng `Entity.field` (bao gồm ràng buộc gắn trong kiểu dữ liệu) thay vì sao chép nguyên văn ràng buộc chưa đổi; `/speckit-analyze` thiết lập `SPECIFY_FEATURE_NO_PERSIST=1` (upstream `#5851`) để ghi đè `SPECIFY_FEATURE_DIRECTORY` một lần không bao giờ sửa `.specify/feature.json`, kiểm tra bảng bao phủ `Constrained-Field Coverage` và gắn mức `HIGH` cho trích dẫn thiếu/không phân giải được hoặc ràng buộc mâu thuẫn (upstream `#5458`); `/speckit-team-implement` và `/speckit-autoloop` truyền & đối chiếu đầy đủ ràng buộc `Entity.field` giữa Worker và Reviewer.
    - **Bắt buộc có `spec.md` trước khi tạo checklist:** `/speckit-checklist` bật cờ `-RequireSpec` / `--require-spec` trên cả PowerShell, Bash và Python, đồng thời nạp `plan.md` như tài liệu ngữ cảnh bắt buộc (upstream `#5785`).
-   - **Nguồn gốc phiên bản rõ ràng cho Skill (`metadata.version` & `speckit_plus_version`):** Toàn bộ 9 skill cốt lõi được gắn `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.3"` song hành cùng `metadata.author` và `metadata.source` (upstream `#5456`), phân tách minh bạch bản nâng cấp đóng gói sẵn với 9 skill gốc không chỉnh sửa khi dùng `-AddonOnly` / `--addon-only`.
+   - **Nguồn gốc phiên bản rõ ràng cho Skill (`metadata.version` & `speckit_plus_version`):** Toàn bộ 9 skill cốt lõi được gắn `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.4"` song hành cùng `metadata.author` và `metadata.source` (upstream `#5456`), phân tách minh bạch bản nâng cấp đóng gói sẵn với 9 skill gốc không chỉnh sửa khi dùng `-AddonOnly` / `--addon-only`.
    - **Hỗ trợ đủ 3 môi trường script (`ps` / `sh` / `py`) & Sẵn sàng PowerShell 7+ (`pwsh`):** Mọi skill tự động nhận diện `.specify/scripts/powershell/`, `.specify/scripts/bash/` và `.specify/scripts/python/` (`--script py`), đồng thời cập nhật cảnh báo ngừng hỗ trợ Windows PowerShell 5.1 ở bản minor kế tiếp của Spec Kit (upstream `#5662`, `#5788`, `#5789`).
    - **Chống lỗi UTF-8 BOM, Chuẩn hóa LF Tuyệt đối, SHA-256 trực tiếp trên PS 5.1 & Đường dẫn `[...]`:** Các bộ cài đặt (`install.ps1` / `install.sh`) chuẩn hóa toàn bộ file text cài đặt về UTF-8 không BOM thuần LF (kèm `assets/logo.svg` cho `speckit-bridge`), kiểm tra hợp lệ `-WorkspacePath` / `--workspace-path`, đọc an toàn tệp có UTF-8 BOM và đường dẫn chứa `[...]` (như `proj[v1.6]`), đồng thời tính SHA-256 trực tiếp qua `[System.Security.Cryptography.SHA256]::Create()` mà không phụ thuộc tự động nạp module dưới `PSModulePath` của PowerShell 7.
 
@@ -77,8 +77,8 @@ flowchart TD
 
 ## Danh sách Thành phần
 
-### 1. Bộ mở rộng SpecKit Plus (`v1.6.3`)
-| Thành phần | Vai trò & Nâng cấp trong `v1.6.3` |
+### 1. Bộ mở rộng SpecKit Plus (`v1.6.4`)
+| Thành phần | Vai trò & Nâng cấp trong `v1.6.4` |
 | :--- | :--- |
 | **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo, `constitution.md` và Reuse Map từ `graph-context.md` (nếu có); lưu chỉ mục `index.json`, ghi đường dẫn lưu cụ thể ở Mục 7 và gắn `<FEATURE_DIR>/discussion.md`. |
 | **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` (+ tùy chọn `council-product`) khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor, có nạp bằng chứng chỉ đọc `graph-context.md` / `impact-report.md` nếu có), ghi đường dẫn cụ thể ở Mục 7. |
@@ -103,7 +103,7 @@ flowchart TD
 ```
 
 ### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh` / `.py`)
-Đóng gói kèm bản chuẩn UTF-8 **không BOM** nâng cấp cho SpecKit Plus của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — đồng bộ chuẩn **`specify-cli v1.5.1`** với `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.3"`, bảo vệ chỉ đọc `SPECIFY_FEATURE_NO_PERSIST=1` ở `analyze`, trích dẫn ràng buộc `data-model.md` ở `tasks`/`analyze` và `checklist --require-spec`), hỗ trợ **đồng thời `.ps1` (PowerShell), `.sh` (macOS/Linux/Git Bash) và `.py` (Python)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
+Đóng gói kèm bản chuẩn UTF-8 **không BOM** nâng cấp cho SpecKit Plus của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — đồng bộ chuẩn **`specify-cli v1.5.1`** với `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.4"`, bảo vệ chỉ đọc `SPECIFY_FEATURE_NO_PERSIST=1` ở `analyze`, trích dẫn ràng buộc `data-model.md` ở `tasks`/`analyze` và `checklist --require-spec`), hỗ trợ **đồng thời `.ps1` (PowerShell), `.sh` (macOS/Linux/Git Bash) và `.py` (Python)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
 > **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.5.1+`) và muốn giữ nguyên 9 skill lõi gốc của GitHub không chỉnh sửa, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 4 skill Plus + Cầu nối (`rules/AGENTS.md` vẫn kết nối toàn bộ quy trình tự động)!
 
 ---
