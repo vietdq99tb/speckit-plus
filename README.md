@@ -92,6 +92,10 @@ Includes BOM-free UTF-8 copies of the 9 core Spec Kit skills (`constitution`, `s
 ```bash
 # Install or upgrade Specify CLI to v1.5.0+
 uv tool install specify-cli --force --from git+https://github.com/github/spec-kit.git@v1.5.0
+
+# Optional (only for offline /speckit-graph AST mode alongside Hosted Graphify MCP):
+# Note: PyPI package name is `graphifyy` (two 'y's); CLI binary is `graphify`
+uv tool install graphifyy
 ```
 
 > **Windows PowerShell Support Notice (Spec Kit `v1.5.0`):** Windows PowerShell 5.1 (`powershell.exe`) remains supported in `v1.5.0` but is **deprecated** — starting with the next minor release of Spec Kit, **PowerShell 7 or later (`pwsh`)** will be required to run Spec Kit's `.ps1` scripts (alternatively, initialize projects with `--script py`). To install PowerShell 7 on Windows alongside 5.1:

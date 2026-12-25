@@ -1427,6 +1427,11 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'assets\logo.svg') -PathType Leaf) "v1.6.0: addons/speckit-graph/assets/logo.svg exists"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'mcp_config.json'))) "v1.6.0: addons/speckit-graph/mcp_config.json must NOT exist"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'mcp_config.json'))) "v1.6.0: repo root mcp_config.json must NOT exist"
+    $graphSkillMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'skills\speckit-graph\SKILL.md'), $Utf8NoBom)
+    $graphReadmeMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'README.md'), $Utf8NoBom)
+    Assert-True ($graphSkillMd -match 'uv tool install graphifyy' -and $graphSkillMd -match "two '?y'?s" -and $graphSkillMd -match 'Automatic Hook Invocation' -and $graphSkillMd -match 'Direct Interactive' -and $graphSkillMd -match 'NEVER silently install `graphifyy`') "v1.6.0: speckit-graph SKILL.md documents graphifyy (two y's) CLI guidance, hook vs interactive Priority 3 branching, and no silent installs"
+    Assert-True ($graphReadmeMd -match 'uv tool install graphifyy' -and $graphReadmeMd -match 'two `?y`?s' -and $graphReadmeMd -match 'Optional Backend Prerequisites') "v1.6.0: addons/speckit-graph/README.md documents optional graphifyy CLI prerequisites"
+    Assert-True ($readmeEn -match 'uv tool install graphifyy' -and $readmeVi -match 'uv tool install graphifyy') "v1.6.0: README.md and README.vi.md document optional uv tool install graphifyy"
     Assert-True ($agentsMd -match '## Rule 4' -and $agentsMd -match 'graph-context\.md' -and $agentsMd -match 'impact-report\.md' -and $agentsMd -match 'speckit-reviewer' -and $agentsMd -match 'speckit-converge-auditor') "v1.6.0: rules/AGENTS.md defines Rule 4 optional graph artifacts and read-only reviewer/auditor non-mutation guard"
 
     # 1. Resolve-SpecKitGraphMode (auto-detect, BOM + bracketed path, explicit override, invalid mode)

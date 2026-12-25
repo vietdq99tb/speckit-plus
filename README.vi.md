@@ -92,6 +92,10 @@ flowchart TD
 ```bash
 # Cài mới hoặc nâng cấp Specify CLI lên bản v1.5.0+
 uv tool install specify-cli --force --from git+https://github.com/github/spec-kit.git@v1.5.0
+
+# Tùy chọn (chỉ cần nếu dùng /speckit-graph chế độ AST cục bộ offline ngoài Hosted Graphify MCP):
+# Lưu ý: Tên gói trên PyPI là `graphifyy` (2 chữ 'y'); lệnh CLI là `graphify`
+uv tool install graphifyy
 ```
 
 > **Lưu ý PowerShell trên Windows (Spec Kit `v1.5.0`):** Windows PowerShell 5.1 (`powershell.exe`) vẫn chạy được ở bản `v1.5.0` nhưng đã được đánh dấu **deprecated** — kể từ bản minor kế tiếp của Spec Kit, **PowerShell 7 trở lên (`pwsh`)** sẽ là yêu cầu bắt buộc cho các script `.ps1` (hoặc bạn có thể dùng `--script py` độc lập shell). Để cài song song PowerShell 7 trên Windows:

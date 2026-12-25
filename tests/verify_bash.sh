@@ -1910,6 +1910,15 @@ for sf in skill_files:
     assert m is not None, f"{sf} missing YAML frontmatter"
     body_bytes = len(m.group(1).encode("utf-8"))
     assert body_bytes < 24000, f"{sf} body bytes {body_bytes} >= 24000"
+
+graph_skill_txt = (repo / "addons/speckit-graph/skills/speckit-graph/SKILL.md").read_text(encoding="utf-8")
+assert "uv tool install graphifyy" in graph_skill_txt, "speckit-graph SKILL.md missing uv tool install graphifyy"
+assert "two 'y's" in graph_skill_txt and "two `y`s" in graph_skill_txt, "speckit-graph SKILL.md missing two-y graphifyy warning"
+assert "Automatic Hook Invocation" in graph_skill_txt and "Direct Interactive" in graph_skill_txt, "speckit-graph SKILL.md missing hook vs interactive Priority 3 split"
+assert "NEVER silently install `graphifyy`" in graph_skill_txt, "speckit-graph SKILL.md missing no-silent-install guardrail"
+for doc_rel in ("addons/speckit-graph/README.md", "README.md", "README.vi.md"):
+    doc_txt = (repo / doc_rel).read_text(encoding="utf-8")
+    assert "uv tool install graphifyy" in doc_txt, f"{doc_rel} missing uv tool install graphifyy"
 PY
 
 echo "[Bash] ALL BASH CHECKS PASSED!"

@@ -19,8 +19,9 @@
 2. **Priority 2 — Open-Source Graphify Local CLI (`graphify` / PyPI `graphifyy`) & `graphify-out/graph.json`**:
    - Reads `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json` / `--graph-path <path>`), or runs `graphify extract . --code-only` when `graphify` is on `PATH` (never inside read-only reviewer/auditor passes).
    - Uses deterministic cross-OS helpers (`PowerShell 7+` / `Windows PowerShell 5.1` and `Bash` with `Python 3` or `Node.js` fallback) supporting both `links` and `edges` NetworkX schemas.
-3. **Priority 3 — Clean 1-Line Graceful Exit**:
-   - When neither backend is available, emits a single informational line without writing empty artifacts or interrupting standard Spec Kit commands.
+3. **Priority 3 — Clean 1-Line Graceful Exit & Interactive Setup Guidance**:
+   - When neither backend is available, emits a single informational line pointing to Hosted Graphify MCP and the local CLI install command (`uv tool install graphifyy`, two `'y'`s) without writing empty artifacts or interrupting `.specify/extensions.yml` hooks.
+   - When invoked directly in chat (`/speckit-graph`), offers a concise 1-question prompt to either connect Hosted Graphify MCP, authorize installing `graphifyy` and resume Priority 2 immediately (never installing silently), or skip for now.
 
 ---
 
@@ -38,6 +39,22 @@ When invoked without an explicit mode (`/speckit-graph`), Smart Auto-Select insp
 
 - **Default (`Read-Only`)**: `/speckit-graph impact` leaves `tasks.md` **0-byte untouched** and previews candidate remediation tasks inside `impact-report.md`.
 - **Opt-In (`--apply` or explicit user confirmation)**: Strictly **appends** `## Phase <N>: Graph Impact Remediation` with new `- [ ] T<MMM>` tasks at the end of `tasks.md` after **SpecKit Plus Bridge Rule 3** deduplication against existing open `- [ ]` tasks (completed `- [X]` tasks never suppress active findings; `0` net-new findings after deduplication leaves `tasks.md` 0-byte untouched).
+
+---
+
+## Optional Backend Prerequisites
+
+`/speckit-graph` works with either backend (and exits gracefully if neither is configured):
+
+- **Option A — Hosted Graphify MCP**: Enable/sign in to the official `graphify` plugin (remote MCP `https://api.graphify.com/mcp`) and index your repository at [app.graphify.com](https://app.graphify.com).
+- **Option B — Open-Source Local AST CLI (Offline, Zero LLM Tokens)**: Install once per machine — note that the PyPI package name is **`graphifyy` (two `y`s)** while the executable command is **`graphify`**:
+
+```bash
+# Recommended with uv (or: pipx install graphifyy / python -m pip install --user graphifyy)
+uv tool install graphifyy
+```
+
+Add `graphify-out/` to your repository's `.gitignore` to keep Git worktrees clean before running `/speckit-team-implement`.
 
 ---
 
