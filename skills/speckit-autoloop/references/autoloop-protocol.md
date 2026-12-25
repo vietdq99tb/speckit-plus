@@ -1,4 +1,4 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.1`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.2`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), zero-token graph impact cache & stamp helpers (`Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash` / `autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -41,7 +41,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 ```
 
 - `impl_mode`: `"single"` (`speckit-implementer` following `/speckit-implement`, default) or `"team"` (`/speckit-team-implement`, enabled by `--team`).
-- `graph_enabled`: `false` (default) or `true` when `--graph` is passed or `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json` when `GRAPHIFY_OUT` is non-empty and not `.` or `..`) is auto-detected in Upfront Setup. Preserved across resume unless `--reset` is passed.
+- `graph_enabled`: `false` (default) or `true` when `--graph` is passed, `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json` when `GRAPHIFY_OUT` is non-empty and not `.` or `..`) exists on disk, or `.specify/extensions.yml` has `speckit-graph` (`command: speckit.graph`) enabled in Upfront Setup. Preserved across resume unless `--reset` is passed.
 - `required_confirmations`: `2` by default (2 consecutive blind cold-start `speckit-converge-auditor` passes with `0` findings on the exact same `code_fingerprint` before concluding `✅ Converged`), or `1` when `--fast` is passed.
 - `consecutive_clean_audits`: count of consecutive `converged` blind audits on `confirmed_code_fingerprint`. Resets to `0` on any non-`converged` pass, or resets to `1` if `code_fingerprint` changes between clean passes.
 - `status`: `"running"` | `"awaiting_confirmation"` | `"converged"` | `"halted"`.
@@ -56,14 +56,31 @@ Run once before creating `.specify/.autoloop-state.json` when inside a Git repos
 
 - **PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible)**:
   ```powershell
-  $prevEap = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
+  $psiTop = New-Object System.Diagnostics.ProcessStartInfo
+  $psiTop.FileName = 'git'
+  $psiTop.Arguments = 'rev-parse --show-toplevel'
+  $psiTop.WorkingDirectory = (Get-Location).ProviderPath
+  $psiTop.RedirectStandardOutput = $true
+  $psiTop.RedirectStandardError = $true
+  $psiTop.UseShellExecute = $false
+  $psiTop.CreateNoWindow = $true
+  $inGit = $false
+  $repoRoot = ''
+  $pTop = $null; $msTop = $null
   try {
-      $repoRoot = (git rev-parse --show-toplevel 2>$null)
-      $inGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
-  } finally { $ErrorActionPreference = $prevEap }
+      $pTop = [System.Diagnostics.Process]::Start($psiTop)
+      $msTop = New-Object System.IO.MemoryStream
+      $outTop = $pTop.StandardOutput.BaseStream.CopyToAsync($msTop)
+      $errTop = $pTop.StandardError.ReadToEndAsync()
+      $outTop.Wait(); [void]$errTop.GetAwaiter().GetResult(); $pTop.WaitForExit()
+      $topStr = [System.Text.Encoding]::UTF8.GetString($msTop.ToArray()).Trim()
+      if ($pTop.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topStr)) {
+          $repoRoot = [System.IO.Path]::GetFullPath($topStr)
+          $inGit = $true
+      }
+  } catch { $inGit = $false }
+  finally { if ($msTop) { $msTop.Dispose() }; if ($pTop) { $pTop.Dispose() } }
   if ($inGit) {
-      $repoRoot = $repoRoot.Trim()
       $entries = @('.specify/.autoloop-state.json')
       if ($ImplMode -eq 'team') {
           $entries += @('.specify/.team-implement-state.json', '.specify/.worktrees/')
@@ -182,32 +199,44 @@ function Get-AutoloopWorkspaceStatus {
         $psi.FileName = 'git'
         $allArgs = @('-C', $GitDir) + $GitArgs
         $psi.Arguments = (($allArgs | ForEach-Object {
-            if ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"') + '"' } else { $_ }
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
         }) -join ' ')
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $ms = New-Object System.IO.MemoryStream
-        $proc.StandardOutput.BaseStream.CopyTo($ms)
-        $errTask = $proc.StandardError.ReadToEnd()
-        $proc.WaitForExit()
-        return [pscustomobject]@{ ExitCode = $proc.ExitCode; Bytes = $ms.ToArray(); StdErr = $errTask }
+        $proc = $null
+        $ms = $null
+        try {
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($ms)
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $outTask.Wait()
+            $errTxt = $errTask.GetAwaiter().GetResult()
+            $proc.WaitForExit()
+            return [pscustomobject]@{ ExitCode = $proc.ExitCode; Bytes = $ms.ToArray(); StdErr = $errTxt }
+        } catch {
+            return [pscustomobject]@{ ExitCode = 1; Bytes = [byte[]]@(); StdErr = $_.Exception.Message }
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($proc) { $proc.Dispose() }
+        }
     }
 
     $rootFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepoRoot)
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $gitCheck = (git -C $rootFull rev-parse --is-inside-work-tree 2>$null)
-        $isGit = ($LASTEXITCODE -eq 0 -and ($gitCheck -join '').Trim() -eq 'true')
-        $baseDir = if ($isGit) {
-            [System.IO.Path]::GetFullPath((git -C $rootFull rev-parse --show-toplevel 2>$null).Trim())
-        } else {
-            $rootFull
+    $gitCheckRes = Get-GitRawBytes $rootFull @('rev-parse', '--is-inside-work-tree')
+    $isGit = ($gitCheckRes.ExitCode -eq 0 -and [System.Text.Encoding]::UTF8.GetString($gitCheckRes.Bytes).Trim() -eq 'true')
+    $baseDir = $rootFull
+    if ($isGit) {
+        $topRes = Get-GitRawBytes $rootFull @('rev-parse', '--show-toplevel')
+        $topTxt = [System.Text.Encoding]::UTF8.GetString($topRes.Bytes).Trim()
+        if ($topRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topTxt)) {
+            $baseDir = [System.IO.Path]::GetFullPath($topTxt)
         }
-    } finally { $ErrorActionPreference = $prevEap }
+    }
 
     $tasksFull = if ([System.IO.Path]::IsPathRooted($TasksPath)) {
         [System.IO.Path]::GetFullPath($TasksPath)
@@ -310,7 +339,11 @@ function Get-AutoloopWorkspaceStatus {
         if ($r.Equals('.specify/.worktrees', $pathCmp) -or $r.StartsWith('.specify/.worktrees/', $pathCmp)) { return $true }
         if ($r.EndsWith('.pyc', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
         foreach ($seg in ($r -split '/')) {
-            if ($excludedDirNames -contains $seg) { return $true }
+            if ($isWin) {
+                if ($excludedDirNames -contains $seg) { return $true }
+            } else {
+                if ($excludedDirNames -ccontains $seg) { return $true }
+            }
         }
         return $false
     }
@@ -372,7 +405,11 @@ function Get-AutoloopWorkspaceStatus {
             $curr = $stack.Pop()
             foreach ($sub in (Get-ChildItem -LiteralPath $curr -Directory -Force -ErrorAction SilentlyContinue)) {
                 $relDir = Normalize-Rel ($sub.FullName.Substring($rootPrefix.Length))
-                if ($excludedDirNames -contains $sub.Name) { continue }
+                if ($isWin) {
+                    if ($excludedDirNames -contains $sub.Name) { continue }
+                } else {
+                    if ($excludedDirNames -ccontains $sub.Name) { continue }
+                }
                 if ($relDir.Equals('.specify/.worktrees', $pathCmp) -or $relDir.StartsWith('.specify/.worktrees/', $pathCmp)) { continue }
                 if ($relDir.Equals('graphify-out', $pathCmp) -or $relDir.StartsWith('graphify-out/', $pathCmp)) { continue }
                 if ($graphOutRel -and ($relDir.Equals($graphOutRel, $pathCmp) -or $relDir.StartsWith($graphOutRel + '/', $pathCmp))) { continue }
@@ -563,6 +600,7 @@ if (rawGraphOut.trim() && rawGraphOut.trim() !== "." && rawGraphOut.trim() !== "
   }
 }
 const excludedDirs = new Set([".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"]);
+const isExcludedDirName = (name) => excludedDirs.has(isWin ? name.toLowerCase() : name);
 const isExcluded = (rel) => {
   const r = normRel(rel);
   if (!r) return true;
@@ -577,7 +615,7 @@ const isExcluded = (rel) => {
   if (pathEq(r, ".specify/.worktrees") || pathStarts(r, ".specify/.worktrees/")) return true;
   if (r.toLowerCase().endsWith(".pyc")) return true;
   for (const seg of r.split("/")) {
-    if (excludedDirs.has(seg)) return true;
+    if (isExcludedDirName(seg)) return true;
   }
   return false;
 };
@@ -629,7 +667,7 @@ if (isGit) {
       const full = path.join(dir, ent.name);
       const rel = normRel(path.relative(baseDir, full));
       if (ent.isDirectory()) {
-        if (excludedDirs.has(ent.name)) continue;
+        if (isExcludedDirName(ent.name)) continue;
         if (pathEq(rel, ".specify/.worktrees") || pathStarts(rel, ".specify/.worktrees/")) continue;
         if (pathEq(rel, "graphify-out") || pathStarts(rel, "graphify-out/")) continue;
         if (graphOutRel && (pathEq(rel, graphOutRel) || pathStarts(rel, graphOutRel + "/"))) continue;
@@ -778,6 +816,9 @@ if raw_graph_out and raw_graph_out not in (".", ".."):
 
 excluded_dirs = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"}
 
+def is_excluded_dir_name(name):
+    return (name.lower() if is_win else name) in excluded_dirs
+
 def is_excluded(rel):
     r = norm_rel(rel)
     if not r:
@@ -803,7 +844,7 @@ def is_excluded(rel):
     if r.lower().endswith(".pyc"):
         return True
     for seg in r.split("/"):
-        if seg in excluded_dirs:
+        if is_excluded_dir_name(seg):
             return True
     return False
 
@@ -852,7 +893,7 @@ else:
         kept = []
         for d in dirnames:
             sub_rel = f"{rel_dir}/{d}" if rel_dir else d
-            if d in excluded_dirs:
+            if is_excluded_dir_name(d):
                 continue
             if path_eq(sub_rel, ".specify/.worktrees") or path_starts(sub_rel, ".specify/.worktrees/"):
                 continue
@@ -908,7 +949,7 @@ PY
 3. **Non-`converged` (`tasks_appended` / `open_tasks_pending`)** -> reset `consecutive_clean_audits = 0`, `confirmed_code_fingerprint = null`, then evaluate:
    - **Circuit Breaker 1 (`human_decision_required`)**: when `finding_signatures` is non-empty and every signature starts with `"unrequested|"` -> `status = "halted"`, `halt_reason = "human_decision_required"`, return `"halt:human_decision_required"`.
    - **Circuit Breaker 2 (`stalled_no_progress`)**: when `open_before` is non-empty AND `completed_in_implement` is empty AND `code_fingerprint_before == code_fingerprint_after` -> `status = "halted"`, `halt_reason = "stalled_no_progress"`, return `"halt:stalled_no_progress"`. *(Because confirmation passes skip Phase A with `open_before = []`, CB2 never falsely trips when Confirmation Auditor #2 catches missed gaps.)*
-   - **Circuit Breaker 3 (`repeated_findings_oscillation`)**: locate the last history entry belonging to the **immediately preceding iteration** (`entry.iteration == current_iteration - 1`). If it exists and its `finding_signatures` equals current `finding_signatures` (both non-empty) -> `status = "halted"`, `halt_reason = "repeated_findings_oscillation"`, return `"halt:repeated_findings_oscillation"`.
+   - **Circuit Breaker 3 (`repeated_findings_oscillation`)**: scan all prior history entries belonging to earlier iterations (`entry.iteration < current_iteration`). If **any** prior entry has non-empty `finding_signatures` whose canonical sorted array equals current `finding_signatures` (both non-empty) -> `status = "halted"`, `halt_reason = "repeated_findings_oscillation"`, return `"halt:repeated_findings_oscillation"`. *(Catches consecutive `A -> A`, 2-cycle `A -> B -> A`, and any multi-step cycle, including oscillation across a false primary clean audit.)*
    - **Circuit Breaker 4 (`max_iterations_reached`)**: when `current_iteration >= max_iterations` -> `status = "halted"`, `halt_reason = "max_iterations_reached"`, return `"halt:max_iterations_reached"`.
    - **Continue**: increment `current_iteration += 1`, set `status = "running"`, `halt_reason = null`, return `"continue"`.
 
@@ -924,12 +965,14 @@ function Initialize-AutoloopState {
         [ValidateSet('single', 'team')][string]$ImplMode = 'single',
         [int]$MaxIterations = 5,
         [int]$RequiredConfirmations = 2,
+        [string]$CurrentCodeFingerprint = '',
+        [int]$OpenCount = -1,
         [switch]$Fast,
         [switch]$Graph,
         [switch]$Reset
     )
     if ($Fast) { $RequiredConfirmations = 1 }
-    if ($MaxIterations -lt 1) { throw "MaxIterations must be >= 1 (got $MaxIterations)" }
+    if ($MaxIterations -lt 1 -or $MaxIterations -gt 20) { throw "INVALID_MAX_ITERATIONS: MaxIterations must be an integer between 1 and 20 (got $MaxIterations)" }
     if ($RequiredConfirmations -lt 1) { throw "RequiredConfirmations must be >= 1 (got $RequiredConfirmations)" }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     function Normalize-PathRel([string]$P) {
@@ -964,18 +1007,25 @@ function Initialize-AutoloopState {
                 $hi = [int]$h.iteration
                 if ($hi -gt $maxHistIter) { $maxHistIter = $hi }
             }
-            if ($existingStatus -ceq 'halted' -and ([string]$existing.halt_reason -ceq 'max_iterations_reached') -and ($MaxIterations -gt $maxHistIter)) {
+            if ($existingStatus -ceq 'halted' -and ([string]$existing.halt_reason -ceq 'max_iterations_reached')) {
+                if ($MaxIterations -le $maxHistIter) {
+                    throw "MAX_ITERATIONS_ALREADY_REACHED: Reached max_iterations ($maxHistIter). Pass --max-iterations > $maxHistIter or --reset."
+                }
                 $curIter = $maxHistIter + 1
-            } elseif ($curIter -lt 1) {
+            }
+            if ($curIter -lt 1) {
                 $curIter = 1
             }
-            $keepConfirm = ($existingStatus -ceq 'awaiting_confirmation')
+            $confirmedFp = [string]$existing.confirmed_code_fingerprint
+            $fpChanged = (-not [string]::IsNullOrWhiteSpace($CurrentCodeFingerprint)) -and ($CurrentCodeFingerprint -cne $confirmedFp)
+            $hasOpen = ($OpenCount -gt 0)
+            $keepConfirm = ($existingStatus -ceq 'awaiting_confirmation') -and (-not $fpChanged) -and (-not $hasOpen)
             $resumedStatus = if ($keepConfirm) { 'awaiting_confirmation' } else { 'running' }
             $resumedClean = if ($keepConfirm -and $null -ne $existing.consecutive_clean_audits) { [int]$existing.consecutive_clean_audits } else { 0 }
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumedGraph = ([bool]$Graph) -or ($null -ne $existing.graph_enabled -and [bool]$existing.graph_enabled)
             $resumed = [ordered]@{
-                version                    = '1.6.1'
+                version                    = '1.6.2'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
@@ -997,7 +1047,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.6.1'
+        version                    = '1.6.2'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
@@ -1127,17 +1177,22 @@ function Step-AutoloopState {
     } else {
         $repeated = $false
         if ($curIter -gt 1 -and $canonicalSigs.Length -gt 0) {
-            $prevIterEntry = $null
+            $canonJoined = $canonicalSigs -join "`n"
             for ($idx = $histList.Count - 2; $idx -ge 0; $idx--) {
-                if ([int]$histList[$idx].iteration -eq ($curIter - 1)) {
-                    $prevIterEntry = $histList[$idx]
-                    break
-                }
-            }
-            if ($null -ne $prevIterEntry) {
-                $prevSigs = @($prevIterEntry.finding_signatures | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-                if ($prevSigs.Length -gt 0 -and (($prevSigs -join "`n") -ceq ($canonicalSigs -join "`n"))) {
-                    $repeated = $true
+                $hEntry = $histList[$idx]
+                if ([int]$hEntry.iteration -lt $curIter) {
+                    $prevSigSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+                    foreach ($ps in @($hEntry.finding_signatures)) {
+                        if (-not [string]::IsNullOrWhiteSpace($ps)) { [void]$prevSigSet.Add($ps.Trim()) }
+                    }
+                    if ($prevSigSet.Count -gt 0) {
+                        [string[]]$prevSigs = @($prevSigSet)
+                        [Array]::Sort($prevSigs, [System.StringComparer]::Ordinal)
+                        if (($prevSigs -join "`n") -ceq $canonJoined) {
+                            $repeated = $true
+                            break
+                        }
+                    }
                 }
             }
         }
@@ -1160,7 +1215,7 @@ function Step-AutoloopState {
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $graphEnabled = if ($null -ne $st.graph_enabled) { [bool]$st.graph_enabled } else { $false }
     $updated = [ordered]@{
-        version                    = '1.6.1'
+        version                    = '1.6.2'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
@@ -1188,16 +1243,34 @@ autoloop_init_state() {
   local reset_flag=0
   local fast_flag=0
   local graph_flag=0
+  local code_fp=""
+  local open_count="-1"
   local pos_args=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reset) reset_flag=1; shift ;;
       --fast) fast_flag=1; shift ;;
       --graph) graph_flag=1; shift ;;
+      --code-fingerprint)
+        if [ "$#" -lt 2 ]; then
+          echo "Error: --code-fingerprint requires a value." >&2
+          return 1
+        fi
+        code_fp="$2"; shift 2 ;;
+      --code-fingerprint=*)
+        code_fp="${1#--code-fingerprint=}"; shift ;;
+      --open-count)
+        if [ "$#" -lt 2 ]; then
+          echo "Error: --open-count requires a value." >&2
+          return 1
+        fi
+        open_count="$2"; shift 2 ;;
+      --open-count=*)
+        open_count="${1#--open-count=}"; shift ;;
       *) pos_args+=("$1"); shift ;;
     esac
   done
-  local state_path="${pos_args[0]:?Usage: autoloop_init_state <state_path> <feature_dir> <tasks_file> [impl_mode] [max_iterations] [required_confirmations] [--fast] [--graph] [--reset]}"
+  local state_path="${pos_args[0]:?Usage: autoloop_init_state <state_path> <feature_dir> <tasks_file> [impl_mode] [max_iterations] [required_confirmations] [--fast] [--graph] [--reset] [--code-fingerprint <fp>] [--open-count <n>]}"
   local feature_dir="${pos_args[1]:?Missing feature_dir}"
   local tasks_file="${pos_args[2]:?Missing tasks_file}"
   local impl_mode="${pos_args[3]:-single}"
@@ -1234,24 +1307,29 @@ autoloop_init_state() {
   fi
 
   if [ "$rt" = "node" ]; then
-    if ! node - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" "$graph_flag" <<'JS'
+    if ! node - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" "$graph_flag" "$code_fp" "$open_count" <<'JS'
 const fs = require("fs");
 const path = require("path");
-const [sp, featIn, tasksIn, mode, maxStr, reqStr, resetStr, graphStr] = process.argv.slice(2);
+const [sp, featIn, tasksIn, mode, maxStr, reqStr, resetStr, graphStr, curFp, openCntStr] = process.argv.slice(2);
 if (mode !== "single" && mode !== "team") {
   console.error(`Invalid impl_mode: ${mode}`);
   process.exit(1);
 }
-if (!/^[0-9]+$/.test(maxStr) || parseInt(maxStr, 10) < 1) {
-  console.error(`MaxIterations must be >= 1 (got ${maxStr})`);
+if (!/^[0-9]+$/.test(maxStr) || parseInt(maxStr, 10) < 1 || parseInt(maxStr, 10) > 20) {
+  console.error(`INVALID_MAX_ITERATIONS: MaxIterations must be an integer between 1 and 20 (got ${maxStr})`);
   process.exit(1);
 }
 if (!/^[0-9]+$/.test(reqStr) || parseInt(reqStr, 10) < 1) {
   console.error(`RequiredConfirmations must be >= 1 (got ${reqStr})`);
   process.exit(1);
 }
+if (!/^(?:-1|[0-9]+)$/.test(openCntStr)) {
+  console.error(`Invalid open_count: ${openCntStr}`);
+  process.exit(1);
+}
 const maxIter = parseInt(maxStr, 10);
 const reqConf = parseInt(reqStr, 10);
+const openCnt = parseInt(openCntStr, 10);
 const reset = resetStr === "1";
 const graphEnabled = graphStr === "1";
 const normRel = (p) => {
@@ -1274,18 +1352,26 @@ if (fs.existsSync(sp) && !reset) {
   }
   if (exFeat === normFeat && (exStatus === "running" || exStatus === "awaiting_confirmation" || exStatus === "halted")) {
     const hist = Array.isArray(ex.history) ? ex.history : [];
-    let curIter = parseInt(ex.current_iteration, 10) || 1;
+    let curIter = parseInt(ex.current_iteration, 10);
+    if (!Number.isFinite(curIter) || curIter < 1) curIter = 1;
     let maxHistIter = 0;
     for (const h of hist) {
       const hi = parseInt(h && h.iteration, 10) || 0;
       if (hi > maxHistIter) maxHistIter = hi;
     }
-    if (exStatus === "halted" && ex.halt_reason === "max_iterations_reached" && maxIter > maxHistIter) {
+    if (exStatus === "halted" && ex.halt_reason === "max_iterations_reached") {
+      if (maxIter <= maxHistIter) {
+        console.error(`MAX_ITERATIONS_ALREADY_REACHED: Reached max_iterations (${maxHistIter}). Pass --max-iterations > ${maxHistIter} or --reset.`);
+        process.exit(1);
+      }
       curIter = maxHistIter + 1;
     }
-    const keepConfirm = exStatus === "awaiting_confirmation";
+    if (curIter < 1) curIter = 1;
+    const fpChanged = Boolean(curFp) && curFp !== String(ex.confirmed_code_fingerprint || "");
+    const hasOpen = openCnt > 0;
+    const keepConfirm = exStatus === "awaiting_confirmation" && !fpChanged && !hasOpen;
     const resumed = {
-      version: "1.6.1",
+      version: "1.6.2",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1307,7 +1393,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.6.1",
+  version: "1.6.2",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1329,21 +1415,25 @@ JS
       return 1
     fi
   else
-    if ! "$rt" - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" "$graph_flag" <<'PY'
+    if ! "$rt" - "$state_arg" "$feature_dir" "$tasks_file" "$impl_mode" "$max_iterations" "$req_confirm" "$reset_flag" "$graph_flag" "$code_fp" "$open_count" <<'PY'
 import datetime, json, os, sys
 
-sp, feat_in, tasks_in, mode, max_str, req_str, reset_str, graph_str = sys.argv[1:9]
+sp, feat_in, tasks_in, mode, max_str, req_str, reset_str, graph_str, cur_fp, open_cnt_str = sys.argv[1:11]
 if mode not in ("single", "team"):
     sys.stderr.write(f"Invalid impl_mode: {mode}\n")
     sys.exit(1)
-if not max_str.isdigit() or int(max_str) < 1:
-    sys.stderr.write(f"MaxIterations must be >= 1 (got {max_str})\n")
+if not (max_str.isascii() and max_str.isdigit()) or int(max_str) < 1 or int(max_str) > 20:
+    sys.stderr.write(f"INVALID_MAX_ITERATIONS: MaxIterations must be an integer between 1 and 20 (got {max_str})\n")
     sys.exit(1)
-if not req_str.isdigit() or int(req_str) < 1:
+if not (req_str.isascii() and req_str.isdigit()) or int(req_str) < 1:
     sys.stderr.write(f"RequiredConfirmations must be >= 1 (got {req_str})\n")
+    sys.exit(1)
+if open_cnt_str != "-1" and not (open_cnt_str.isascii() and open_cnt_str.isdigit()):
+    sys.stderr.write(f"Invalid open_count: {open_cnt_str}\n")
     sys.exit(1)
 max_iter = int(max_str)
 req_conf = int(req_str)
+open_cnt = int(open_cnt_str)
 reset = (reset_str == "1")
 graph_enabled = (graph_str == "1")
 
@@ -1368,13 +1458,23 @@ if os.path.isfile(sp) and not reset:
         sys.exit(1)
     if ex_feat == norm_feat and ex_status in ("running", "awaiting_confirmation", "halted"):
         hist = ex.get("history") if isinstance(ex.get("history"), list) else []
-        cur_iter = int(ex.get("current_iteration") or 1)
+        raw_ci = ex.get("current_iteration")
+        cur_iter = int(raw_ci) if raw_ci is not None else 1
+        if cur_iter < 1:
+            cur_iter = 1
         max_hist_iter = max((int(h.get("iteration") or 0) for h in hist if isinstance(h, dict)), default=0)
-        if ex_status == "halted" and ex.get("halt_reason") == "max_iterations_reached" and max_iter > max_hist_iter:
+        if ex_status == "halted" and ex.get("halt_reason") == "max_iterations_reached":
+            if max_iter <= max_hist_iter:
+                sys.stderr.write(f"MAX_ITERATIONS_ALREADY_REACHED: Reached max_iterations ({max_hist_iter}). Pass --max-iterations > {max_hist_iter} or --reset.\n")
+                sys.exit(1)
             cur_iter = max_hist_iter + 1
-        keep_confirm = (ex_status == "awaiting_confirmation")
+        if cur_iter < 1:
+            cur_iter = 1
+        fp_changed = bool(cur_fp) and (cur_fp != str(ex.get("confirmed_code_fingerprint") or ""))
+        has_open = open_cnt > 0
+        keep_confirm = (ex_status == "awaiting_confirmation") and (not fp_changed) and (not has_open)
         resumed = {
-            "version": "1.6.1",
+            "version": "1.6.2",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1396,7 +1496,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.6.1",
+    "version": "1.6.2",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1548,16 +1648,16 @@ if (outcome === "converged") {
 } else {
   let repeated = false;
   if (curIter > 1 && canonicalSigs.length > 0) {
-    let prevIterEntry = null;
+    const canonJoined = canonicalSigs.join("\n");
     for (let i = hist.length - 2; i >= 0; i--) {
-      if (parseInt(hist[i].iteration, 10) === curIter - 1) {
-        prevIterEntry = hist[i];
-        break;
+      const hEntry = hist[i];
+      if (hEntry && (parseInt(hEntry.iteration, 10) || 0) < curIter) {
+        const prevSigs = Array.from(new Set(cleanArr(hEntry.finding_signatures))).sort(cmpOrd);
+        if (prevSigs.length > 0 && prevSigs.join("\n") === canonJoined) {
+          repeated = true;
+          break;
+        }
       }
-    }
-    if (prevIterEntry) {
-      const prevSigs = cleanArr(prevIterEntry.finding_signatures);
-      if (prevSigs.length > 0 && prevSigs.join("\n") === canonicalSigs.join("\n")) repeated = true;
     }
   }
   if (repeated) {
@@ -1577,7 +1677,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.6.1",
+  version: "1.6.2",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1691,15 +1791,13 @@ elif ob and not completed and not code_changed:
 else:
     repeated = False
     if cur_iter > 1 and canonical_sigs:
-        prev_iter_entry = None
         for idx in range(len(hist) - 2, -1, -1):
-            if int(hist[idx].get("iteration") or 0) == cur_iter - 1:
-                prev_iter_entry = hist[idx]
-                break
-        if prev_iter_entry is not None:
-            prev_sigs = clean_arr(prev_iter_entry.get("finding_signatures"))
-            if prev_sigs and prev_sigs == canonical_sigs:
-                repeated = True
+            h_entry = hist[idx]
+            if isinstance(h_entry, dict) and int(h_entry.get("iteration") or 0) < cur_iter:
+                prev_sigs = sorted(set(clean_arr(h_entry.get("finding_signatures"))))
+                if prev_sigs and prev_sigs == canonical_sigs:
+                    repeated = True
+                    break
     if repeated:
         decision = "halt:repeated_findings_oscillation"
         new_status = "halted"
@@ -1715,7 +1813,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.6.1",
+    "version": "1.6.2",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
@@ -1768,17 +1866,43 @@ function Get-AutoloopGraphImpactDecision {
 
     $ws = Get-AutoloopWorkspaceStatus -TasksPath $TasksPath -RepoRoot $RepoRoot
     $rootFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepoRoot)
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $gitCheck = (git -C $rootFull rev-parse --is-inside-work-tree 2>$null)
-        $isGit = ($LASTEXITCODE -eq 0 -and ($gitCheck -join '').Trim() -eq 'true')
-        $baseDir = if ($isGit) {
-            [System.IO.Path]::GetFullPath((git -C $rootFull rev-parse --show-toplevel 2>$null).Trim())
-        } else {
-            $rootFull
+    function Invoke-ImpGitUtf8([string]$GitDir, [string[]]$GitArgs) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'git'
+        $allArgs = @('-C', $GitDir) + $GitArgs
+        $psi.Arguments = (($allArgs | ForEach-Object {
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
+        }) -join ' ')
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = $null; $ms = $null
+        try {
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($ms)
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $outTask.Wait(); [void]$errTask.GetAwaiter().GetResult(); $proc.WaitForExit()
+            return [pscustomobject]@{ ExitCode = $proc.ExitCode; Text = [System.Text.Encoding]::UTF8.GetString($ms.ToArray()).Trim() }
+        } catch {
+            return [pscustomobject]@{ ExitCode = 1; Text = '' }
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($proc) { $proc.Dispose() }
         }
-    } finally { $ErrorActionPreference = $prevEap }
+    }
+    $gcRes = Invoke-ImpGitUtf8 $rootFull @('rev-parse', '--is-inside-work-tree')
+    $isGit = ($gcRes.ExitCode -eq 0 -and $gcRes.Text -eq 'true')
+    $baseDir = $rootFull
+    if ($isGit) {
+        $topRes = Invoke-ImpGitUtf8 $rootFull @('rev-parse', '--show-toplevel')
+        if ($topRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topRes.Text)) {
+            $baseDir = [System.IO.Path]::GetFullPath($topRes.Text)
+        }
+    }
 
     $tasksFull = if ([System.IO.Path]::IsPathRooted($TasksPath)) {
         [System.IO.Path]::GetFullPath($TasksPath)

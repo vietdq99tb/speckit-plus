@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param()
+param(
+    [switch]$SkipBash,
+    [string]$AgyPath = ''
+)
 
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -eq 5 -and -not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
@@ -7,9 +10,145 @@ if ($PSVersionTable.PSVersion.Major -eq 5 -and -not (Get-Command Get-FileHash -E
 }
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$Utf8WithBom = New-Object System.Text.UTF8Encoding($true)
+$IsWinHost = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.Platform -eq 'Win32NT')
 $OrchPath = Join-Path $RepoRoot 'skills\speckit-team-implement\references\teamwork-orchestration.md'
 $AutoProtoPath = Join-Path $RepoRoot 'skills\speckit-autoloop\references\autoloop-protocol.md'
 $GraphProtoPath = Join-Path $RepoRoot 'addons\speckit-graph\skills\speckit-graph\references\graph-protocol.md'
+
+function Resolve-GitBashPath {
+    if ($IsWinHost) {
+        $candidates = @()
+        if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $candidates += (Join-Path $env:ProgramFiles 'Git\bin\bash.exe')
+        }
+        $pf86 = [System.Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+        if (-not [string]::IsNullOrWhiteSpace($pf86)) {
+            $candidates += (Join-Path $pf86 'Git\bin\bash.exe')
+        }
+        foreach ($cand in $candidates) {
+            if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+        }
+        $cmds = @(Get-Command bash -All -ErrorAction SilentlyContinue | Where-Object {
+            $_.CommandType -eq 'Application' -and
+            $_.Source -notmatch '(?i)[\\/]System32[\\/]bash\.exe$' -and
+            $_.Source -notmatch '(?i)[\\/]WindowsApps[\\/]bash\.exe$'
+        })
+        if ($cmds.Count -gt 0) { return $cmds[0].Source }
+        return ''
+    }
+    $bashCmd = Get-Command bash -ErrorAction SilentlyContinue
+    if ($null -ne $bashCmd) { return $bashCmd.Source }
+    return ''
+}
+
+function ConvertTo-BashPath {
+    param([Parameter(Mandatory = $true)][string]$HostPath, [Parameter(Mandatory = $true)][string]$BashExe)
+    if (-not $IsWinHost) { return $HostPath }
+    $esc = $HostPath -replace "'", "'\''"
+    $out = (& $BashExe -lc "cygpath -u '$esc'").Trim()
+    return $out
+}
+
+function Resolve-AgyCliPath {
+    param([string]$ExplicitPath = '')
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (-not (Test-Path -LiteralPath $ExplicitPath -PathType Leaf)) {
+            throw "ASSERTION FAILED: Explicit -AgyPath not found: $ExplicitPath"
+        }
+        return $ExplicitPath
+    }
+    $cmd = Get-Command agy -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
+        return $cmd.Source
+    }
+    if ($IsWinHost -and -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $cand = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.EXE'
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+    return ''
+}
+
+function Get-TrackedRepoFiles {
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+    $list = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $usedGit = $false
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($null -ne $gitCmd) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $gitCmd.Source
+        $psi.Arguments = "-C `"$RootDir`" ls-files -z"
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $p = $null
+        $ms = $null
+        try {
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $tOut = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+            $tErr = $p.StandardError.ReadToEndAsync()
+            $tOut.Wait()
+            [void]$tErr.GetAwaiter().GetResult()
+            $p.WaitForExit()
+            if ($p.ExitCode -eq 0) {
+                $raw = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+                foreach ($rel in ($raw -split "`0")) {
+                    if ([string]::IsNullOrEmpty($rel)) { continue }
+                    $full = Join-Path $RootDir ($rel.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+                    if ((Test-Path -LiteralPath $full -PathType Leaf) -and $seen.Add($full)) {
+                        $list.Add($full)
+                    }
+                }
+                $usedGit = ($list.Count -gt 0)
+            }
+        } catch {
+            $usedGit = $false
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($p) { $p.Dispose() }
+        }
+    }
+    if (-not $usedGit) {
+        foreach ($f in (Get-ChildItem -LiteralPath $RootDir -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })) {
+            if ($seen.Add($f.FullName)) { $list.Add($f.FullName) }
+        }
+    }
+    $gitAttrs = Join-Path $RootDir '.gitattributes'
+    if ((Test-Path -LiteralPath $gitAttrs -PathType Leaf) -and $seen.Add($gitAttrs)) {
+        $list.Add($gitAttrs)
+    }
+    return @($list.ToArray())
+}
+
+function Assert-FileUtf8NoBomLf {
+    param([Parameter(Mandatory = $true)][string]$LiteralPath, [string]$Context = '')
+    $bytes = [System.IO.File]::ReadAllBytes($LiteralPath)
+    $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+    Assert-True (-not $hasBom) "$Context UTF-8 BOM found in: $LiteralPath"
+    $hasCr = ([Array]::IndexOf($bytes, [byte]13) -ge 0)
+    Assert-True (-not $hasCr) "$Context CR/CRLF byte found in: $LiteralPath"
+}
+
+function Assert-DirTextFilesUtf8NoBomLf {
+    param([Parameter(Mandatory = $true)][string]$LiteralPath, [string]$Context = '')
+    $textExts = @('.md', '.mdc', '.json', '.svg', '.yml', '.yaml', '.ps1', '.sh', '.py')
+    foreach ($f in (Get-ChildItem -LiteralPath $LiteralPath -Recurse -File)) {
+        if ($textExts -contains $f.Extension.ToLowerInvariant()) {
+            Assert-FileUtf8NoBomLf -LiteralPath $f.FullName -Context $Context
+        }
+    }
+}
+
+$gitBash = Resolve-GitBashPath
+$useBash = (-not $SkipBash) -and (-not [string]::IsNullOrWhiteSpace($gitBash))
+if ($SkipBash) {
+    Write-Host "[INFO] -SkipBash specified: skipping Bash parity checks and tests/verify_bash.sh."
+} elseif (-not $useBash) {
+    Write-Host "[WARN] Git Bash / bash not found on host; skipping Bash parity checks and tests/verify_bash.sh."
+}
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -84,7 +223,7 @@ Assert-True ($wantedGraphPs.Count -ge 1) "Expected PowerShell graph helper block
 foreach ($blk in $wantedGraphPs) {
     . ([scriptblock]::Create($blk))
 }
-foreach ($fnName in @('Resolve-SpecKitGraphMode', 'Invoke-SpecKitGraphLocalScout', 'Invoke-SpecKitGraphLocalImpact', 'Update-SpecKitGraphTasks', 'Invoke-SpecKitGraphHooks')) {
+foreach ($fnName in @('Resolve-SpecKitGraphPath', 'Get-SpecKitGraphGitDrift', 'Resolve-SpecKitGraphMode', 'Invoke-SpecKitGraphLocalScout', 'Invoke-SpecKitGraphLocalImpact', 'Update-SpecKitGraphTasks', 'Invoke-SpecKitGraphHooks')) {
     Assert-True ($null -ne (Get-Command $fnName -ErrorAction SilentlyContinue)) "Expected function $fnName to be loaded from graph-protocol.md"
 }
 
@@ -129,6 +268,8 @@ try {
         $intSha = (git rev-parse HEAD).Trim()
 
         $trace = Get-WaveVerifiedTrace -BaseSha $baseSha -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py')
+        $traceExclFlag = Get-WaveVerifiedTrace -BaseSha $baseSha -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py') -ExcludeTasks
+        Assert-Equal $traceExclFlag.verified_fingerprint $trace.verified_fingerprint "AUD-003: Get-WaveVerifiedTrace accepts -ExcludeTasks switch and matches default excluded fingerprint"
         New-Item -ItemType Directory -Force -Path (Join-Path $r1Dir '.specify') | Out-Null
         $statePath = Join-Path $r1Dir '.specify\.team-implement-state.json'
 
@@ -253,6 +394,187 @@ try {
         $resInhDel = Resolve-WaveVerifiedResume -StatePath $statePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md'
         Assert-True (-not $resInhDel.valid) "R1(inherit): deleting verified untracked file must fail validation"
         Assert-Equal $resInhDel.status 'integrated' "R1(inherit): deleted untracked file downgrades to integrated"
+
+        # (g) AUD-002 + AUD-015: Resolve-WaveVerifiedResume with omitted updated_at & verified_* properties AND UTF-8 BOM state JSON
+        $minStateObj = [ordered]@{
+            version        = '1.6.2'
+            feature_dir    = 'specs/001'
+            tasks_file     = 'specs/001/tasks.md'
+            isolation_mode = 'inherit'
+            waves          = @(
+                [ordered]@{
+                    wave_id         = 'wave-1'
+                    task_ids        = @('T001')
+                    base_sha        = $baseSha
+                    status          = 'verified'
+                    worker_branches = @()
+                    worker_commits  = [ordered]@{}
+                    integrated_workers = @()
+                    wave_files      = @('src/app.py')
+                    fix_round       = 0
+                }
+            )
+        }
+        $minJson = (($minStateObj | ConvertTo-Json -Depth 12) -replace "`r`n", "`n") + "`n"
+        [System.IO.File]::WriteAllText($statePath, $minJson, $Utf8WithBom)
+        $resMinBom = Resolve-WaveVerifiedResume -StatePath $statePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md'
+        Assert-True (-not $resMinBom.valid) "AUD-002/015: omitted verified_* + updated_at + UTF-8 BOM downgrades cleanly without throwing"
+        Assert-Equal $resMinBom.status 'integrated' "AUD-002/015: omitted verified_* downgrades to integrated"
+        $minAfterBytes = [System.IO.File]::ReadAllBytes($statePath)
+        Assert-True (-not ($minAfterBytes.Length -ge 3 -and $minAfterBytes[0] -eq 0xEF -and $minAfterBytes[1] -eq 0xBB -and $minAfterBytes[2] -eq 0xBF)) "AUD-015: Resolve-WaveVerifiedResume rewrites BOM-free UTF-8"
+        $minAfterObj = $Utf8NoBom.GetString($minAfterBytes) | ConvertFrom-Json
+        Assert-True (-not [string]::IsNullOrWhiteSpace($minAfterObj.updated_at) -and -not [string]::IsNullOrWhiteSpace($minAfterObj.waves[0].updated_at)) "AUD-002: Resolve-WaveVerifiedResume adds missing updated_at via Add-Member"
+    } finally { Pop-Location }
+
+    # ------------------------------------------------------------------
+    # AUD-024 PS1 Parity: GIT|NONE 0/1 wave_files + spaces, Unborn Git trace, .gitignore BOM preflight
+    # ------------------------------------------------------------------
+    Write-Host "=== [PS1] AUD-024 Parity: GIT|NONE 0/1 wave_files, Unborn Git trace, .gitignore BOM preflight ==="
+    $r1NgDir = Join-Path $TempRoot 'r1_nongit_ps1'
+    New-Item -ItemType Directory -Force -Path (Join-Path $r1NgDir 'specs\001') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $r1NgDir 'src') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $r1NgDir '.specify') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $r1NgDir 'src\other.py'), "print('other_v1')`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $r1NgDir 'specs\001\tasks.md'), "# Tasks`n- [ ] T001`n", $Utf8NoBom)
+    Push-Location -LiteralPath $r1NgDir
+    try {
+        $ngStatePath = Join-Path $r1NgDir '.specify\.team-implement-state.json'
+        # 0 wave_files
+        $trNg0 = Get-WaveVerifiedTrace -TasksPath 'specs/001/tasks.md' -ExcludeTasks
+        Assert-Equal @($trNg0.wave_files).Count 0 "AUD-024(GIT|NONE): 0 wave_files captured"
+        Assert-True ($null -eq $trNg0.verified_head_sha) "AUD-024(GIT|NONE): verified_head_sha is null"
+        $ngSt0 = [ordered]@{
+            version = '1.6.2'; feature_dir = 'specs/001'; tasks_file = 'specs/001/tasks.md'; isolation_mode = 'inherit'; updated_at = '2026-12-25T00:00:00Z'
+            waves = @([ordered]@{
+                wave_id = 'wave-1'; task_ids = @('T001'); base_sha = $null; integrated_sha = $null; status = 'verified'
+                worker_branches = @(); worker_commits = [ordered]@{}; integrated_workers = @()
+                wave_files = @($trNg0.wave_files); verified_head_sha = $trNg0.verified_head_sha
+                verified_fingerprint = $trNg0.verified_fingerprint; verified_uncommitted = $trNg0.verified_uncommitted
+                fix_round = 0; updated_at = '2026-12-25T00:00:00Z'
+            })
+        }
+        [System.IO.File]::WriteAllText($ngStatePath, (($ngSt0 | ConvertTo-Json -Depth 12) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r1NgDir 'specs\001\tasks.md'), "# Tasks`n- [X] T000`n- [ ] T001`n", $Utf8NoBom)
+        Assert-True (Resolve-WaveVerifiedResume -StatePath $ngStatePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md').valid "AUD-024(GIT|NONE 0-wf): tasks.md edit preserves valid resume"
+        [System.IO.File]::WriteAllText((Join-Path $r1NgDir 'src\other.py'), "print('other_v2')`n", $Utf8NoBom)
+        $resNg0Fail = Resolve-WaveVerifiedResume -StatePath $ngStatePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md'
+        Assert-True ((-not $resNg0Fail.valid) -and $resNg0Fail.status -eq 'integrated') "AUD-024(GIT|NONE 0-wf): editing src/other.py downgrades to integrated"
+
+        # 1 wave_file with spaces in path
+        [System.IO.File]::WriteAllText((Join-Path $r1NgDir 'src\my file.py'), "print('spaced_v1')`n", $Utf8NoBom)
+        $trNg1 = Get-WaveVerifiedTrace -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/my file.py') -ExcludeTasks
+        Assert-Equal (@($trNg1.wave_files) -join ',') 'src/my file.py' "AUD-024(GIT|NONE 1-wf): preserves spaced wave_file"
+        $ngSt0.waves[0].status = 'verified'
+        $ngSt0.waves[0].wave_files = @($trNg1.wave_files)
+        $ngSt0.waves[0].verified_head_sha = $trNg1.verified_head_sha
+        $ngSt0.waves[0].verified_fingerprint = $trNg1.verified_fingerprint
+        $ngSt0.waves[0].verified_uncommitted = $trNg1.verified_uncommitted
+        [System.IO.File]::WriteAllText($ngStatePath, (($ngSt0 | ConvertTo-Json -Depth 12) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+        Assert-True (Resolve-WaveVerifiedResume -StatePath $ngStatePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md').valid "AUD-024(GIT|NONE 1-wf): spaced file trace validates"
+        Remove-Item -LiteralPath (Join-Path $r1NgDir 'src\my file.py') -Force
+        $resNg1Fail = Resolve-WaveVerifiedResume -StatePath $ngStatePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md'
+        Assert-True ((-not $resNg1Fail.valid) -and $resNg1Fail.status -eq 'integrated') "AUD-024(GIT|NONE 1-wf): deleting spaced file downgrades to integrated"
+    } finally { Pop-Location }
+
+    # Unborn Git repo trace & resume
+    $r1UnbornDir = Join-Path $TempRoot 'r1_unborn_ps1'
+    New-Item -ItemType Directory -Force -Path (Join-Path $r1UnbornDir 'specs\001') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $r1UnbornDir 'src') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $r1UnbornDir '.specify') | Out-Null
+    Push-Location -LiteralPath $r1UnbornDir
+    try {
+        Invoke-GitQuiet @('init', '-b', 'main')
+        [System.IO.File]::WriteAllText((Join-Path $r1UnbornDir '.gitignore'), ".specify/.team-implement-state.json`n.specify/.worktrees/`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r1UnbornDir 'src\unborn.py'), "x = 1`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r1UnbornDir 'specs\001\tasks.md'), "# Tasks`n- [ ] T001`n", $Utf8NoBom)
+        Invoke-GitQuiet @('add', 'src/unborn.py')
+        $trUb = Get-WaveVerifiedTrace -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/unborn.py') -ExcludeTasks
+        Assert-Equal $trUb.verified_head_sha 'UNBORN' "AUD-024(Unborn): verified_head_sha is UNBORN"
+        $ubStatePath = Join-Path $r1UnbornDir '.specify\.team-implement-state.json'
+        $ubSt = [ordered]@{
+            version = '1.6.2'; feature_dir = 'specs/001'; tasks_file = 'specs/001/tasks.md'; isolation_mode = 'inherit'; updated_at = '2026-12-25T00:00:00Z'
+            waves = @([ordered]@{
+                wave_id = 'wave-1'; task_ids = @('T001'); base_sha = $null; integrated_sha = $null; status = 'verified'
+                worker_branches = @(); worker_commits = [ordered]@{}; integrated_workers = @()
+                wave_files = @($trUb.wave_files); verified_head_sha = $trUb.verified_head_sha
+                verified_fingerprint = $trUb.verified_fingerprint; verified_uncommitted = $trUb.verified_uncommitted
+                fix_round = 0; updated_at = '2026-12-25T00:00:00Z'
+            })
+        }
+        [System.IO.File]::WriteAllText($ubStatePath, (($ubSt | ConvertTo-Json -Depth 12) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+        Assert-True (Resolve-WaveVerifiedResume -StatePath $ubStatePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md').valid "AUD-024(Unborn): unborn Git trace validates"
+        [System.IO.File]::WriteAllText((Join-Path $r1UnbornDir 'src\unborn.py'), "x = 2`n", $Utf8NoBom)
+        $resUbFail = Resolve-WaveVerifiedResume -StatePath $ubStatePath -WaveId 'wave-1' -TasksPath 'specs/001/tasks.md'
+        Assert-True ((-not $resUbFail.valid) -and $resUbFail.status -eq 'integrated') "AUD-024(Unborn): editing unborn file downgrades to integrated"
+    } finally { Pop-Location }
+
+    # .gitignore UTF-8 BOM preflight check (PS1 real block from autoloop-protocol.md)
+    $giBomPsDir = Join-Path $TempRoot 'gi_bom_ps1'
+    New-Item -ItemType Directory -Force -Path $giBomPsDir | Out-Null
+    Push-Location -LiteralPath $giBomPsDir
+    try {
+        Invoke-GitQuiet @('init', '-b', 'main')
+        Invoke-GitQuiet @('config', 'user.email', 'test@example.com')
+        Invoke-GitQuiet @('config', 'user.name', 'Test')
+        [System.IO.File]::WriteAllText((Join-Path $giBomPsDir '.gitignore'), "*.log", $Utf8WithBom)
+        $giPreflightMatch = [regex]::Match($autoProtoText, '(?ms)^- \*\*PowerShell.*?\*\*:\r?\n[ \t]*```powershell\r?\n(.*?)^[ \t]*```[ \t]*\r?$')
+        Assert-True $giPreflightMatch.Success "AUD-024(.gitignore BOM): extracted PS1 .gitignore preflight block from autoloop-protocol.md"
+        $giBlockCode = ($giPreflightMatch.Groups[1].Value -replace '(?m)^  ', '')
+        $ImplMode = 'team'
+        & ([scriptblock]::Create($giBlockCode))
+        & git check-ignore -q -- '.specify/.autoloop-state.json'
+        Assert-True ($LASTEXITCODE -eq 0) "AUD-024(.gitignore BOM): .specify/.autoloop-state.json ignored after BOM preflight"
+        & git check-ignore -q -- '.specify/.team-implement-state.json'
+        Assert-True ($LASTEXITCODE -eq 0) "AUD-024(.gitignore BOM): .specify/.team-implement-state.json ignored after BOM preflight"
+        & git check-ignore -q -- '.specify/.worktrees/'
+        Assert-True ($LASTEXITCODE -eq 0) "AUD-024(.gitignore BOM): .specify/.worktrees/ ignored after BOM preflight"
+    } finally { Pop-Location }
+
+    # AUD-031: Real git worktree + binary file commit worker integration
+    Write-Host "=== [PS1] AUD-031: git worktree + binary commit worker integration ==="
+    $wtRepoDir = Join-Path $TempRoot 'wt_binary_repo'
+    New-Item -ItemType Directory -Force -Path (Join-Path $wtRepoDir 'assets') | Out-Null
+    Push-Location -LiteralPath $wtRepoDir
+    try {
+        Invoke-GitQuiet @('init', '-b', 'main')
+        Invoke-GitQuiet @('config', 'user.email', 'test@example.com')
+        Invoke-GitQuiet @('config', 'user.name', 'Test')
+        Invoke-GitQuiet @('config', 'core.autocrlf', 'false')
+        [System.IO.File]::WriteAllText((Join-Path $wtRepoDir '.gitignore'), ".specify/.team-implement-state.json`n.specify/.worktrees/`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $wtRepoDir 'README.txt'), "base`n", $Utf8NoBom)
+        Invoke-GitQuiet @('add', '.')
+        Invoke-GitQuiet @('commit', '-m', 'base')
+        $wtBaseSha = (git rev-parse HEAD).Trim()
+
+        $wtWorkDir = Join-Path $wtRepoDir '.specify\.worktrees\w1'
+        Invoke-GitQuiet @('worktree', 'add', '-b', 'speckit/wave-1-wt', $wtWorkDir, $wtBaseSha)
+        $binBytes = [byte[]]@(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01, 0x02, 0xFE, 0xFF, 0x42)
+        [System.IO.Directory]::CreateDirectory((Join-Path $wtWorkDir 'assets')) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $wtWorkDir 'assets\sample.bin'), $binBytes)
+        Push-Location -LiteralPath $wtWorkDir
+        try {
+            Invoke-GitQuiet @('add', 'assets/sample.bin')
+            Invoke-GitQuiet @('commit', '-m', 'add binary asset from worktree')
+        } finally { Pop-Location }
+
+        $wtStatePath = Join-Path $wtRepoDir '.specify\.team-implement-state.json'
+        $wtStateObj = [ordered]@{
+            version = '1.6.2'; feature_dir = 'specs/001'; tasks_file = 'specs/001/tasks.md'; isolation_mode = 'branch'; updated_at = '2026-12-25T00:00:00Z'
+            waves = @([ordered]@{
+                wave_id = 'wave-1'; task_ids = @('T001'); base_sha = $wtBaseSha; integrated_sha = $null; status = 'dispatched'
+                worker_branches = @('speckit/wave-1-wt'); worker_commits = [ordered]@{}; integrated_workers = @()
+                fix_round = 0; updated_at = '2026-12-25T00:00:00Z'
+            })
+        }
+        [System.IO.File]::WriteAllText($wtStatePath, (($wtStateObj | ConvertTo-Json -Depth 12) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+
+        $wtInt1 = Invoke-WaveWorkerIntegration -StatePath $wtStatePath -WaveId 'wave-1'
+        Assert-Equal $wtInt1.status 'integrated' "AUD-031(worktree+bin): wave integrates binary commit from git worktree"
+        $gotBin = [System.IO.File]::ReadAllBytes((Join-Path $wtRepoDir 'assets\sample.bin'))
+        Assert-Equal ([System.BitConverter]::ToString($gotBin)) ([System.BitConverter]::ToString($binBytes)) "AUD-031(worktree+bin): binary bytes match verbatim after cherry-pick"
+        $wtInt2 = Invoke-WaveWorkerIntegration -StatePath $wtStatePath -WaveId 'wave-1'
+        Assert-Equal $wtInt2.status 'integrated' "AUD-031(worktree+bin): idempotent re-integration handles verbatim binary patch-id cleanly"
+        Invoke-GitQuiet @('worktree', 'remove', '--force', $wtWorkDir)
     } finally { Pop-Location }
 
     # ------------------------------------------------------------------
@@ -824,10 +1146,15 @@ try {
     # R4 assertions
     Assert-True ($agentsMd -match 'open_tasks_pending' -and $agentsMd -match 'tasks_appended' -and $agentsMd -match 'converged') "R4: AGENTS.md defines all 3 converge outcomes"
     Assert-True ($agentsMd -match 'forbid.*reporting `converged`') "R4: AGENTS.md forbids reporting converged on open_tasks_pending"
+    Assert-True ($agentsMd -match 'Rule 3.*(\r?\n).*?/speckit-autoloop' -or ($agentsMd -match 'tasks_appended.*`/speckit-autoloop`' -and $agentsMd -match 'open_tasks_pending.*`/speckit-autoloop`')) "AUD-011: AGENTS.md Rule 3 recommends /speckit-autoloop on tasks_appended and open_tasks_pending"
+    Assert-True ($agentsMd -notmatch 'without altering any core SKILL\.md file' -and $agentsMd -match '--addon-only') "AUD-012: AGENTS.md accurately describes bridge operation under --addon-only"
+    Assert-True ($agentsMd -match '- \*\*Related Feature\*\*:' -and $agentsMd -match 'index\.json\.corrupt') "AUD-026/028: AGENTS.md updates Related Feature on bind and warns/backs up corrupt index.json"
     Assert-True ($convergeMd -match 'Mandatory Pre-Write Open `- \[ \]` Deduplication' -and $convergeMd -match 'open_tasks_pending') "R4: speckit-converge SKILL.md defines pre-write deduplication and open_tasks_pending"
     Assert-True ($convergeMd -match 'Do \*\*NOT\*\* report `converged`') "R4: speckit-converge forbids reporting converged on open_tasks_pending"
-    Assert-True ($convergeMd -match '/speckit-implement.*`/speckit-team-implement`') "R4: speckit-converge recommends both /speckit-implement and /speckit-team-implement"
+    Assert-True ($convergeMd -match '/speckit-implement.*`/speckit-team-implement`.*`/speckit-autoloop`') "AUD-011: speckit-converge recommends /speckit-implement, /speckit-team-implement, and /speckit-autoloop"
     Assert-True ($convergeMd -match 'completing the appended tasks is the\r?\n\s*job of `/speckit-implement` or `/speckit-team-implement`') "R4: speckit-converge Operating Constraints align with dual implementation commands"
+    Assert-True ($discussMd -match 'Bound Feature:\s*Unbound' -and $discussMd -match 'index\.json\.corrupt|malformed') "AUD-027/028: speckit-discuss checks Bound Feature: Unbound and malformed index.json"
+    Assert-True ($councilMd -match 'Bound Feature:\s*Unbound' -and $councilMd -match 'council-product.*if spawned' -and $councilMd -match 'index\.json\.corrupt|malformed') "AUD-027/028: speckit-council checks Bound Feature: Unbound, includes council-product in Step 2, and guards malformed index.json"
 
     # v1.3.2 R5 assertions: preserve Feature A's feature_directory & append Feature B's entry on brief reuse
     Assert-True ($agentsMd -match 'strict precedence order' -and $agentsMd -match 'never overwrite Feature A') "v1.3.2 R5: AGENTS.md prioritizes exact path/feature matches and forbids overwriting Feature A's feature_directory"
@@ -875,11 +1202,9 @@ try {
     Assert-True ($null -ne $entryB -and $entryB.file -eq 'specs/002-feature-b/discussion.md' -and (Test-Path -LiteralPath (Join-Path $v132R5Dir $entryB.file))) "v1.3.2 R5: Feature B has dedicated Priority 1 + Priority 2 entry"
 
     # ------------------------------------------------------------------
-    # R5: GIT|NONE full-file SHA-256, cache exclusion, PS1 vs Bash parity
+    # R5: GIT|NONE full-file SHA-256, cache + graphify-out exclusion, PS1 vs Bash parity
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] R5: GIT|NONE snapshot, exclusions, PS1/Bash parity, reviewer env ==="
-    $gitBash = 'C:\Program Files\Git\bin\bash.exe'
-    Assert-True (Test-Path -LiteralPath $gitBash) "Git Bash must exist at $gitBash"
+    Write-Host "=== [PS1] R5: GIT|NONE snapshot, exclusions (incl. graphify-out/), PS1/Bash parity, reviewer env ==="
 
     $r5Dir = Join-Path $TempRoot 'r5_nongit'
     New-Item -ItemType Directory -Force -Path (Join-Path $r5Dir 'specs\001') | Out-Null
@@ -899,8 +1224,8 @@ try {
         $psSnap2 = Get-WaveReviewSnapshot -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py')
         Assert-True ($psSnap1 -cne $psSnap2) "R5: modifying un-scoped src/other.py changes snapshot"
 
-        # Add excluded cache/runtime dirs and files -> snapshot MUST NOT change
-        foreach ($sub in @('__pycache__', 'src\__pycache__', '.pytest_cache\v\cache', '.mypy_cache\3.14', '.ruff_cache\0.1', 'node_modules\pkg', '.venv', 'venv', '.specify\.worktrees\w1')) {
+        # Add excluded cache/runtime dirs and graphify-out/ -> snapshot MUST NOT change (AUD-016)
+        foreach ($sub in @('__pycache__', 'src\__pycache__', '.pytest_cache\v\cache', '.mypy_cache\3.14', '.ruff_cache\0.1', 'node_modules\pkg', '.venv', 'venv', '.specify\.worktrees\w1', 'graphify-out\deep')) {
             New-Item -ItemType Directory -Force -Path (Join-Path $r5Dir $sub) | Out-Null
         }
         [System.IO.File]::WriteAllText((Join-Path $r5Dir '__pycache__\a.cpython-314.pyc'), "pyc", $Utf8NoBom)
@@ -916,24 +1241,39 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $r5Dir '.specify\.team-implement-state.json'), "{}", $Utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $r5Dir '.specify\.autoloop-state.json'), "{}", $Utf8NoBom)
         [System.IO.File]::WriteAllText((Join-Path $r5Dir '.specify\.worktrees\w1\f.py'), "x=1", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r5Dir 'graphify-out\graph.json'), '{"v":1}', $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r5Dir 'graphify-out\deep\sub.json'), '{"v":2}', $Utf8NoBom)
 
         $psSnap3 = Get-WaveReviewSnapshot -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py')
-        Assert-Equal $psSnap3 $psSnap2 "R5(PS1): excluded cache/runtime files do not alter GIT|NONE snapshot"
+        Assert-Equal $psSnap3 $psSnap2 "R5(PS1)+AUD-016: excluded cache/runtime/graphify-out files do not alter GIT|NONE snapshot"
 
-        # Compare PS1 output vs Bash output on the exact same directory!
-        $bashBlockMatch = [regex]::Matches($orchText, '(?s)```bash\r?\n(.*?)```') | Where-Object { $_.Groups[1].Value -match 'wave_review_snapshot\(\)' } | Select-Object -First 1
-        Assert-True ($null -ne $bashBlockMatch) "R5: could not find wave_review_snapshot bash block in teamwork-orchestration.md"
-        $bashBlock = $bashBlockMatch.Groups[1].Value
-        $bashSnapScript = Join-Path $TempRoot 'run_snap.sh'
-        $bashScriptBody = (($bashBlock + "`nwave_review_snapshot `"`$`@`"`n") -replace "`r`n", "`n")
-        [System.IO.File]::WriteAllText($bashSnapScript, $bashScriptBody, $Utf8NoBom)
-        $bashSnapScriptUnix = (& $gitBash -lc "cygpath -u '$($bashSnapScript -replace "'", "'\''")'").Trim()
-        $bashSnapOut = ((& $gitBash -lc "'$bashSnapScriptUnix' '' 'specs/001/tasks.md' 'src/app.py'") -join "`n")
-        Assert-Equal $bashSnapOut $psSnap3 "R5: PS1 and Bash GIT|NONE snapshots match 100%"
+        # Compare PS1 output vs Bash output on the exact same directory (when Bash enabled)
+        if ($useBash) {
+            $bashBlockMatch = [regex]::Matches($orchText, '(?s)```bash\r?\n(.*?)```') | Where-Object { $_.Groups[1].Value -match 'wave_review_snapshot\(\)' } | Select-Object -First 1
+            Assert-True ($null -ne $bashBlockMatch) "R5: could not find wave_review_snapshot bash block in teamwork-orchestration.md"
+            $bashBlock = $bashBlockMatch.Groups[1].Value
+            $bashSnapScript = Join-Path $TempRoot 'run_snap.sh'
+            $bashScriptBody = (($bashBlock + "`nwave_review_snapshot `"`$`@`"`n") -replace "`r`n", "`n")
+            [System.IO.File]::WriteAllText($bashSnapScript, $bashScriptBody, $Utf8NoBom)
+            $bashSnapScriptUnix = ConvertTo-BashPath -HostPath $bashSnapScript -BashExe $gitBash
+            $bashSnapOut = ((& $gitBash -lc "'$bashSnapScriptUnix' '' 'specs/001/tasks.md' 'src/app.py'") -join "`n")
+            Assert-Equal $bashSnapOut $psSnap3 "R5: PS1 and Bash GIT|NONE snapshots match 100%"
 
-        $psExcl = Get-WaveReviewSnapshot -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py') -ExcludeTasks
-        $bashExcl = ((& $gitBash -lc "'$bashSnapScriptUnix' --exclude-tasks '' 'specs/001/tasks.md' 'src/app.py'") -join "`n")
-        Assert-Equal $bashExcl $psExcl "R5: PS1 and Bash --exclude-tasks GIT|NONE snapshots match 100%"
+            $psExcl = Get-WaveReviewSnapshot -TasksPath 'specs/001/tasks.md' -WaveFiles @('src/app.py') -ExcludeTasks
+            $bashExcl = ((& $gitBash -lc "'$bashSnapScriptUnix' --exclude-tasks '' 'specs/001/tasks.md' 'src/app.py'") -join "`n")
+            Assert-Equal $bashExcl $psExcl "R5: PS1 and Bash --exclude-tasks GIT|NONE snapshots match 100%"
+
+            # AUD-004: Pure-Bash wave_review_snapshot --exclude-tasks with POSIX /tmp/... and lowercase drive c:/... paths
+            $posixTasks = ConvertTo-BashPath -HostPath (Join-Path $r5Dir 'specs\001\tasks.md') -BashExe $gitBash
+            $bashExclPosix = ((& $gitBash -lc "'$bashSnapScriptUnix' --exclude-tasks '' '$posixTasks' 'src/app.py'") -join "`n")
+            Assert-Equal $bashExclPosix $psExcl "AUD-004: Bash wave_review_snapshot --exclude-tasks handles POSIX absolute path"
+            if ($IsWinHost) {
+                $winTasksLower = (Join-Path $r5Dir 'specs\001\tasks.md').Replace('\', '/')
+                $winTasksLower = $winTasksLower.Substring(0, 1).ToLowerInvariant() + $winTasksLower.Substring(1)
+                $bashExclLower = ((& $gitBash -lc "'$bashSnapScriptUnix' --exclude-tasks '' '$winTasksLower' 'src/app.py'") -join "`n")
+                Assert-Equal $bashExclLower $psExcl "AUD-004: Bash wave_review_snapshot --exclude-tasks handles lowercase drive c:/... path"
+            }
+        }
     } finally { Pop-Location }
 
     $teamSkillMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-team-implement\SKILL.md'), $Utf8NoBom)
@@ -947,9 +1287,12 @@ try {
     $autoBashBlocks = [regex]::Matches($autoProtoText, '(?s)```bash\r?\n(.*?)```') | ForEach-Object { $_.Groups[1].Value }
     $autoWsBash = ($autoBashBlocks | Where-Object { $_ -match 'autoloop_workspace_status\(\)' } | Select-Object -First 1)
     Assert-True (-not [string]::IsNullOrWhiteSpace($autoWsBash)) "v1.4.0: could not find autoloop_workspace_status bash block"
-    $autoWsScript = Join-Path $TempRoot 'run_autoloop_ws.sh'
-    [System.IO.File]::WriteAllText($autoWsScript, (($autoWsBash + "`nautoloop_workspace_status `"`$`@`"`n") -replace "`r`n", "`n"), $Utf8NoBom)
-    $autoWsScriptUnix = (& $gitBash -lc "cygpath -u '$($autoWsScript -replace "'", "'\''")'").Trim()
+    $autoWsScriptUnix = ''
+    if ($useBash) {
+        $autoWsScript = Join-Path $TempRoot 'run_autoloop_ws.sh'
+        [System.IO.File]::WriteAllText($autoWsScript, (($autoWsBash + "`nautoloop_workspace_status `"`$`@`"`n") -replace "`r`n", "`n"), $Utf8NoBom)
+        $autoWsScriptUnix = ConvertTo-BashPath -HostPath $autoWsScript -BashExe $gitBash
+    }
 
     # 1. Git & Non-Git Workspace Inspector + PS1/Bash fingerprint parity
     $autoGitDir = Join-Path $TempRoot 'autoloop_git'
@@ -992,11 +1335,13 @@ try {
         Assert-True ($ws3.code_fingerprint -cne $ws1.code_fingerprint) "v1.4.0(Git): editing src/app.py changes code_fingerprint"
 
         # PS1 vs Bash code_fingerprint, tasks_sha256 & checklists_sha256 parity on Git repo
-        $autoGitUnix = (& $gitBash -lc "cygpath -u '$($autoGitDir -replace "'", "'\''")'").Trim()
-        $bashWsJson = ((& $gitBash -lc "'$autoWsScriptUnix' 'specs/001/tasks.md' '$autoGitUnix'") -join "`n") | ConvertFrom-Json
-        Assert-Equal $bashWsJson.code_fingerprint $ws3.code_fingerprint "v1.4.0(Git): PS1 and Bash code_fingerprint match 100%"
-        Assert-Equal $bashWsJson.tasks_sha256 $ws3.tasks_sha256 "v1.5.1(Git): PS1 and Bash tasks_sha256 match 100%"
-        Assert-Equal $bashWsJson.checklists_sha256 $ws3.checklists_sha256 "v1.5.1(Git): PS1 and Bash checklists_sha256 match 100%"
+        if ($useBash) {
+            $autoGitUnix = ConvertTo-BashPath -HostPath $autoGitDir -BashExe $gitBash
+            $bashWsJson = ((& $gitBash -lc "'$autoWsScriptUnix' 'specs/001/tasks.md' '$autoGitUnix'") -join "`n") | ConvertFrom-Json
+            Assert-Equal $bashWsJson.code_fingerprint $ws3.code_fingerprint "v1.4.0(Git): PS1 and Bash code_fingerprint match 100%"
+            Assert-Equal $bashWsJson.tasks_sha256 $ws3.tasks_sha256 "v1.5.1(Git): PS1 and Bash tasks_sha256 match 100%"
+            Assert-Equal $bashWsJson.checklists_sha256 $ws3.checklists_sha256 "v1.5.1(Git): PS1 and Bash checklists_sha256 match 100%"
+        }
     } finally { Pop-Location }
 
     $autoNgDir = Join-Path $TempRoot 'autoloop_nongit'
@@ -1013,11 +1358,13 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $autoNgDir 'src\app.py'), "x = 2`n", $Utf8NoBom)
     $ng3 = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001/tasks.md' -RepoRoot $autoNgDir
     Assert-True ($ng3.code_fingerprint -cne $ng1.code_fingerprint) "v1.4.0(Non-Git): editing src/app.py changes code_fingerprint"
-    $autoNgUnix = (& $gitBash -lc "cygpath -u '$($autoNgDir -replace "'", "'\''")'").Trim()
-    $bashNgJson = ((& $gitBash -lc "'$autoWsScriptUnix' 'specs/001/tasks.md' '$autoNgUnix'") -join "`n") | ConvertFrom-Json
-    Assert-Equal $bashNgJson.code_fingerprint $ng3.code_fingerprint "v1.4.0(Non-Git): PS1 and Bash code_fingerprint match 100%"
     Assert-Equal $ng3.checklists_sha256 'NONE' "v1.5.1(Non-Git): absent checklists dir yields checklists_sha256=NONE"
-    Assert-Equal $bashNgJson.checklists_sha256 'NONE' "v1.5.1(Non-Git): PS1 and Bash checklists_sha256 match (NONE)"
+    if ($useBash) {
+        $autoNgUnix = ConvertTo-BashPath -HostPath $autoNgDir -BashExe $gitBash
+        $bashNgJson = ((& $gitBash -lc "'$autoWsScriptUnix' 'specs/001/tasks.md' '$autoNgUnix'") -join "`n") | ConvertFrom-Json
+        Assert-Equal $bashNgJson.code_fingerprint $ng3.code_fingerprint "v1.4.0(Non-Git): PS1 and Bash code_fingerprint match 100%"
+        Assert-Equal $bashNgJson.checklists_sha256 'NONE' "v1.5.1(Non-Git): PS1 and Bash checklists_sha256 match (NONE)"
+    }
 
     # 2. Default 2-Pass Cold-Start Confirmation Gate happy path (Iter 1 tasks_appended -> Iter 2 primary clean -> confirm_required -> Pass 2 clean -> converged)
     $stHappy = Join-Path $TempRoot 'autoloop_happy.json'
@@ -1101,7 +1448,7 @@ try {
     $decCb2 = Step-AutoloopState -StatePath $stCb2 -ConvergeOutcome 'open_tasks_pending' -OpenBefore @('T001') -OpenAfterImplement @('T001') -OpenAfterConverge @('T001') -CodeFingerprintBefore 'fpSame' -CodeFingerprintAfter 'fpSame' -FindingSignatures @('missing|HIGH|FR-001')
     Assert-Equal $decCb2 'halt:stalled_no_progress' "v1.4.0: CB2 halts on zero task completion and zero code change"
 
-    # 7. Circuit Breaker 3: repeated_findings_oscillation (identical finding_signatures across 2 consecutive passes)
+    # 7. Circuit Breaker 3: repeated_findings_oscillation (consecutive AND 2-cycle A -> B -> A oscillation, AUD-005)
     $stCb3 = Join-Path $TempRoot 'autoloop_cb3.json'
     Initialize-AutoloopState -StatePath $stCb3 -FeatureDir 'specs/005-cb3' -TasksFile 'specs/005-cb3/tasks.md' -MaxIterations 5 | Out-Null
     $decCb3a = Step-AutoloopState -StatePath $stCb3 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-009')
@@ -1109,13 +1456,54 @@ try {
     $decCb3b = Step-AutoloopState -StatePath $stCb3 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T002') -OpenAfterImplement @() -OpenAfterConverge @('T003') -CodeFingerprintBefore 'fp2' -CodeFingerprintAfter 'fp3' -FindingSignatures @('missing|HIGH|FR-009')
     Assert-Equal $decCb3b 'halt:repeated_findings_oscillation' "v1.4.0: CB3 halts on repeated identical finding_signatures"
 
-    # 8. Circuit Breaker 4: max_iterations_reached + resume with higher MaxIterations
+    $stOsc2 = Join-Path $TempRoot 'autoloop_osc2.json'
+    Initialize-AutoloopState -StatePath $stOsc2 -FeatureDir 'specs/005-osc2' -TasksFile 'specs/005-osc2/tasks.md' -MaxIterations 5 | Out-Null
+    Assert-Equal (Step-AutoloopState -StatePath $stOsc2 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('partial|HIGH|FR-001|gap-a')) 'continue' "AUD-005: 2-cycle iter 1 (A) continues"
+    Assert-Equal (Step-AutoloopState -StatePath $stOsc2 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T002') -OpenAfterImplement @() -OpenAfterConverge @('T003') -CodeFingerprintBefore 'fp2' -CodeFingerprintAfter 'fp3' -FindingSignatures @('partial|HIGH|FR-002|gap-b')) 'continue' "AUD-005: 2-cycle iter 2 (B) continues"
+    Assert-Equal (Step-AutoloopState -StatePath $stOsc2 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T003') -OpenAfterImplement @() -OpenAfterConverge @('T004') -CodeFingerprintBefore 'fp3' -CodeFingerprintAfter 'fp4' -FindingSignatures @('partial|HIGH|FR-001|gap-a')) 'halt:repeated_findings_oscillation' "AUD-005: 2-cycle iter 3 (A -> B -> A) halts with repeated_findings_oscillation"
+
+    # 8. Circuit Breaker 4: max_iterations_reached + AUD-033 MAX_ITERATIONS_ALREADY_REACHED + resume with higher MaxIterations + -Reset
     $stCb4 = Join-Path $TempRoot 'autoloop_cb4.json'
     Initialize-AutoloopState -StatePath $stCb4 -FeatureDir 'specs/006-cb4' -TasksFile 'specs/006-cb4/tasks.md' -MaxIterations 2 | Out-Null
     Assert-Equal (Step-AutoloopState -StatePath $stCb4 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-001')) 'continue' "v1.4.0: CB4 iter 1 continues"
     Assert-Equal (Step-AutoloopState -StatePath $stCb4 -ConvergeOutcome 'tasks_appended' -OpenBefore @('T002') -OpenAfterImplement @() -OpenAfterConverge @('T003') -CodeFingerprintBefore 'fp2' -CodeFingerprintAfter 'fp3' -FindingSignatures @('partial|MEDIUM|FR-002')) 'halt:max_iterations_reached' "v1.4.0: CB4 halts when current_iteration == max_iterations"
+    $threwMaxReached = $false
+    try {
+        Initialize-AutoloopState -StatePath $stCb4 -FeatureDir 'specs/006-cb4' -TasksFile 'specs/006-cb4/tasks.md' -MaxIterations 2 | Out-Null
+    } catch { $threwMaxReached = ($_.Exception.Message -match 'MAX_ITERATIONS_ALREADY_REACHED') }
+    Assert-True $threwMaxReached "AUD-033: resuming max_iterations_reached with unchanged MaxIterations=2 without -Reset throws MAX_ITERATIONS_ALREADY_REACHED"
     $resumedCb4 = Initialize-AutoloopState -StatePath $stCb4 -FeatureDir 'specs/006-cb4' -TasksFile 'specs/006-cb4/tasks.md' -MaxIterations 4
     Assert-Equal $resumedCb4.current_iteration 3 "v1.4.0: resuming from max_iterations_reached with higher limit advances to iteration 3"
+    $resetCb4 = Initialize-AutoloopState -StatePath $stCb4 -FeatureDir 'specs/006-cb4' -TasksFile 'specs/006-cb4/tasks.md' -MaxIterations 2 -Reset
+    Assert-Equal $resetCb4.current_iteration 1 "AUD-033: resuming with -Reset resets to iteration 1"
+
+    # 8b. AUD-018: MaxIterations bounds (1 <= N <= 20 -> INVALID_MAX_ITERATIONS)
+    $stBounds = Join-Path $TempRoot 'autoloop_bounds.json'
+    foreach ($badMax in @(0, 21, 100)) {
+        $threwBadMax = $false
+        try {
+            Initialize-AutoloopState -StatePath $stBounds -FeatureDir 'specs/007-bounds' -TasksFile 'specs/007-bounds/tasks.md' -MaxIterations $badMax | Out-Null
+        } catch { $threwBadMax = ($_.Exception.Message -match 'INVALID_MAX_ITERATIONS') }
+        Assert-True $threwBadMax "AUD-018: MaxIterations=$badMax throws INVALID_MAX_ITERATIONS"
+    }
+
+    # 8c. AUD-019: awaiting_confirmation resume resets to running on external code_fingerprint change OR OpenCount > 0
+    $stAwaitReset = Join-Path $TempRoot 'autoloop_await_reset.json'
+    Initialize-AutoloopState -StatePath $stAwaitReset -FeatureDir 'specs/008-await' -TasksFile 'specs/008-await/tasks.md' -MaxIterations 5 | Out-Null
+    Assert-Equal (Step-AutoloopState -StatePath $stAwaitReset -ConvergeOutcome 'converged' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @() -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fpClean' -FindingSignatures @()) 'confirm_required' "AUD-019: enters awaiting_confirmation"
+    $resAwaitKeep = Initialize-AutoloopState -StatePath $stAwaitReset -FeatureDir 'specs/008-await' -TasksFile 'specs/008-await/tasks.md' -MaxIterations 5 -CurrentCodeFingerprint 'fpClean' -OpenCount 0
+    Assert-Equal $resAwaitKeep.status 'awaiting_confirmation' "AUD-019: unchanged code_fingerprint + OpenCount=0 stays awaiting_confirmation"
+    Assert-Equal $resAwaitKeep.consecutive_clean_audits 1 "AUD-019: unchanged resume keeps consecutive_clean_audits=1"
+    $resAwaitFpChg = Initialize-AutoloopState -StatePath $stAwaitReset -FeatureDir 'specs/008-await' -TasksFile 'specs/008-await/tasks.md' -MaxIterations 5 -CurrentCodeFingerprint 'fpExternalEdit' -OpenCount 0
+    Assert-Equal $resAwaitFpChg.status 'running' "AUD-019: external code_fingerprint change resets awaiting_confirmation -> running"
+    Assert-Equal $resAwaitFpChg.consecutive_clean_audits 0 "AUD-019: external code_fingerprint change resets consecutive_clean_audits=0"
+    Assert-True ($null -eq $resAwaitFpChg.confirmed_code_fingerprint) "AUD-019: external code_fingerprint change clears confirmed_code_fingerprint"
+    # Re-enter awaiting_confirmation and test OpenCount > 0 reset
+    Assert-Equal (Step-AutoloopState -StatePath $stAwaitReset -ConvergeOutcome 'converged' -OpenBefore @() -OpenAfterImplement @() -OpenAfterConverge @() -CodeFingerprintBefore 'fpExternalEdit' -CodeFingerprintAfter 'fpClean2' -FindingSignatures @()) 'confirm_required' "AUD-019: re-enters awaiting_confirmation"
+    $resAwaitOpen = Initialize-AutoloopState -StatePath $stAwaitReset -FeatureDir 'specs/008-await' -TasksFile 'specs/008-await/tasks.md' -MaxIterations 5 -CurrentCodeFingerprint 'fpClean2' -OpenCount 2
+    Assert-Equal $resAwaitOpen.status 'running' "AUD-019: OpenCount > 0 resets awaiting_confirmation -> running"
+    Assert-Equal $resAwaitOpen.consecutive_clean_audits 0 "AUD-019: OpenCount > 0 resets consecutive_clean_audits=0"
+    Assert-True ($null -eq $resAwaitOpen.confirmed_code_fingerprint) "AUD-019: OpenCount > 0 clears confirmed_code_fingerprint"
 
     # 9. Cross-feature active-state protection
     $threwOther = $false
@@ -1125,9 +1513,9 @@ try {
     Assert-True $threwOther "v1.4.0: active running state for another feature throws unless -Reset is passed"
 
     # ------------------------------------------------------------------
-    # v1.5.0: Upstream Spec Kit v1.5.0 sync, BOM tolerance & bracketed paths
+    # v1.5.1 / v1.6.2: Upstream Spec Kit v1.5.1 sync, BOM tolerance & bracketed paths
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] v1.5.0: Core skills sync, BOM tolerance & bracketed-path tests ==="
+    Write-Host "=== [PS1] v1.5.1 / v1.6.2: Core skills sync, BOM tolerance & bracketed-path tests ==="
     $coreSkillChecks = @(
         @{ Name = 'speckit-analyze';      Source = 'templates/commands/analyze.md';      PyScript = 'check_prerequisites.py --json --require-spec --require-tasks --include-tasks' },
         @{ Name = 'speckit-checklist';    Source = 'templates/commands/checklist.md';    PyScript = 'check_prerequisites.py --json --require-spec --template checklist-template' },
@@ -1141,57 +1529,38 @@ try {
     )
     foreach ($cs in $coreSkillChecks) {
         $csText = [System.IO.File]::ReadAllText((Join-Path $RepoRoot ("skills\" + $cs.Name + "\SKILL.md")), $Utf8NoBom)
-        Assert-True ($csText -match 'author:\s*"github-spec-kit"' -and $csText -match ([regex]::Escape($cs.Source)) -and $csText -match 'version:\s*"1\.5\.0"') "v1.5.0(#5456): $($cs.Name) has metadata.version 1.5.0 provenance"
-        Assert-True ($csText -match '--script py' -and $csText -match ([regex]::Escape(".specify/scripts/python/$($cs.PyScript)"))) "v1.5.0: $($cs.Name) supports --script py ($($cs.PyScript))"
-        Assert-True ($csText -match 'Windows PowerShell 5\.1') "v1.5.0(#5788): $($cs.Name) documents PowerShell 5.1 deprecation / pwsh guidance"
+        Assert-True ($csText -match 'author:\s*"github-spec-kit"' -and $csText -match ([regex]::Escape($cs.Source)) -and $csText -match 'version:\s*"1\.5\.1"' -and $csText -match 'speckit_plus_version:\s*"1\.6\.2"') "v1.5.1(#5456)+AUD-012: $($cs.Name) has metadata.version 1.5.1 and speckit_plus_version 1.6.2 provenance"
+        Assert-True ($csText -match '--script py' -and $csText -match ([regex]::Escape(".specify/scripts/python/$($cs.PyScript)"))) "v1.5.1: $($cs.Name) supports --script py ($($cs.PyScript))"
+        Assert-True ($csText -match 'Windows PowerShell 5\.1') "v1.5.1(#5788): $($cs.Name) documents PowerShell 5.1 deprecation / pwsh guidance"
     }
 
     $checklistMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-checklist\SKILL.md'), $Utf8NoBom)
-    Assert-True ($checklistMd -match 'check-prerequisites\.ps1 -Json -RequireSpec -Template checklist-template') "v1.5.0(#5785): speckit-checklist PS requires spec"
-    Assert-True ($checklistMd -match 'check-prerequisites\.sh --json --require-spec --template checklist-template') "v1.5.0(#5785): speckit-checklist Bash requires spec"
-    Assert-True ($checklistMd -match 'check_prerequisites\.py --json --require-spec --template checklist-template') "v1.5.0(#5785): speckit-checklist Python requires spec"
-    Assert-True ($checklistMd -match '(?m)^   - plan\.md: Technical details, dependencies$' -and $checklistMd -notmatch 'plan\.md \(if exists\)') "v1.5.0(#5785): speckit-checklist loads plan.md unconditionally"
+    Assert-True ($checklistMd -match 'check-prerequisites\.ps1 -Json -RequireSpec -Template checklist-template') "v1.5.1(#5785): speckit-checklist PS requires spec"
+    Assert-True ($checklistMd -match 'check-prerequisites\.sh --json --require-spec --template checklist-template') "v1.5.1(#5785): speckit-checklist Bash requires spec"
+    Assert-True ($checklistMd -match 'check_prerequisites\.py --json --require-spec --template checklist-template') "v1.5.1(#5785): speckit-checklist Python requires spec"
+    Assert-True ($checklistMd -match '(?m)^   - plan\.md: Technical details, dependencies\r?$' -and $checklistMd -notmatch 'plan\.md \(if exists\)') "v1.5.1(#5785)+AUD-001: speckit-checklist loads plan.md unconditionally"
+    Assert-True ($checklistMd -match '```powershell' -and $checklistMd -match '\(matching the host OS if multiple exist\)') "AUD-032: speckit-checklist uses fenced Auto-Bootstrap blocks and host-OS script hint"
 
     $tasksMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-tasks\SKILL.md'), $Utf8NoBom)
-    Assert-True ($tasksMd -match 'Extract entities and constrained fields, including constraints encoded in field types') "v1.5.0(#5458): speckit-tasks extracts constrained fields"
-    Assert-True ($tasksMd -match 'Verify every constrained field has an explicit, resolving citation to `data-model\.md` and its `Entity\.field`') "v1.5.0(#5458): speckit-tasks validates resolving citations"
-    Assert-True ($tasksMd -match 'Use citations instead of duplicated constraint prose' -and $tasksMd -notmatch 'quote the constraint verbatim') "v1.5.0(#5458): speckit-tasks uses citation-first constraint rules"
+    Assert-True ($tasksMd -match 'Extract entities and constrained fields, including constraints encoded in field types') "v1.5.1(#5458): speckit-tasks extracts constrained fields"
+    Assert-True ($tasksMd -match 'Verify every constrained field has an explicit, resolving citation to `data-model\.md` and its `Entity\.field`') "v1.5.1(#5458): speckit-tasks validates resolving citations"
+    Assert-True ($tasksMd -match 'Use citations instead of duplicated constraint prose' -and $tasksMd -notmatch 'quote the constraint verbatim') "v1.5.1(#5458): speckit-tasks uses citation-first constraint rules"
 
     $analyzeMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-analyze\SKILL.md'), $Utf8NoBom)
-    Assert-True ($analyzeMd -match 'DATA_MODEL = FEATURE_DIR/data-model\.md \(optional\)') "v1.5.0(#5458): speckit-analyze declares optional DATA_MODEL"
-    Assert-True ($analyzeMd -match 'Constrained-field inventory' -and $analyzeMd -match 'Field citation mapping') "v1.5.0(#5458): speckit-analyze builds constrained-field models"
-    Assert-True ($analyzeMd -match 'Constrained-Field Coverage \(when applicable\):') "v1.5.0(#5458): speckit-analyze includes Constrained-Field Coverage report table"
-    Assert-True ($analyzeMd -match 'missing/unresolved constrained-field citations \(Coverage\), or contradictory task constraints \(Inconsistency\)') "v1.5.0(#5458): speckit-analyze classifies field drift as HIGH"
+    Assert-True ($analyzeMd -match 'SPECIFY_FEATURE_NO_PERSIST=1' -and $analyzeMd -match '\$env:SPECIFY_FEATURE_NO_PERSIST\s*=\s*"1"') "v1.5.1(#5851): speckit-analyze enforces SPECIFY_FEATURE_NO_PERSIST=1 across PS/Bash/Python"
+    Assert-True ($analyzeMd -match '/speckit-implement.*`/speckit-team-implement`.*`/speckit-autoloop`') "AUD-011: speckit-analyze recommends /speckit-implement, /speckit-team-implement, and /speckit-autoloop"
+    Assert-True ($analyzeMd -match 'DATA_MODEL = FEATURE_DIR/data-model\.md \(optional\)') "v1.5.1(#5458): speckit-analyze declares optional DATA_MODEL"
+    Assert-True ($analyzeMd -match 'Constrained-field inventory' -and $analyzeMd -match 'Field citation mapping') "v1.5.1(#5458): speckit-analyze builds constrained-field models"
+    Assert-True ($analyzeMd -match 'Constrained-Field Coverage \(when applicable\):') "v1.5.1(#5458): speckit-analyze includes Constrained-Field Coverage report table"
+    Assert-True ($analyzeMd -match 'missing/unresolved constrained-field citations \(Coverage\), or contradictory task constraints \(Inconsistency\)') "v1.5.1(#5458): speckit-analyze classifies field drift as HIGH"
 
     $autoloopSkillMd = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-autoloop\SKILL.md'), $Utf8NoBom)
-    Assert-True ($teamSkillMd -match 'check_prerequisites\.py --json --require-tasks --include-tasks' -and $teamSkillMd -match 'Entity\.field') "v1.5.0: speckit-team-implement supports --script py and data-model.md Entity.field citations"
-    Assert-True ($autoloopSkillMd -match 'check_prerequisites\.py --json --require-spec --require-tasks --include-tasks' -and $autoloopSkillMd -match 'Entity\.field' -and $autoloopSkillMd -match 'integration_settings\.<integration>\.script' -and $autoloopSkillMd -match 'DATA_MODEL = FEATURE_DIR/data-model\.md') "v1.5.0: speckit-autoloop supports --script py, integration_settings schema, and data-model.md Entity.field citations"
-    Assert-True ($autoloopSkillMd -match 'speckit-implementer' -and $autoloopSkillMd -match 'speckit-converge-auditor' -and $autoloopSkillMd -match 'confirm_required' -and $autoloopSkillMd -match '--fast' -and $autoloopSkillMd -match 'tasks_sha256' -and $autoloopSkillMd -match 'checklists_sha256' -and $autoloopSkillMd -match 'Edge Cases' -and $autoloopSkillMd -match 'contracts/' -and $autoloopSkillMd -match '<gap-type>\|<severity>\|<source-ref>\|<gap-key>' -and $autoloopSkillMd -match 'Non-Dismissal') "v1.5.1: speckit-autoloop defines 3-agent separation, blind confirmation gate, SHA-256 audit guard, full converge coverage, and 4-field finding signatures"
+    Assert-True ($teamSkillMd -match 'check_prerequisites\.py --json --require-tasks --include-tasks' -and $teamSkillMd -match 'Entity\.field') "v1.5.1: speckit-team-implement supports --script py and data-model.md Entity.field citations"
+    Assert-True ($autoloopSkillMd -match 'check_prerequisites\.py --json --require-spec --require-tasks --include-tasks' -and $autoloopSkillMd -match 'Entity\.field' -and $autoloopSkillMd -match 'integration_settings\.<integration>\.script' -and $autoloopSkillMd -match 'DATA_MODEL = FEATURE_DIR/data-model\.md') "v1.5.1: speckit-autoloop supports --script py, integration_settings schema, and data-model.md Entity.field citations"
+    Assert-True ($autoloopSkillMd -match 'speckit-implementer' -and $autoloopSkillMd -match 'speckit-converge-auditor' -and $autoloopSkillMd -match 'confirm_required' -and $autoloopSkillMd -match '--fast' -and $autoloopSkillMd -match 'tasks_sha256' -and $autoloopSkillMd -match 'checklists_sha256' -and $autoloopSkillMd -match 'Edge Cases' -and $autoloopSkillMd -match 'contracts/' -and $autoloopSkillMd -match '<gap-type>\|<severity>\|<source-ref>\|<gap-key>' -and $autoloopSkillMd -match 'Non-Dismissal' -and $autoloopSkillMd -match 'hooks\.after_autoloop') "v1.6.2: speckit-autoloop defines 3-agent separation, blind confirmation gate, SHA-256 audit guard, full converge coverage, 4-field finding signatures, and after_autoloop hooks"
 
-    # Explicit 24,000-byte skill body cap check across all 14 skills (skills/* and addons/*/skills/*)
-    $skillMdDirs = @(
-        Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'skills') -Directory
-        Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'addons') -Directory | ForEach-Object {
-            $subSkillsDir = Join-Path $_.FullName 'skills'
-            if (Test-Path -LiteralPath $subSkillsDir -PathType Container) {
-                Get-ChildItem -LiteralPath $subSkillsDir -Directory
-            }
-        }
-    )
-    Assert-Equal $skillMdDirs.Count 14 "v1.6.1: Expected 14 skill directories across skills/ (13) and addons/*/skills/ (1)"
-    foreach ($skillDir in $skillMdDirs) {
-        $skPath = Join-Path $skillDir.FullName 'SKILL.md'
-        $skBytes = [System.IO.File]::ReadAllBytes($skPath)
-        Assert-True ($skBytes.Length -lt 24000) "v1.6.1: $($skillDir.Name) total size ($($skBytes.Length) B) must be < 24000 B"
-        $skText = $Utf8NoBom.GetString($skBytes)
-        $fmMatch = [regex]::Match($skText, '(?s)^---\n.*?\n---\n(.*)$')
-        Assert-True $fmMatch.Success "v1.6.1: $($skillDir.Name)/SKILL.md has valid YAML frontmatter"
-        $bodyBytes = $Utf8NoBom.GetByteCount($fmMatch.Groups[1].Value)
-        Assert-True ($bodyBytes -lt 24000) "v1.6.1: $($skillDir.Name) body size ($bodyBytes B) must be < 24000 B"
-    }
-
-    # Functional UTF-8 BOM tolerance + bracketed path [v1.5] + relative path after Push-Location tests
-    $utf8WithBom = New-Object System.Text.UTF8Encoding($true)
+    # Functional UTF-8 BOM tolerance + bracketed path [v1.5] + Unicode path & JSON round-trip (AUD-023, AUD-029)
+    $utf8WithBom = $Utf8WithBom
     $bomBracketDir = Join-Path $TempRoot 'proj[v1.5]'
     [void][System.IO.Directory]::CreateDirectory((Join-Path $bomBracketDir 'specs\001'))
     [void][System.IO.Directory]::CreateDirectory((Join-Path $bomBracketDir 'src'))
@@ -1201,18 +1570,37 @@ try {
     Assert-Equal $wsBom.max_phase_num 1 "v1.5.0(BOM+Bracket): Get-AutoloopWorkspaceStatus parses Phase 1 after UTF-8 BOM"
     Assert-Equal ($wsBom.open_task_ids -join ',') 'T001' "v1.5.0(BOM+Bracket): Get-AutoloopWorkspaceStatus parses T001 in bracketed repo"
 
-    # Upstream PR #5417: -AsJson escapes non-ASCII characters as ASCII \uXXXX
-    $nonAsciiTasks = Join-Path $bomBracketDir 'specs\001\tasks_vi.md'
+    # Upstream PR #5417 + AUD-023/AUD-029: -AsJson escapes non-ASCII as \uXXXX AND decodes back equal to original Unicode
     $viLabel = "$([char]0x0110)$([char]0x0103)ng nh$([char]0x1EAD)p"
-    [System.IO.File]::WriteAllText($nonAsciiTasks, "## Phase 1: $viLabel`n- [ ] T001 $viLabel`n- [ ] No ID $viLabel`n", $Utf8NoBom)
-    $wsJsonAscii = Get-AutoloopWorkspaceStatus -TasksPath $nonAsciiTasks -RepoRoot $bomBracketDir -AsJson
+    $nonAsciiDir = Join-Path $TempRoot ("proj_vi_" + $viLabel.Replace(' ', '_'))
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $nonAsciiDir 'specs\001'))
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $nonAsciiDir 'src'))
+    [System.IO.File]::WriteAllText((Join-Path $nonAsciiDir 'src\app.py'), "x = 1`n", $Utf8NoBom)
+    $viTaskRel = "specs/001/tasks_$viLabel.md"
+    $viTaskPath = Join-Path $nonAsciiDir ("specs\001\tasks_$viLabel.md")
+    [System.IO.File]::WriteAllText($viTaskPath, "## Phase 1: $viLabel`n- [ ] T001 $viLabel`n- [ ] No ID $viLabel`n", $Utf8NoBom)
+    $wsJsonAscii = Get-AutoloopWorkspaceStatus -TasksPath $viTaskRel -RepoRoot $nonAsciiDir -AsJson
     Assert-True ($wsJsonAscii -notmatch '[^\x00-\x7F]') "v1.5.0(#5417): Get-AutoloopWorkspaceStatus -AsJson emits pure 7-bit ASCII JSON"
-    Assert-Equal (($wsJsonAscii | ConvertFrom-Json).open_count) 2 "v1.5.0(#5417): ASCII JSON round-trips cleanly via ConvertFrom-Json"
-    # Verify non-ASCII actually appears in a serialized field via ConvertTo-AsciiJson escaping (open_task_ids or direct check)
-    $viTaskPath = Join-Path $bomBracketDir "specs\001\tasks_$viLabel.md"
-    [System.IO.File]::WriteAllText($viTaskPath, "- [ ] $viLabel`n", $Utf8NoBom)
-    $wsJsonAscii2 = Get-AutoloopWorkspaceStatus -TasksPath $viTaskPath -RepoRoot $bomBracketDir -AsJson
-    Assert-True ($wsJsonAscii2 -notmatch '[^\x00-\x7F]') "v1.5.0(#5417): non-ASCII task path produces pure 7-bit ASCII JSON"
+    $wsJsonDecoded = $wsJsonAscii | ConvertFrom-Json
+    Assert-Equal $wsJsonDecoded.open_count 2 "AUD-023/029: ASCII JSON round-trips open_count=2"
+    Assert-Equal $wsJsonDecoded.open_task_ids[0] 'T001' "AUD-023/029: ASCII JSON round-trips T001"
+    # Verify ConvertFrom-Json round-trip on non-ASCII state JSON fields (feature_dir & tasks_file with Unicode)
+    $viStatePath = Join-Path $nonAsciiDir '.specify\.autoloop-state.json'
+    $viInit = Initialize-AutoloopState -StatePath $viStatePath -FeatureDir ("specs/001-$viLabel") -TasksFile $viTaskRel -MaxIterations 3 -Fast
+    $viStateRoundTrip = [System.IO.File]::ReadAllText($viStatePath, $Utf8NoBom) | ConvertFrom-Json
+    Assert-Equal $viStateRoundTrip.feature_dir ("specs/001-$viLabel") "AUD-023/029: Unicode feature_dir round-trips identically through JSON"
+    Assert-Equal $viStateRoundTrip.tasks_file $viTaskRel "AUD-023/029: Unicode tasks_file round-trips identically through JSON"
+    # Also verify non-ASCII Git repo root smoke check (AUD-029)
+    Push-Location -LiteralPath $nonAsciiDir
+    try {
+        Invoke-GitQuiet @('init', '-b', 'main')
+        Invoke-GitQuiet @('config', 'user.email', 'test@example.com')
+        Invoke-GitQuiet @('config', 'user.name', 'Test')
+        Invoke-GitQuiet @('add', 'src/app.py')
+        Invoke-GitQuiet @('commit', '-m', 'unicode root init')
+        $wsUniGit = Get-AutoloopWorkspaceStatus -TasksPath $viTaskRel -RepoRoot '.'
+        Assert-Equal $wsUniGit.open_count 2 "AUD-029: Get-AutoloopWorkspaceStatus succeeds in Unicode Git repo root"
+    } finally { Pop-Location }
 
     # Relative StatePath / RepoRoot after Push-Location inside bracketed cwd proj[v1.5]
     Push-Location -LiteralPath $bomBracketDir
@@ -1221,7 +1609,7 @@ try {
         Assert-Equal ($wsRel.open_task_ids -join ',') 'T001' "v1.5.0(Rel+Bracket): Get-AutoloopWorkspaceStatus handles relative RepoRoot '.' after Push-Location"
 
         $initRel = Initialize-AutoloopState -StatePath '.specify/.autoloop-state.json' -FeatureDir 'specs/001' -TasksFile 'specs/001/tasks.md' -MaxIterations 3 -Fast
-        Assert-Equal $initRel.version '1.6.1' "v1.6.1(Rel+Bracket): Initialize-AutoloopState creates relative state inside bracketed PS cwd"
+        Assert-Equal $initRel.version '1.6.2' "v1.6.2(Rel+Bracket): Initialize-AutoloopState creates relative state inside bracketed PS cwd"
         $stBracket = Join-Path $bomBracketDir '.specify\.autoloop-state.json'
         Assert-True (Test-Path -LiteralPath $stBracket -PathType Leaf) "v1.5.0(Rel+Bracket): relative state file written to PS cwd, not .NET CurrentDirectory"
 
@@ -1274,37 +1662,135 @@ try {
     }
 
     # Bracketed + relative path install.ps1 tests across ALL 6 targets (antigravity, agy, codex, claude, cursor, workspace)
-    $relInstBase = Join-Path $TempRoot 'rel_targets[v1.5]'
+    $relInstBase = Join-Path $TempRoot 'rel_targets[v1.6]'
     [void][System.IO.Directory]::CreateDirectory($relInstBase)
     Push-Location -LiteralPath $relInstBase
     try {
-        & (Join-Path $RepoRoot 'install.ps1') -Target antigravity -ConfigRoot '.\cfg_ag[v1.5]' | Out-Null
-        Assert-Equal ((Get-ChildItem -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.5]\skills') -Directory -Filter 'speckit-*').Count) 13 "v1.5.0(Rel+Bracket): install.ps1 antigravity installs 13 skills into relative bracketed ConfigRoot"
-        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.5]\plugins\speckit-bridge\plugin.json')) "v1.5.0(Rel+Bracket): install.ps1 antigravity writes bridge plugin to PS cwd"
+        & (Join-Path $RepoRoot 'install.ps1') -Target antigravity -ConfigRoot '.\cfg_ag[v1.6]' | Out-Null
+        Assert-Equal ((Get-ChildItem -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.6]\skills') -Directory -Filter 'speckit-*').Count) 13 "v1.6.2(Rel+Bracket): install.ps1 antigravity installs 13 skills into relative bracketed ConfigRoot"
+        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.6]\plugins\speckit-bridge\plugin.json')) "v1.6.2(Rel+Bracket): install.ps1 antigravity writes bridge plugin to PS cwd"
+        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.6]\plugins\speckit-bridge\assets\logo.svg') -PathType Leaf) "AUD-032: antigravity speckit-bridge bundles assets/logo.svg"
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_ag[v1.6]\plugins\speckit-bridge\plugin.json'), $Utf8NoBom)) -match '"logo":\s*"assets/logo\.svg"') "AUD-032: antigravity speckit-bridge plugin.json sets logo: assets/logo.svg"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_ag[v1.6]') -Context "AUD-001(install.ps1 antigravity)"
 
-        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target agy -ConfigRoot '.\cfg_agy[v1.5]' | Out-Null
-        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_agy[v1.5]\plugins\speckit-bridge\rules\AGENTS.md')) "v1.5.0(Rel+Bracket): install.ps1 agy target writes bridge rules"
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target agy -ConfigRoot '.\cfg_agy[v1.6]' | Out-Null
+        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_agy[v1.6]\plugins\speckit-bridge\rules\AGENTS.md')) "v1.6.2(Rel+Bracket): install.ps1 agy target writes bridge rules"
+        Assert-True (Test-Path -LiteralPath (Join-Path $relInstBase 'cfg_agy[v1.6]\plugins\speckit-bridge\assets\logo.svg') -PathType Leaf) "AUD-032: agy speckit-bridge bundles assets/logo.svg"
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_agy[v1.6]\plugins\speckit-bridge\plugin.json'), $Utf8NoBom)) -match '"logo":\s*"assets/logo\.svg"') "AUD-032: agy speckit-bridge plugin.json sets logo: assets/logo.svg"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_agy[v1.6]') -Context "AUD-001(install.ps1 agy)"
 
-        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot '.\cfg_codex[v1.5]' | Out-Null
-        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_codex[v1.5]\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.1') "v1.6.1(Rel+Bracket): install.ps1 codex writes v1.6.1 AGENTS.md"
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot '.\cfg_codex[v1.6]' | Out-Null
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_codex[v1.6]\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.2') "v1.6.2(Rel+Bracket): install.ps1 codex writes v1.6.2 AGENTS.md"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_codex[v1.6]') -Context "AUD-001(install.ps1 codex)"
 
-        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target claude -ConfigRoot '.\cfg_claude[v1.5]' | Out-Null
-        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_claude[v1.5]\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.6\.1') "v1.6.1(Rel+Bracket): install.ps1 claude writes v1.6.1 speckit-bridge.md"
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target claude -ConfigRoot '.\cfg_claude[v1.6]' | Out-Null
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_claude[v1.6]\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.6\.2') "v1.6.2(Rel+Bracket): install.ps1 claude writes v1.6.2 speckit-bridge.md"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_claude[v1.6]') -Context "AUD-001(install.ps1 claude)"
 
-        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target cursor -ConfigRoot '.\cfg_cursor[v1.5]' | Out-Null
-        $cursorMdc = [System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_cursor[v1.5]\rules\speckit-bridge.mdc'), $Utf8NoBom)
-        Assert-True ($cursorMdc -match 'alwaysApply: true' -and $cursorMdc -match 'v1\.6\.1') "v1.6.1(Rel+Bracket): install.ps1 cursor writes v1.6.1 speckit-bridge.mdc"
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target cursor -ConfigRoot '.\cfg_cursor[v1.6]' | Out-Null
+        $cursorMdc = [System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_cursor[v1.6]\rules\speckit-bridge.mdc'), $Utf8NoBom)
+        Assert-True ($cursorMdc -match 'alwaysApply: true' -and $cursorMdc -match 'v1\.6\.2') "v1.6.2(Rel+Bracket): install.ps1 cursor writes v1.6.2 speckit-bridge.mdc"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_cursor[v1.6]') -Context "AUD-001(install.ps1 cursor)"
 
-        $wsRelDir = Join-Path $relInstBase 'ws[v1.5]'
+        $wsRelDir = Join-Path $relInstBase 'ws[v1.6]'
         [void][System.IO.Directory]::CreateDirectory($wsRelDir)
-        [System.IO.File]::WriteAllText((Join-Path $wsRelDir 'AGENTS.md'), "# User Rules`n", $utf8WithBom)
-        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath '.\ws[v1.5]' | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $wsRelDir 'AGENTS.md'), "# User Rules`n`n<!-- SPECKIT-PLUS-BRIDGE:START -->`nSTALE_DUP_1`n<!-- SPECKIT-PLUS-BRIDGE:END -->`n`n<!-- SPECKIT-PLUS-BRIDGE:START -->`nSTALE_DUP_2`n<!-- SPECKIT-PLUS-BRIDGE:END -->`n", $utf8WithBom)
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath '.\ws[v1.6]' | Out-Null
         $wsAgentsBytes = [System.IO.File]::ReadAllBytes((Join-Path $wsRelDir 'AGENTS.md'))
-        Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.5.0(BOM+Rel+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
+        Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.6.2(BOM+Rel+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
         $wsAgentsText = $Utf8NoBom.GetString($wsAgentsBytes)
-        Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.6\.1') "v1.6.1(BOM+Rel+Bracket): install.ps1 workspace preserves user content and injects v1.6.1 bridge"
+        Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.6\.2' -and $wsAgentsText -notmatch 'STALE_DUP_1' -and $wsAgentsText -notmatch 'STALE_DUP_2') "v1.6.2+AUD-025: install.ps1 workspace preserves user content, replaces duplicate blocks, and injects v1.6.2 bridge"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath $wsRelDir -Context "AUD-001(install.ps1 workspace)"
+
+        # AUD-014: Reject empty/whitespace -WorkspacePath and warn when -ConfigRoot is passed with -Target workspace
+        foreach ($badWs in @('', '   ')) {
+            $threwBadWs = $false
+            try {
+                & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $badWs | Out-Null
+            } catch { $threwBadWs = $true }
+            Assert-True $threwBadWs "AUD-014: install.ps1 rejects empty/whitespace -WorkspacePath ('$badWs')"
+        }
+        Assert-Equal (@(Get-ChildItem -LiteralPath $relInstBase -Force | Where-Object { $_.Name -match '^\s+$' }).Count) 0 "AUD-014: whitespace -WorkspacePath did NOT create whitespace directory"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $relInstBase '.agents')) -and -not (Test-Path -LiteralPath (Join-Path $relInstBase 'AGENTS.md'))) "AUD-014: empty/whitespace -WorkspacePath did NOT write into cwd"
+        $wsWarnDir = Join-Path $relInstBase 'ws_warn'
+        $ignoredCfgDir = Join-Path $relInstBase 'ignored_cfg'
+        [void][System.IO.Directory]::CreateDirectory($wsWarnDir)
+        $warnOut = (& (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $wsWarnDir -ConfigRoot $ignoredCfgDir *>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+        Assert-True ($warnOut -match '\[WARN\].*-ConfigRoot') "AUD-014: install.ps1 emits [WARN] when -ConfigRoot is passed with -Target workspace"
+        Assert-True (Test-Path -LiteralPath (Join-Path $wsWarnDir 'AGENTS.md') -PathType Leaf) "AUD-014: install.ps1 workspace target still writes to -WorkspacePath"
+        Assert-True (-not (Test-Path -LiteralPath $ignoredCfgDir)) "AUD-014: ignored -ConfigRoot directory was not created"
+
+        # AUD-013: Re-running install.ps1 WITHOUT -WithGraphify auto-upgrades pre-existing speckit-graph while fresh install leaves it absent
+        $upgAgDir = Join-Path $relInstBase 'upg_ag'
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target antigravity -ConfigRoot $upgAgDir -WithGraphify | Out-Null
+        $upgAgSkill = Join-Path $upgAgDir 'plugins\speckit-graph\skills\speckit-graph\SKILL.md'
+        [System.IO.File]::WriteAllText($upgAgSkill, "STALE_GRAPH_SENTINEL`n", $Utf8NoBom)
+        $upgAgOut = (& (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target antigravity -ConfigRoot $upgAgDir *>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+        Assert-True ($upgAgOut -match '\[OK\] Upgraded existing') "AUD-013: antigravity reinstall without -WithGraphify logs [OK] Upgraded existing"
+        Assert-True (([System.IO.File]::ReadAllText($upgAgSkill, $Utf8NoBom)) -notmatch 'STALE_GRAPH_SENTINEL') "AUD-013: antigravity pre-existing speckit-graph upgraded in place"
+
+        $upgCodexDir = Join-Path $relInstBase 'upg_codex'
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot $upgCodexDir -WithGraphify | Out-Null
+        $upgCodexSkill = Join-Path $upgCodexDir 'skills\speckit-graph\SKILL.md'
+        [System.IO.File]::WriteAllText($upgCodexSkill, "STALE_CODEX_GRAPH`n", $Utf8NoBom)
+        $upgCodexOut = (& (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot $upgCodexDir *>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+        Assert-True ($upgCodexOut -match '\[OK\] Upgraded existing') "AUD-013: codex reinstall without -WithGraphify logs [OK] Upgraded existing"
+        Assert-True (([System.IO.File]::ReadAllText($upgCodexSkill, $Utf8NoBom)) -notmatch 'STALE_CODEX_GRAPH') "AUD-013: codex pre-existing speckit-graph upgraded in place"
     } finally {
         Pop-Location
+    }
+
+    # AUD-001: Install from a temp copy whose rules/AGENTS.md, assets/logo.svg, a skill, and speckit-graph are CRLF -> all 6 targets MUST emit strict LF & 0 BOM
+    Write-Host "=== [PS1] AUD-001: CRLF-source install.ps1 strict LF normalization across all 6 targets ==="
+    $crlfSrcRepo = Join-Path $TempRoot 'crlf_src_repo'
+    foreach ($d in @('rules', 'assets', 'skills', 'addons')) {
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $crlfSrcRepo $d))
+    }
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'install.ps1') -Destination (Join-Path $crlfSrcRepo 'install.ps1') -Force
+    foreach ($plusSk in @('speckit-discuss', 'speckit-council', 'speckit-team-implement', 'speckit-autoloop')) {
+        Copy-Item -LiteralPath (Join-Path $RepoRoot "skills\$plusSk") -Destination (Join-Path $crlfSrcRepo "skills\$plusSk") -Recurse -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'addons\speckit-graph') -Destination (Join-Path $crlfSrcRepo 'addons\speckit-graph') -Recurse -Force
+    # Write CRLF versions of rules/AGENTS.md, assets/logo.svg, speckit-discuss/SKILL.md, and addons/speckit-graph/plugin.json
+    $agentsCrlf = ([System.IO.File]::ReadAllText((Join-Path $RepoRoot 'rules\AGENTS.md'), $Utf8NoBom) -replace "`r?`n", "`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $crlfSrcRepo 'rules\AGENTS.md'), $agentsCrlf, $Utf8WithBom)
+    $logoCrlf = ([System.IO.File]::ReadAllText((Join-Path $RepoRoot 'assets\logo.svg'), $Utf8NoBom) -replace "`r?`n", "`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $crlfSrcRepo 'assets\logo.svg'), $logoCrlf, $Utf8NoBom)
+    $discCrlf = ([System.IO.File]::ReadAllText((Join-Path $RepoRoot 'skills\speckit-discuss\SKILL.md'), $Utf8NoBom) -replace "`r?`n", "`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $crlfSrcRepo 'skills\speckit-discuss\SKILL.md'), $discCrlf, $Utf8WithBom)
+    $gpJsonCrlf = ([System.IO.File]::ReadAllText((Join-Path $RepoRoot 'addons\speckit-graph\plugin.json'), $Utf8NoBom) -replace "`r?`n", "`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $crlfSrcRepo 'addons\speckit-graph\plugin.json'), $gpJsonCrlf, $Utf8NoBom)
+
+    $crlfOutBase = Join-Path $TempRoot 'crlf_out_targets'
+    [void][System.IO.Directory]::CreateDirectory($crlfOutBase)
+    foreach ($tgt in @('antigravity', 'agy', 'codex', 'claude', 'cursor')) {
+        $tOut = Join-Path $crlfOutBase $tgt
+        & (Join-Path $crlfSrcRepo 'install.ps1') -AddonOnly -WithGraphify -Target $tgt -ConfigRoot $tOut | Out-Null
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath $tOut -Context "AUD-001(CRLF-src $tgt)"
+    }
+    $tWsOut = Join-Path $crlfOutBase 'workspace'
+    [void][System.IO.Directory]::CreateDirectory($tWsOut)
+    [System.IO.File]::WriteAllText((Join-Path $tWsOut 'AGENTS.md'), "# Existing CRLF`r`n", $Utf8WithBom)
+    & (Join-Path $crlfSrcRepo 'install.ps1') -AddonOnly -WithGraphify -Target workspace -WorkspacePath $tWsOut | Out-Null
+    Assert-DirTextFilesUtf8NoBomLf -LiteralPath $tWsOut -Context "AUD-001(CRLF-src workspace)"
+
+    # AUD-031: Default codex layout without -ConfigRoot + $env:USERPROFILE fallback on Windows
+    if ($IsWinHost) {
+        $upHome = Join-Path $TempRoot 'userprofile_codex_fallback'
+        [void][System.IO.Directory]::CreateDirectory($upHome)
+        $savedHomeUp = $env:HOME
+        $savedUserProfile = $env:USERPROFILE
+        try {
+            Remove-Item Env:HOME -ErrorAction SilentlyContinue
+            $env:USERPROFILE = $upHome
+            & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex | Out-Null
+        } finally {
+            if ($null -eq $savedHomeUp) { Remove-Item Env:HOME -ErrorAction SilentlyContinue } else { $env:HOME = $savedHomeUp }
+            if ($null -eq $savedUserProfile) { Remove-Item Env:USERPROFILE -ErrorAction SilentlyContinue } else { $env:USERPROFILE = $savedUserProfile }
+        }
+        Assert-True (Test-Path -LiteralPath (Join-Path $upHome '.codex\AGENTS.md') -PathType Leaf) "AUD-031(USERPROFILE): codex writes .codex\AGENTS.md without -ConfigRoot"
+        Assert-True (Test-Path -LiteralPath (Join-Path $upHome '.agents\skills\speckit-discuss\SKILL.md') -PathType Leaf) "AUD-031(USERPROFILE): codex writes .agents\skills\speckit-discuss without -ConfigRoot"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath $upHome -Context "AUD-031(USERPROFILE codex)"
     }
 
     # Live specify-cli v1.5.0 --script py smoke test (when specify is installed locally)
@@ -1346,35 +1832,40 @@ try {
     }
 
     # ------------------------------------------------------------------
-    # R6: Version 1.6.1, UTF-8 no-BOM LF encoding, installers, agy strict
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] R6: Version 1.6.1, UTF-8 no-BOM LF, installers, agy validate --strict ==="
-    $allRepoFiles = Get-ChildItem -LiteralPath $RepoRoot -Recurse -File | Where-Object { $_.FullName -notmatch '\\\.git\\' }
-    foreach ($rf in $allRepoFiles) {
-        $bytes = [System.IO.File]::ReadAllBytes($rf.FullName)
-        $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
-        Assert-True (-not $hasBom) "R6: File has UTF-8 BOM: $($rf.FullName)"
-        $text = $Utf8NoBom.GetString($bytes)
-        Assert-True (-not $text.Contains("`r")) "R6: File contains CR/CRLF: $($rf.FullName)"
-        if ($rf.Name -ne 'Verify-SpecKitPlus.ps1' -and $rf.Name -ne 'verify_bash.sh') {
-            Assert-True ($text -notmatch '1\.3\.[012]|1\.4\.0|1\.5\.1|1\.6\.0') "R6: Stale 1.3.x/1.4.0/1.5.1/1.6.0 reference found in $($rf.FullName)"
+    # R6: Version 1.6.2, .gitattributes, UTF-8 no-BOM LF encoding, installers, agy strict
+    # ------------------------------------------------------------------
+    Write-Host "=== [PS1] R6: Version 1.6.2, .gitattributes, UTF-8 no-BOM LF, installers ==="
+    $gitAttrsPath = Join-Path $RepoRoot '.gitattributes'
+    Assert-True (Test-Path -LiteralPath $gitAttrsPath -PathType Leaf) "AUD-001: root .gitattributes must exist"
+    $gitAttrsTxt = [System.IO.File]::ReadAllText($gitAttrsPath, $Utf8NoBom)
+    Assert-True ($gitAttrsTxt -match '(?m)^\*\s+text=auto\s+eol=lf\r?$') "AUD-001: .gitattributes must enforce '* text=auto eol=lf'"
+
+    $allRepoFiles = Get-TrackedRepoFiles -RootDir $RepoRoot
+    Assert-True ($allRepoFiles.Count -ge 35) "AUD-001/009: expected >= 35 tracked repo files (found $($allRepoFiles.Count))"
+    foreach ($rfPath in $allRepoFiles) {
+        Assert-FileUtf8NoBomLf -LiteralPath $rfPath -Context "R6"
+        $rfName = [System.IO.Path]::GetFileName($rfPath)
+        if ($rfName -ne 'Verify-SpecKitPlus.ps1' -and $rfName -ne 'verify_bash.sh') {
+            $text = [System.IO.File]::ReadAllText($rfPath, $Utf8NoBom)
+            Assert-True ($text -notmatch '1\.3\.[012]|1\.4\.0|1\.6\.0|1\.6\.1') "R6: Stale 1.3.x/1.4.0/1.6.0/1.6.1 reference found in $rfPath"
         }
     }
 
     $pluginJson = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'plugin.json'), $Utf8NoBom)
-    Assert-True ($pluginJson -match '"version":\s*"1\.6\.1"') "R6: plugin.json version is 1.6.1"
-    Assert-True ($agentsMd -match 'v1\.6\.1' -and $agentsMd -match '/speckit-autoloop') "R6: rules/AGENTS.md version is v1.6.1 and recommends /speckit-autoloop"
-    Assert-True ($discussMd -match 'version:\s*"1\.6\.1"') "R6: speckit-discuss version is 1.6.1"
-    Assert-True ($councilMd -match 'version:\s*"1\.6\.1"') "R6: speckit-council version is 1.6.1"
-    Assert-True ($teamSkillMd -match 'version:\s*"1\.6\.1"') "R6: speckit-team-implement version is 1.6.1"
-    Assert-True ($orchText -match 'v1\.6\.1' -and $orchText -match '"version":\s*"1\.6\.1"') "R6: teamwork-orchestration.md version is 1.6.1"
-    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.6\.1"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
-    Assert-True ($autoProtoText -match 'v1\.6\.1' -and $autoProtoText -match '"version":\s*"1\.6\.1"') "R6: autoloop-protocol.md version is 1.6.1"
+    Assert-True ($pluginJson -match '"version":\s*"1\.6\.2"') "R6: plugin.json version is 1.6.2"
+    Assert-True ($agentsMd -match 'v1\.6\.2' -and $agentsMd -match '/speckit-autoloop') "R6: rules/AGENTS.md version is v1.6.2 and recommends /speckit-autoloop"
+    Assert-True ($discussMd -match 'version:\s*"1\.6\.2"') "R6: speckit-discuss version is 1.6.2"
+    Assert-True ($councilMd -match 'version:\s*"1\.6\.2"') "R6: speckit-council version is 1.6.2"
+    Assert-True ($teamSkillMd -match 'version:\s*"1\.6\.2"') "R6: speckit-team-implement version is 1.6.2"
+    Assert-True ($orchText -match 'v1\.6\.2' -and $orchText -match '"version":\s*"1\.6\.2"') "R6: teamwork-orchestration.md version is 1.6.2"
+    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.6\.2"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
+    Assert-True ($autoProtoText -match 'v1\.6\.2' -and $autoProtoText -match '"version":\s*"1\.6\.2"') "R6: autoloop-protocol.md version is 1.6.2"
 
     $readmeEn = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.md'), $Utf8NoBom)
     $readmeVi = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.vi.md'), $Utf8NoBom)
-    Assert-True ($readmeEn -match 'v1\.6\.1' -and $readmeEn -match 'v1\.5\.0' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '--fast' -and $readmeEn -match 'speckit-converge-auditor' -and $readmeEn -match '--script py' -and $readmeEn -match 'PowerShell 5\.1' -and $readmeEn -match 'Constrained-Field' -and $readmeEn -match '--require-spec' -and $readmeEn -match '/speckit-graph' -and $readmeEn -match '-WithGraphify' -and $readmeEn -match '--with-graphify' -and $readmeEn -match 'hooks' -and $readmeEn -match '--graph') "R6: README.md updates to v1.6.1 and documents /speckit-graph hooks + /speckit-autoloop --graph + 3-agent autoloop + Spec Kit v1.5.0"
-    Assert-True ($readmeVi -match 'v1\.6\.1' -and $readmeVi -match 'v1\.5\.0' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match '--fast' -and $readmeVi -match 'speckit-converge-auditor' -and $readmeVi -match '--script py' -and $readmeVi -match 'PowerShell 5\.1' -and $readmeVi -match 'Constrained-Field' -and $readmeVi -match '--require-spec' -and $readmeVi -match '/speckit-graph' -and $readmeVi -match '-WithGraphify' -and $readmeVi -match '--with-graphify' -and $readmeVi -match 'hooks' -and $readmeVi -match '--graph') "R6: README.vi.md updates to v1.6.1 and documents /speckit-graph hooks + /speckit-autoloop --graph + 3-agent autoloop + Spec Kit v1.5.0"
+    Assert-True ($readmeEn -match 'v1\.6\.2' -and $readmeEn -match 'v1\.5\.1' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '--fast' -and $readmeEn -match 'speckit-converge-auditor' -and $readmeEn -match '--script py' -and $readmeEn -match 'PowerShell 5\.1' -and $readmeEn -match 'Constrained-Field' -and $readmeEn -match '--require-spec' -and $readmeEn -match '/speckit-graph' -and $readmeEn -match '-WithGraphify' -and $readmeEn -match '--with-graphify' -and $readmeEn -match 'hooks' -and $readmeEn -match '--graph' -and $readmeEn -match 'before_plan' -and $readmeEn -match 'after_tasks' -and $readmeEn -match 'GitHub Copilot') "R6: README.md updates to v1.6.2 and documents Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
+    Assert-True ($readmeVi -match 'v1\.6\.2' -and $readmeVi -match 'v1\.5\.1' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match '--fast' -and $readmeVi -match 'speckit-converge-auditor' -and $readmeVi -match '--script py' -and $readmeVi -match 'PowerShell 5\.1' -and $readmeVi -match 'Constrained-Field' -and $readmeVi -match '--require-spec' -and $readmeVi -match '/speckit-graph' -and $readmeVi -match '-WithGraphify' -and $readmeVi -match '--with-graphify' -and $readmeVi -match 'hooks' -and $readmeVi -match '--graph' -and $readmeVi -match 'before_plan' -and $readmeVi -match 'after_tasks' -and $readmeVi -match 'GitHub Copilot') "R6: README.vi.md updates to v1.6.2 and documents Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
 
     # Test install.ps1 against isolated temp -ConfigRoot (default 13 skills & -AddonOnly)
     $psInstFull = Join-Path $TempRoot 'ps_inst_full'
@@ -1384,7 +1875,8 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstFull 'plugins\speckit-graph'))) "R6: install.ps1 without -WithGraphify does NOT create plugins\speckit-graph"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstFull 'skills\speckit-graph'))) "R6: install.ps1 without -WithGraphify does NOT create skills\speckit-graph"
     $bridgeJson = [System.IO.File]::ReadAllText((Join-Path $psInstFull 'plugins\speckit-bridge\plugin.json'), $Utf8NoBom)
-    Assert-True ($bridgeJson -match '"version":\s*"1\.6\.1"') "R6: install.ps1 writes speckit-bridge version 1.6.1"
+    Assert-True ($bridgeJson -match '"version":\s*"1\.6\.2"' -and $bridgeJson -match '"logo":\s*"assets/logo\.svg"') "R6+AUD-032: install.ps1 writes speckit-bridge version 1.6.2 with logo: assets/logo.svg"
+    Assert-True (Test-Path -LiteralPath (Join-Path $psInstFull 'plugins\speckit-bridge\assets\logo.svg') -PathType Leaf) "AUD-032: install.ps1 copies assets/logo.svg into speckit-bridge"
 
     $psInstAddon = Join-Path $TempRoot 'ps_inst_addon'
     New-Item -ItemType Directory -Force -Path (Join-Path $psInstAddon 'skills\speckit-specify') | Out-Null
@@ -1398,63 +1890,73 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-autoloop\references\autoloop-protocol.md')) "R6: install.ps1 -AddonOnly installs autoloop-protocol.md"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstAddon 'plugins\speckit-graph'))) "R6: install.ps1 -AddonOnly without -WithGraphify does NOT create plugins\speckit-graph"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstAddon 'skills\speckit-graph'))) "R6: install.ps1 -AddonOnly without -WithGraphify does NOT create skills\speckit-graph"
+    Assert-True (Test-Path -LiteralPath (Join-Path $psInstAddon 'plugins\speckit-bridge\assets\logo.svg') -PathType Leaf) "AUD-032: install.ps1 -AddonOnly copies assets/logo.svg into speckit-bridge"
 
     # ------------------------------------------------------------------
-    # v1.6.1: Core SHA-256 Guardrails, speckit-graph Addon & Helpers
+    # v1.6.2: Core SHA-256 Guardrails, Unified 14-Skill Size Cap, speckit-graph Addon & Helpers
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] v1.6.1: Core 0-byte SHA-256 guardrails, speckit-graph addon & helper suite ==="
+    Write-Host "=== [PS1] v1.6.2: Core LF SHA-256 guardrails, 14-skill caps, speckit-graph addon & helper suite ==="
     $expectedCoreHashes = [ordered]@{
-        'speckit-analyze'      = '82db91f1458c032e049301be242a0a3bb3c917d1da19067a0c2f2558a5082f61'
-        'speckit-checklist'    = '4500219b0476b7ac8561316ef24ef016c36e673b1c7a09bc64a401bce4dc37c1'
-        'speckit-clarify'      = 'cbe6a433dce8e6dd91cc6762cba5fde37a05041f75b9e1b3aeaba33e03b5379e'
-        'speckit-constitution' = '81a8c2600a88e03cde1aa2cd2d384867dcfa9db153cb840c2621a7949474564f'
-        'speckit-converge'     = '434f96177ff66bff0d8937fbbbed7ff83941c6da2e03744fcd7858345a983e81'
-        'speckit-implement'    = 'fffc41bdc19069c4b9904fdef741dfa2b636cd0586a88a681a05da7e09d6ca6b'
-        'speckit-plan'         = '92a27f51e318a47f62ca70eade601a01b791a13d51ef85f48cde80417bf02322'
-        'speckit-specify'      = 'fc6a4efff7ae7fb6303cd0fbae5b0b1b1b472dee5d9ea54db5234e29d9ffc649'
-        'speckit-tasks'        = '459f173be5390643f66cb9f9846d43dd68f98bca5f3c096a195bb85453b3765e'
+        'speckit-analyze'      = '0651CE72B05414A6E400916298768EDE85A22AE09126DFB5963A080A8E0CD382'
+        'speckit-checklist'    = '250F1796235EB690971CFDD01899F497EBCDC345F17AE62FD3EA99095C6CFB43'
+        'speckit-clarify'      = '1CC20F0E7BDEB70A2D23C029200CA66F9898809E60A02FBC87C61024A51D0C4C'
+        'speckit-constitution' = '735525648425B40B2DEB252101AE329B8C1810AD8F78B9B716C5B6713BDD1102'
+        'speckit-converge'     = '0D97ED6D310C7465F8B6B933C891F9A9169637E97C1D713AD042DFFF73550C47'
+        'speckit-implement'    = '0CCE47ABD5E3AD428E0944CD2132A1649C644C2C29D0708E3DB486440E3C141B'
+        'speckit-plan'         = '5FBD6630836DC1D442FCEF9D6A524C8B6DF6E90BF8C63F665F514B2B258CF0FA'
+        'speckit-specify'      = '966FE8A4D8297AC294F4C6396957F91E54542E09BCF898EB24C71036F965EA96'
+        'speckit-tasks'        = '61FB1D3ADC560C41A73E05F66D377C7C4B5A2DD1B003710FE3B53F12455866C6'
     }
     foreach ($coreName in $expectedCoreHashes.Keys) {
         $coreSkillFile = Join-Path $RepoRoot "skills\$coreName\SKILL.md"
-        Assert-Equal (Get-FileSha256Lower -LiteralPath $coreSkillFile) $expectedCoreHashes[$coreName] "v1.6.1: Core skill $coreName/SKILL.md matches exact v1.5.0 SHA-256"
+        $actualUpper = (Get-FileSha256Lower -LiteralPath $coreSkillFile).ToUpperInvariant()
+        Assert-Equal $actualUpper $expectedCoreHashes[$coreName] "v1.6.2: Core skill $coreName/SKILL.md matches locked v1.5.1+1.6.2 LF SHA-256"
     }
 
+    # Single unified 14-skill < 24,000 B & checklist < 22,500 B check (AUD-010, AUD-023)
     $allSkillMds = @(
         Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'skills') -Recurse -Filter 'SKILL.md' -File
         Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'addons\speckit-graph\skills') -Recurse -Filter 'SKILL.md' -File
     )
-    Assert-Equal $allSkillMds.Count 14 "v1.6.1: Expected 14 SKILL.md files across skills/ (13) and addons/speckit-graph/skills/ (1)"
+    Assert-Equal $allSkillMds.Count 14 "v1.6.2: Expected 14 SKILL.md files across skills/ (13) and addons/speckit-graph/skills/ (1)"
     foreach ($skf in $allSkillMds) {
-        Assert-True ($skf.Length -lt 24000) "v1.6.1: $($skf.FullName) total size ($($skf.Length) B) must be < 24000 bytes"
+        Assert-True ($skf.Length -lt 24000) "v1.6.2: $($skf.FullName) total size ($($skf.Length) B) must be < 24000 bytes"
+        if ($skf.Directory.Name -eq 'speckit-checklist') {
+            Assert-True ($skf.Length -lt 22500) "AUD-010: skills/speckit-checklist/SKILL.md size ($($skf.Length) B) must be < 22500 bytes"
+        }
         $skRawText = [System.IO.File]::ReadAllText($skf.FullName, $Utf8NoBom)
-        $skFm = [regex]::Match($skRawText, '(?s)^---\n.*?\n---\n(.*)$')
-        Assert-True $skFm.Success "v1.6.1: $($skf.FullName) has valid YAML frontmatter"
+        $skFm = [regex]::Match($skRawText, '(?s)^---\r?\n.*?\r?\n---\r?\n(.*)$')
+        Assert-True $skFm.Success "v1.6.2: $($skf.FullName) has valid YAML frontmatter"
         $skBodyBytes = $Utf8NoBom.GetByteCount($skFm.Groups[1].Value)
-        Assert-True ($skBodyBytes -lt 24000) "v1.6.1: $($skf.FullName) body size ($skBodyBytes B) must be < 24000 bytes"
+        Assert-True ($skBodyBytes -lt 24000) "v1.6.2: $($skf.FullName) body size ($skBodyBytes B) must be < 24000 bytes"
     }
 
     $graphAddonRoot = Join-Path $RepoRoot 'addons\speckit-graph'
     $graphPluginObj = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'plugin.json'), $Utf8NoBom) | ConvertFrom-Json
-    Assert-Equal $graphPluginObj.name 'speckit-graph' "v1.6.1: addons/speckit-graph/plugin.json name is speckit-graph"
-    Assert-Equal $graphPluginObj.version '1.6.1' "v1.6.1: addons/speckit-graph/plugin.json version is 1.6.1"
-    Assert-True (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'assets\logo.svg') -PathType Leaf) "v1.6.1: addons/speckit-graph/assets/logo.svg exists"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'mcp_config.json'))) "v1.6.1: addons/speckit-graph/mcp_config.json must NOT exist"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'mcp_config.json'))) "v1.6.1: repo root mcp_config.json must NOT exist"
+    Assert-Equal $graphPluginObj.name 'speckit-graph' "v1.6.2: addons/speckit-graph/plugin.json name is speckit-graph"
+    Assert-Equal $graphPluginObj.version '1.6.2' "v1.6.2: addons/speckit-graph/plugin.json version is 1.6.2"
+    Assert-True (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'assets\logo.svg') -PathType Leaf) "v1.6.2: addons/speckit-graph/assets/logo.svg exists"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'mcp_config.json'))) "v1.6.2: addons/speckit-graph/mcp_config.json must NOT exist"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'mcp_config.json'))) "v1.6.2: repo root mcp_config.json must NOT exist"
     $graphSkillMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'skills\speckit-graph\SKILL.md'), $Utf8NoBom)
     $graphReadmeMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'README.md'), $Utf8NoBom)
-    Assert-True ($graphSkillMd -match 'version:\s*"1\.6\.1"' -and $graphSkillMd -match 'uv tool install graphifyy' -and $graphSkillMd -match "two '?y'?s" -and $graphSkillMd -match 'Automatic Hook Invocation' -and $graphSkillMd -match 'Direct Interactive' -and $graphSkillMd -match 'NEVER silently install `graphifyy`') "v1.6.1: speckit-graph SKILL.md v1.6.1 documents graphifyy (two y's) CLI guidance, hook vs interactive Priority 3 branching, and no silent installs"
-    Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze' -and $graphSkillMd -match 'after_converge') "v1.6.1(R1): speckit-graph SKILL.md documents hooks command and Spec Kit v1.5.0 hook-event routing"
-    Assert-True ($graphReadmeMd -match 'v1\.6\.1' -and $graphReadmeMd -match 'uv tool install graphifyy' -and $graphReadmeMd -match 'two `?y`?s' -and $graphReadmeMd -match 'Optional Backend Prerequisites' -and $graphReadmeMd -match 'hooks') "v1.6.1: addons/speckit-graph/README.md documents v1.6.1, hooks, and optional graphifyy CLI prerequisites"
-    Assert-True ($readmeEn -match 'uv tool install graphifyy' -and $readmeVi -match 'uv tool install graphifyy') "v1.6.0: README.md and README.vi.md document optional uv tool install graphifyy"
-    Assert-True ($agentsMd -match '## Rule 4' -and $agentsMd -match 'graph-context\.md' -and $agentsMd -match 'impact-report\.md' -and $agentsMd -match 'speckit-reviewer' -and $agentsMd -match 'speckit-converge-auditor') "v1.6.0: rules/AGENTS.md defines Rule 4 optional graph artifacts and read-only reviewer/auditor non-mutation guard"
+    Assert-True ($graphSkillMd -match 'version:\s*"1\.6\.2"' -and $graphSkillMd -match 'uv tool install graphifyy' -and $graphSkillMd -match "two '?y'?s" -and $graphSkillMd -match 'Automatic Hook Invocation' -and $graphSkillMd -match 'Direct Interactive' -and $graphSkillMd -match 'NEVER silently install `graphifyy`') "v1.6.2: speckit-graph SKILL.md v1.6.2 documents graphifyy (two y's) CLI guidance, hook vs interactive Priority 3 branching, and no silent installs"
+    Assert-True ($graphSkillMd -match 'check_prerequisites\.py' -and $graphSkillMd -notmatch 'check-prerequisites\.\*') "AUD-021: speckit-graph SKILL.md cites check_prerequisites.py instead of non-existent check-prerequisites.*"
+    Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION' -and $graphSkillMd -match 'before_plan' -and $graphSkillMd -match 'after_tasks' -and $graphSkillMd -match 'after_converge' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze' -and $graphSkillMd -match 'INVALID_GRAPH_PATH') "v1.6.2(R1)+AUD-022: speckit-graph SKILL.md documents backbone hooks (before_plan/after_tasks/after_converge), legacy routing, and INVALID_GRAPH_PATH"
+    Assert-True ($graphReadmeMd -match 'v1\.6\.2' -and $graphReadmeMd -match 'v1\.5\.1' -and $graphReadmeMd -match 'uv tool install graphifyy' -and $graphReadmeMd -match 'two `?y`?s' -and $graphReadmeMd -match 'Optional Backend Prerequisites' -and $graphReadmeMd -match 'hooks' -and $graphReadmeMd -match 'before_plan' -and $graphReadmeMd -match 'after_tasks' -and $graphReadmeMd -match 'self-gated') "v1.6.2+AUD-020: addons/speckit-graph/README.md documents v1.6.2, v1.5.1, backbone hooks, and self-gated after_converge"
+    Assert-True ($readmeEn -match 'uv tool install graphifyy' -and $readmeVi -match 'uv tool install graphifyy') "v1.6.2: README.md and README.vi.md document optional uv tool install graphifyy"
+    Assert-True ($agentsMd -match '## Rule 4' -and $agentsMd -match 'graph-context\.md' -and $agentsMd -match 'impact-report\.md' -and $agentsMd -match 'speckit-reviewer' -and $agentsMd -match 'speckit-converge-auditor') "v1.6.2: rules/AGENTS.md defines Rule 4 optional graph artifacts and read-only reviewer/auditor non-mutation guard"
 
-    # 1. Resolve-SpecKitGraphMode (auto-detect, BOM + bracketed path, explicit override, invalid mode)
+    # 1. Resolve-SpecKitGraphMode (auto-detect, BOM + bracketed path, 0-checkbox tasks.md, explicit override, invalid mode)
     $modeBase = Join-Path $TempRoot 'graph_modes_proj[v1.6]'
     Assert-Equal (Resolve-SpecKitGraphMode -FeatureDir '') 'scout' "v1.6.0(Mode): empty FeatureDir -> scout"
     Assert-Equal (Resolve-SpecKitGraphMode -FeatureDir (Join-Path $modeBase 'missing_feat')) 'scout' "v1.6.0(Mode): missing dir -> scout"
     $emptyFeat = Join-Path $modeBase 'specs\001-empty'
     [void][System.IO.Directory]::CreateDirectory($emptyFeat)
     Assert-Equal (Resolve-SpecKitGraphMode -FeatureDir $emptyFeat) 'scout' "v1.6.0(Mode): empty dir -> scout"
+    [System.IO.File]::WriteAllText((Join-Path $emptyFeat 'tasks.md'), "# Tasks`n`nNo checkboxes yet.`n", $utf8WithBom)
+    Assert-Equal (Resolve-SpecKitGraphMode -FeatureDir $emptyFeat) 'impact' "AUD-031(Mode): 0-checkbox tasks.md without plan.md -> impact"
+    Remove-Item -LiteralPath (Join-Path $emptyFeat 'tasks.md') -Force
     [System.IO.File]::WriteAllText((Join-Path $emptyFeat 'plan.md'), "# Plan`n", $utf8WithBom)
     Assert-Equal (Resolve-SpecKitGraphMode -FeatureDir $emptyFeat) 'impact' "v1.6.0(Mode): plan.md only -> impact"
     [System.IO.File]::WriteAllText((Join-Path $emptyFeat 'tasks.md'), "## Phase 1`n- [ ] T001 Init`n", $utf8WithBom)
@@ -1467,6 +1969,43 @@ try {
         Resolve-SpecKitGraphMode -FeatureDir $emptyFeat -ExplicitMode 'bogus' | Out-Null
     } catch { $threwInvalidMode = ($_.Exception.Message -match 'INVALID_GRAPH_MODE') }
     Assert-True $threwInvalidMode "v1.6.0(Mode): invalid mode throws INVALID_GRAPH_MODE"
+
+    # 1b. AUD-022: Resolve-SpecKitGraphPath rejects ./, ., .., sub/.., and directories; $GRAPHIFY_OUT safely ignores ./ & sub/..
+    $rpDir = Join-Path $TempRoot 'graph_resolve_path[v1.6]'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $rpDir 'sub'))
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $rpDir 'custom_out'))
+    foreach ($badGp in @('./', '.', '..', 'sub/..', 'sub/', 'sub')) {
+        $threwBadGp = $false
+        try {
+            Resolve-SpecKitGraphPath -RepoRoot $rpDir -GraphPath $badGp | Out-Null
+        } catch { $threwBadGp = ($_.Exception.Message -match 'INVALID_GRAPH_PATH') }
+        Assert-True $threwBadGp "AUD-022: Resolve-SpecKitGraphPath rejects -GraphPath '$badGp' with INVALID_GRAPH_PATH"
+    }
+    $expectedDefaultGp = ([System.IO.Path]::GetFullPath((Join-Path $rpDir 'graphify-out\graph.json'))).Replace('\', '/')
+    foreach ($badGo in @('./', 'sub/..', '.', '..', '../outside')) {
+        $resolvedGo = Resolve-SpecKitGraphPath -RepoRoot $rpDir -GraphifyOut $badGo
+        Assert-Equal $resolvedGo $expectedDefaultGp "AUD-022: unsafe -GraphifyOut '$badGo' falls back to default graphify-out/graph.json"
+    }
+    $expectedCustomGp = ([System.IO.Path]::GetFullPath((Join-Path $rpDir 'custom_out\graph.json'))).Replace('\', '/')
+    Assert-Equal (Resolve-SpecKitGraphPath -RepoRoot $rpDir -GraphifyOut 'custom_out') $expectedCustomGp "AUD-022: valid repo-relative -GraphifyOut resolves to custom_out/graph.json"
+
+    # 1c. AUD-030: --graph-path src/graph.json excludes src/graph.json ONLY, not sibling code files in src/
+    $gpDriftDir = Join-Path $TempRoot 'graph_src_drift[v1.6]'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $gpDriftDir 'src'))
+    [System.IO.File]::WriteAllText((Join-Path $gpDriftDir 'src\app.py'), "def f(): return 1`n", $Utf8NoBom)
+    Push-Location -LiteralPath $gpDriftDir
+    try {
+        Invoke-GitQuiet @('init', '-b', 'main')
+        Invoke-GitQuiet @('config', 'user.name', 'SpecKit Test')
+        Invoke-GitQuiet @('config', 'user.email', 'test@example.com')
+        Invoke-GitQuiet @('add', 'src/app.py')
+        Invoke-GitQuiet @('commit', '-m', 'base src')
+        $srcBaseSha = (& git rev-parse HEAD).Trim()
+        [System.IO.File]::WriteAllText((Join-Path $gpDriftDir 'src\graph.json'), "{`"built_at_commit`":`"$srcBaseSha`",`"nodes`":[],`"edges`":[]}`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $gpDriftDir 'src\app.py'), "def f(): return 2`n", $Utf8NoBom)
+        $srcDrift = Get-SpecKitGraphGitDrift -RepoRoot $gpDriftDir -GraphFullPath 'src/graph.json' -GraphCommit $srcBaseSha
+        Assert-Equal ($srcDrift.stale_files -join ',') 'src/app.py' "AUD-030: --graph-path src/graph.json excludes src/graph.json without hiding drifted src/app.py"
+    } finally { Pop-Location }
 
     # 2. Invoke-SpecKitGraphLocalScout (BOM-free graph-context.md, Git drift exclusions, unreachable SHA, missing SHA, unborn HEAD, Non-Git, node filtering)
     $gGitDir = Join-Path $TempRoot 'graph_git_proj[v1.6]'
@@ -2061,11 +2600,105 @@ try {
     $psImpText = [System.IO.File]::ReadAllText($parImpFile, $Utf8NoBom)
     $psTasksText = [System.IO.File]::ReadAllText($parTasksFile, $Utf8NoBom)
 
+    # 6f-adv. AUD-007, AUD-008, AUD-030: Adversarial local_impact & Update-SpecKitGraphTasks tests
+    Write-Host "=== [PS1] AUD-007/008/030: Adversarial local_impact, dedup, nested links, :line:col & [P] formats ==="
+    $advDir = Join-Path $TempRoot 'graph_adv[v1.6.2]'
+    foreach ($sub in @('src\v1', 'src\v2', 'src\routes', 'tests\v1', 'specs\001-adv', 'graphify-out')) {
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $advDir $sub))
+    }
+    foreach ($af in @('src\api.py', 'src\auth.py', 'src\cli.py', 'src\worker.py', 'src\v1\auth.py', 'src\v2\auth.py', 'src\routes\index.ts', 'src\[id].tsx', 'tests\test_api.py', 'tests\v1\test_auth.py')) {
+        [System.IO.File]::WriteAllText((Join-Path $advDir $af), "x = 1`n", $Utf8NoBom)
+    }
+    $advGraphObj = [ordered]@{
+        nodes = @(
+            [ordered]@{ id = 'n_api'; label = 'handle_api()'; source_file = 'src/api.py'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_auth'; label = 'verify_auth()'; source_file = 'src/auth.py'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_cli'; label = 'run_cli()'; source_file = 'src/cli.py'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_worker'; label = 'run_worker()'; source_file = 'src/worker.py'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_v1auth'; label = 'v1_auth()'; source_file = 'src/v1/auth.py'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_v2auth'; label = 'v2_auth()'; source_file = 'src/v2/auth.py'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_idx'; label = 'index_route()'; source_file = 'src/routes/index.ts'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_idtsx'; label = 'IdPage()'; source_file = 'src/[id].tsx'; source_location = 'L1'; file_type = 'code' }
+        )
+        links = @(
+            [ordered]@{ source = 'n_cli'; target = 'n_auth'; relation = 'calls'; source_location = 'L5' }
+            [ordered]@{ source = 'n_worker'; target = 'n_auth'; relation = 'calls'; source_location = 'L6' }
+            [ordered]@{ source = 'n_api'; target = 'n_auth'; relation = 'calls'; source_location = 'L7' }
+        )
+    }
+    $advGraphPath = Join-Path $advDir 'graphify-out\graph.json'
+    [System.IO.File]::WriteAllText($advGraphPath, (($advGraphObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n"), $Utf8NoBom)
+
+    # AUD-007: Completed [X] test task & non-task prose note do NOT suppress missing_tests,
+    # while `- [X] T001 Review addressed caller src/worker.py` STILL marks src/worker.py addressed!
+    $advTasks7 = Join-Path $advDir 'specs\001-adv\tasks_aud007.md'
+    [System.IO.File]::WriteAllText($advTasks7, (@(
+        '## Phase 1: Prior'
+        '- [X] T001 Add `tests/test_api.py` and review addressed caller `src/worker.py`'
+        '> Note: `tests/test_api.py` is deferred until follow-up.'
+        ''
+        '## Phase 2: Active'
+        '- [ ] [P] T002 Refactor `src/api.py:10:5` and `[src/[id].tsx](src/[id].tsx#L12)`'
+        '- [ ] T003 [P][US1] Harden `src/auth.py:L12:3-L20:8`'
+    ) -join "`n") + "`n", $Utf8NoBom)
+    $advImp7 = Invoke-SpecKitGraphLocalImpact -GraphPath $advGraphPath -TasksPath $advTasks7 -RepoRoot $advDir
+    Assert-Equal ($advImp7.target_files -join ',') 'src/[id].tsx,src/api.py,src/auth.py' "AUD-030: extracts nested [src/[id].tsx](src/[id].tsx#L12) and :line:col citations cleanly"
+    Assert-Equal (($advImp7.missing_tests | ForEach-Object { $_.target_file }) -join ',') 'src/[id].tsx,src/api.py,src/auth.py' "AUD-007: completed [X] test task and non-task prose note do NOT suppress missing_tests for src/api.py"
+    Assert-Equal (($advImp7.unaddressed_callers | ForEach-Object { $_.caller_file }) -join ',') 'src/cli.py' "AUD-007: completed [X] Review addressed caller src/worker.py still marks src/worker.py addressed while flagging src/cli.py"
+    $advCol7 = ($advImp7.parallel_collisions | ForEach-Object { "$($_.task_a)<->$($_.task_b):$($_.relation)" }) -join ','
+    Assert-Equal $advCol7 'T002<->T003:calls' "AUD-030: detects parallel collision between '- [ ] [P] T002' and '- [ ] T003 [P][US1]'"
+
+    # AUD-008: Cross-dir same-stem (v1 vs v2), generic stem prose ('search index'), negated test ('no tests yet'), and caller-only unrelated task
+    $advTasks8 = Join-Path $advDir 'specs\001-adv\tasks_aud008.md'
+    [System.IO.File]::WriteAllText($advTasks8, (@(
+        '## Phase 1: Core'
+        '- [ ] T010 Add unit tests for `src/v1/auth.py`'
+        '- [ ] T011 Update `src/v2/auth.py` token signing'
+        '- [ ] T012 Add tests for search index behavior'
+        '- [ ] T013 Refactor `src/routes/index.ts` routing'
+        '- [ ] T014 Implement `src/auth.py` (no tests yet)'
+        '- [ ] T015 Format logging messages in `src/cli.py`'
+    ) -join "`n") + "`n", $Utf8NoBom)
+    $advImp8 = Invoke-SpecKitGraphLocalImpact -GraphPath $advGraphPath -TasksPath $advTasks8 -RepoRoot $advDir
+    $advMiss8 = @($advImp8.missing_tests | ForEach-Object { $_.target_file })
+    Assert-True ($advMiss8 -contains 'src/v2/auth.py') "AUD-008(local_impact): src/v1/auth.py tests do NOT suppress missing_tests for src/v2/auth.py"
+    Assert-True ($advMiss8 -contains 'src/routes/index.ts') "AUD-008(local_impact): 'search index' does NOT suppress missing_tests for src/routes/index.ts"
+    Assert-True ($advMiss8 -contains 'src/auth.py') "AUD-008(local_impact): '(no tests yet)' does NOT suppress missing_tests for src/auth.py"
+
+    # Also verify explicit tests/v1/test_auth.py covers src/v1/auth.py without suppressing src/v2/auth.py
+    $advTasks8V1 = Join-Path $advDir 'specs\001-adv\tasks_aud008_v1.md'
+    [System.IO.File]::WriteAllText($advTasks8V1, (@(
+        '## Phase 1: Core'
+        '- [ ] T010 Add unit tests for `src/v1/auth.py` in `tests/v1/test_auth.py`'
+        '- [ ] T011 Update `src/v2/auth.py` token signing'
+    ) -join "`n") + "`n", $Utf8NoBom)
+    $advImp8V1 = Invoke-SpecKitGraphLocalImpact -GraphPath $advGraphPath -TasksPath $advTasks8V1 -RepoRoot $advDir
+    $advMiss8V1 = @($advImp8V1.missing_tests | ForEach-Object { $_.target_file })
+    Assert-True ($advMiss8V1 -notcontains 'src/v1/auth.py') "AUD-008(local_impact): tests/v1/test_auth.py DOES cover src/v1/auth.py"
+    Assert-True ($advMiss8V1 -contains 'src/v2/auth.py') "AUD-008(local_impact): tests/v1/test_auth.py does NOT suppress missing_tests for src/v2/auth.py"
+
+    $advFindings8 = @(
+        [pscustomobject]@{ source_ref = 'impact:test:src/v2/auth.py'; category = 'missing_test'; target_file = 'src/v2/auth.py'; caller_file = ''; summary = "Add tests for 'src/v2/auth.py'" },
+        [pscustomobject]@{ source_ref = 'impact:test:src/routes/index.ts'; category = 'missing_test'; target_file = 'src/routes/index.ts'; caller_file = ''; summary = "Add tests for 'src/routes/index.ts'" },
+        [pscustomobject]@{ source_ref = 'impact:test:src/auth.py'; category = 'missing_test'; target_file = 'src/auth.py'; caller_file = ''; summary = "Add tests for 'src/auth.py'" },
+        [pscustomobject]@{ source_ref = 'impact:caller:src/cli.py->src/auth.py'; category = 'unaddressed_caller'; target_file = 'src/auth.py'; caller_file = 'src/cli.py'; summary = "Verify caller 'src/cli.py' for 'src/auth.py'" }
+    )
+    $advPrev8 = Update-SpecKitGraphTasks -TasksPath $advTasks8 -Findings $advFindings8
+    Assert-Equal $advPrev8.outcome 'preview_ready' "AUD-008(apply): adversarial tasks do not falsely suppress findings"
+    Assert-Equal $advPrev8.net_new_count 4 "AUD-008(apply): all 4 adversarial findings remain net-new (v1!=v2, search index!=index.ts, no tests yet, unrelated cli.py edit)"
+    # Verify genuine caller task DOES suppress unaddressed_caller
+    $advTasks8Covered = Join-Path $advDir 'specs\001-adv\tasks_aud008_cov.md'
+    [System.IO.File]::WriteAllText($advTasks8Covered, "## Phase 1: Core`n- [ ] T020 Update call site in ``src/cli.py`` for ``src/auth.py`` contract change`n", $Utf8NoBom)
+    $advCovRes = Update-SpecKitGraphTasks -TasksPath $advTasks8Covered -Findings @($advFindings8[3])
+    Assert-Equal $advCovRes.outcome 'open_tasks_pending' "AUD-008(apply): genuine caller task mentioning caller+target suppresses unaddressed_caller"
+    Assert-Equal ($advCovRes.covering_open_tasks -join ',') 'T020' "AUD-008(apply): reports covering open task T020"
+
     $graphBashBlocks = [regex]::Matches($graphProtoText, '(?ms)^```bash\r?\n(.*?)^```[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value }
     $graphBashCode = ($graphBashBlocks | Where-Object { $_ -match 'speckit_graph_local_scout\(\)' } | Select-Object -First 1)
     Assert-True (-not [string]::IsNullOrWhiteSpace($graphBashCode)) "M2(Parity): could not find bash helper block in graph-protocol.md"
-    $parBashScript = Join-Path $TempRoot 'run_graph_parity.sh'
-    $parBashBody = @'
+    if ($useBash) {
+        $parBashScript = Join-Path $TempRoot 'run_graph_parity.sh'
+        $parBashBody = @'
 #!/usr/bin/env bash
 set -euo pipefail
 '@ + "`n" + $graphBashCode + @'
@@ -2083,31 +2716,31 @@ F_JSON="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1
 A_JSON="$(speckit_graph_apply_tasks "specs/001-par/tasks.md" "$F_JSON" --apply | tr -d '\r')"
 node -e 'console.log(JSON.stringify({scout:JSON.parse(process.argv[1]),impact:JSON.parse(process.argv[2]),apply:JSON.parse(process.argv[3])}));' "$S_JSON" "$I_JSON" "$A_JSON"
 '@
-    [System.IO.File]::WriteAllText($parBashScript, ($parBashBody -replace "`r`n", "`n"), $Utf8NoBom)
-    $parBashScriptUnix = (& $gitBash -lc "cygpath -u '$($parBashScript -replace "'", "'\''")'").Trim()
-    $parDirUnix = (& $gitBash -lc "cygpath -u '$($parDir -replace "'", "'\''")'").Trim()
+        [System.IO.File]::WriteAllText($parBashScript, ($parBashBody -replace "`r`n", "`n"), $Utf8NoBom)
+        $parBashScriptUnix = ConvertTo-BashPath -HostPath $parBashScript -BashExe $gitBash
+        $parDirUnix = ConvertTo-BashPath -HostPath $parDir -BashExe $gitBash
 
-    $psParPayload = [ordered]@{
-        scout  = $psParScout
-        impact = $psParImpact
-        apply  = $psParApply
-    } | ConvertTo-Json -Depth 10
-    $psParJsonFile = Join-Path $TempRoot 'ps_parity.json'
-    [System.IO.File]::WriteAllText($psParJsonFile, ($psParPayload -replace "`r`n", "`n"), $Utf8NoBom)
+        $psParPayload = [ordered]@{
+            scout  = $psParScout
+            impact = $psParImpact
+            apply  = $psParApply
+        } | ConvertTo-Json -Depth 10
+        $psParJsonFile = Join-Path $TempRoot 'ps_parity.json'
+        [System.IO.File]::WriteAllText($psParJsonFile, ($psParPayload -replace "`r`n", "`n"), $Utf8NoBom)
 
-    foreach ($rtMode in @('python', 'node')) {
-        Remove-Item -LiteralPath $parCtxFile -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $parImpFile -Force -ErrorAction SilentlyContinue
-        [System.IO.File]::WriteAllText($parTasksFile, $parTasksInit, $Utf8NoBom)
-        $bashParOut = ((& $gitBash -lc "'$parBashScriptUnix' '$parDirUnix' '$rtMode'") -join "`n")
-        $bashParJsonFile = Join-Path $TempRoot "bash_parity_$rtMode.json"
-        [System.IO.File]::WriteAllText($bashParJsonFile, ($bashParOut -replace "`r`n", "`n"), $Utf8NoBom)
+        foreach ($rtMode in @('python', 'node')) {
+            Remove-Item -LiteralPath $parCtxFile -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $parImpFile -Force -ErrorAction SilentlyContinue
+            [System.IO.File]::WriteAllText($parTasksFile, $parTasksInit, $Utf8NoBom)
+            $bashParOut = ((& $gitBash -lc "'$parBashScriptUnix' '$parDirUnix' '$rtMode'") -join "`n")
+            $bashParJsonFile = Join-Path $TempRoot "bash_parity_$rtMode.json"
+            [System.IO.File]::WriteAllText($bashParJsonFile, ($bashParOut -replace "`r`n", "`n"), $Utf8NoBom)
 
-        Assert-Equal ([System.IO.File]::ReadAllText($parCtxFile, $Utf8NoBom)) $psCtxText "M2(Parity-$rtMode): PS1 and Bash graph-context.md match 100%"
-        Assert-Equal ([System.IO.File]::ReadAllText($parImpFile, $Utf8NoBom)) $psImpText "M2(Parity-$rtMode): PS1 and Bash impact-report.md match 100%"
-        Assert-Equal ([System.IO.File]::ReadAllText($parTasksFile, $Utf8NoBom)) $psTasksText "M2(Parity-$rtMode): PS1 and Bash tasks_apply output match 100%"
+            Assert-Equal ([System.IO.File]::ReadAllText($parCtxFile, $Utf8NoBom)) $psCtxText "M2(Parity-$rtMode): PS1 and Bash graph-context.md match 100%"
+            Assert-Equal ([System.IO.File]::ReadAllText($parImpFile, $Utf8NoBom)) $psImpText "M2(Parity-$rtMode): PS1 and Bash impact-report.md match 100%"
+            Assert-Equal ([System.IO.File]::ReadAllText($parTasksFile, $Utf8NoBom)) $psTasksText "M2(Parity-$rtMode): PS1 and Bash tasks_apply output match 100%"
 
-        $cmpJs = @'
+            $cmpJs = @'
 const assert = require("assert");
 const fs = require("fs");
 const psRaw = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
@@ -2157,108 +2790,126 @@ assert.deepStrictEqual(normScout(psRaw.scout), normScout(bRaw.scout));
 assert.deepStrictEqual(normImpact(psRaw.impact), normImpact(bRaw.impact));
 assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
 '@
-        $cmpJsFile = Join-Path $TempRoot 'cmp_parity.js'
-        [System.IO.File]::WriteAllText($cmpJsFile, ($cmpJs -replace "`r`n", "`n"), $Utf8NoBom)
-        & node $cmpJsFile $psParJsonFile $bashParJsonFile
-        Assert-True ($LASTEXITCODE -eq 0) "M2(Parity-$rtMode): PS1 and Bash JSON outputs match 100%"
+            $cmpJsFile = Join-Path $TempRoot 'cmp_parity.js'
+            [System.IO.File]::WriteAllText($cmpJsFile, ($cmpJs -replace "`r`n", "`n"), $Utf8NoBom)
+            & node $cmpJsFile $psParJsonFile $bashParJsonFile
+            Assert-True ($LASTEXITCODE -eq 0) "M2(Parity-$rtMode): PS1 and Bash JSON outputs match 100%"
+        }
     }
 
     # ------------------------------------------------------------------
-    # v1.6.1: R1 (/speckit-graph hooks on|off|status) & R2 (/speckit-autoloop --graph)
+    # v1.6.2: R1 (/speckit-graph hooks on|off|status: before_plan/after_tasks/after_converge + legacy migration + AUD-006 YAML surgery) & R2 (/speckit-autoloop --graph)
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] v1.6.1: R1 (speckit-graph hooks) & R2 (autoloop --graph, SHA-256 cache, isolation) ==="
+    Write-Host "=== [PS1] v1.6.2: R1 (backbone hooks + legacy migration + AUD-006 YAML) & R2 (autoloop --graph) ==="
 
     # R1 Contract checks in SKILL.md & graph-protocol.md
-    Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION') "v1.6.1(R1): speckit-graph SKILL.md documents hooks <on|off|status> and INVALID_GRAPH_HOOK_ACTION"
-    Assert-True ($graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze' -and $graphSkillMd -match 'after_converge') "v1.6.1(R1): speckit-graph SKILL.md documents after_clarify, before_analyze, and after_converge routing"
-    Assert-True ($graphSkillMd -match 'tasks_appended' -and $graphSkillMd -match 'open_tasks_pending' -and ($graphSkillMd -match 'Converged' -or $graphSkillMd -match 'converged')) "v1.6.1(R1): speckit-graph SKILL.md gates after_converge sync strictly on converged (never tasks_appended/open_tasks_pending)"
-    Assert-True ($graphProtoText -match 'v1\.6\.1' -and $graphProtoText -match 'function Invoke-SpecKitGraphHooks' -and $graphProtoText -match 'speckit_graph_hooks\(\)') "v1.6.1(R1): graph-protocol.md v1.6.1 defines PS1 and Bash hooks helpers"
+    Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION') "v1.6.2(R1): speckit-graph SKILL.md documents hooks <on|off|status> and INVALID_GRAPH_HOOK_ACTION"
+    Assert-True ($graphSkillMd -match 'before_plan' -and $graphSkillMd -match 'after_tasks' -and $graphSkillMd -match 'after_converge' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze') "v1.6.2(R1): speckit-graph SKILL.md documents backbone hooks (before_plan, after_tasks, after_converge) and legacy routing"
+    Assert-True ($graphSkillMd -match 'tasks_appended' -and $graphSkillMd -match 'open_tasks_pending' -and ($graphSkillMd -match 'Converged' -or $graphSkillMd -match 'converged')) "v1.6.2(R1): speckit-graph SKILL.md gates after_converge sync strictly on converged (never tasks_appended/open_tasks_pending)"
+    Assert-True ($graphProtoText -match 'v1\.6\.2' -and $graphProtoText -match 'function Invoke-SpecKitGraphHooks' -and $graphProtoText -match 'speckit_graph_hooks\(\)') "v1.6.2(R1): graph-protocol.md v1.6.2 defines PS1 and Bash hooks helpers"
 
     # R1 Functional tests (Invoke-SpecKitGraphHooks) in bracketed + spaced path
-    $r1HooksDir = Join-Path $TempRoot 'hooks proj[v1.6.1]'
+    $r1HooksDir = Join-Path $TempRoot 'hooks proj[v1.6.2]'
     [void][System.IO.Directory]::CreateDirectory($r1HooksDir)
 
     # 1a. Absent .specify/extensions.yml -> status is Read-Only, off is no-op, invalid action fails
     $hkAbsentStatus = Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'status'
-    Assert-Equal $hkAbsentStatus.action 'status' "v1.6.1(R1): absent status action=status"
-    Assert-Equal $hkAbsentStatus.extensions_file '.specify/extensions.yml' "v1.6.1(R1): extensions_file normalized"
-    Assert-True (-not $hkAbsentStatus.file_exists) "v1.6.1(R1): absent file_exists=false"
-    Assert-Equal $hkAbsentStatus.overall_state 'off' "v1.6.1(R1): absent overall_state=off"
-    Assert-True (-not $hkAbsentStatus.modified) "v1.6.1(R1): absent status modified=false"
-    Assert-Equal $hkAbsentStatus.removed_count 0 "v1.6.1(R1): absent status removed_count=0"
-    Assert-Equal $hkAbsentStatus.unrelated_hook_count 0 "v1.6.1(R1): absent status unrelated_hook_count=0"
-    Assert-Equal (@($hkAbsentStatus.managed_hooks.Keys) -join ',') 'after_clarify,before_analyze,after_converge' "v1.6.1(R1): managed_hooks keys ordered"
+    Assert-Equal $hkAbsentStatus.action 'status' "v1.6.2(R1): absent status action=status"
+    Assert-Equal $hkAbsentStatus.extensions_file '.specify/extensions.yml' "v1.6.2(R1): extensions_file normalized"
+    Assert-True (-not $hkAbsentStatus.file_exists) "v1.6.2(R1): absent file_exists=false"
+    Assert-Equal $hkAbsentStatus.overall_state 'off' "v1.6.2(R1): absent overall_state=off"
+    Assert-True (-not $hkAbsentStatus.modified) "v1.6.2(R1): absent status modified=false"
+    Assert-Equal $hkAbsentStatus.removed_count 0 "v1.6.2(R1): absent status removed_count=0"
+    Assert-Equal $hkAbsentStatus.unrelated_hook_count 0 "v1.6.2(R1): absent status unrelated_hook_count=0"
+    Assert-Equal (@($hkAbsentStatus.managed_hooks.Keys) -join ',') 'before_plan,after_tasks,after_converge' "v1.6.2(R1): managed_hooks keys ordered (before_plan,after_tasks,after_converge)"
     $hkAbsentJson = Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'status' -AsJson
-    Assert-Equal ((($hkAbsentJson | ConvertFrom-Json).managed_hooks.PSObject.Properties.Name) -join ',') 'after_clarify,before_analyze,after_converge' "v1.6.1(R1): -AsJson managed_hooks keys ordered"
-    Assert-Equal $hkAbsentStatus.managed_hooks.after_clarify.effective_status 'missing' "v1.6.1(R1): absent after_clarify=missing"
-    Assert-Equal $hkAbsentStatus.managed_hooks.before_analyze.effective_status 'missing' "v1.6.1(R1): absent before_analyze=missing"
-    Assert-Equal $hkAbsentStatus.managed_hooks.after_converge.effective_status 'missing' "v1.6.1(R1): absent after_converge=missing"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $r1HooksDir '.specify'))) "v1.6.1(R1): status does NOT create .specify directory"
+    Assert-Equal ((($hkAbsentJson | ConvertFrom-Json).managed_hooks.PSObject.Properties.Name) -join ',') 'before_plan,after_tasks,after_converge' "v1.6.2(R1): -AsJson managed_hooks keys ordered"
+    Assert-Equal $hkAbsentStatus.managed_hooks.before_plan.effective_status 'missing' "v1.6.2(R1): absent before_plan=missing"
+    Assert-Equal $hkAbsentStatus.managed_hooks.after_tasks.effective_status 'missing' "v1.6.2(R1): absent after_tasks=missing"
+    Assert-Equal $hkAbsentStatus.managed_hooks.after_converge.effective_status 'missing' "v1.6.2(R1): absent after_converge=missing"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $r1HooksDir '.specify'))) "v1.6.2(R1): status does NOT create .specify directory"
 
     $hkAbsentOff = Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'off'
-    Assert-Equal $hkAbsentOff.overall_state 'off' "v1.6.1(R1): absent off overall_state=off"
-    Assert-True (-not $hkAbsentOff.file_exists -and -not $hkAbsentOff.modified -and $hkAbsentOff.removed_count -eq 0) "v1.6.1(R1): absent off is clean no-op"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $r1HooksDir '.specify'))) "v1.6.1(R1): off on absent file does NOT create .specify"
+    Assert-Equal $hkAbsentOff.overall_state 'off' "v1.6.2(R1): absent off overall_state=off"
+    Assert-True (-not $hkAbsentOff.file_exists -and -not $hkAbsentOff.modified -and $hkAbsentOff.removed_count -eq 0) "v1.6.2(R1): absent off is clean no-op"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $r1HooksDir '.specify'))) "v1.6.2(R1): off on absent file does NOT create .specify"
 
     $threwBadAction = $false
     try {
         Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'invalid_cmd' | Out-Null
     } catch { $threwBadAction = ($_.Exception.Message -match 'INVALID_GRAPH_HOOK_ACTION') }
-    Assert-True $threwBadAction "v1.6.1(R1): invalid action throws INVALID_GRAPH_HOOK_ACTION"
+    Assert-True $threwBadAction "v1.6.2(R1): invalid action throws INVALID_GRAPH_HOOK_ACTION"
 
     # 1b. hooks on creates BOM-free LF extensions.yml; idempotent on repeat
     $hkOn1 = Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'on'
     $extYmlPath = Join-Path $r1HooksDir '.specify\extensions.yml'
-    Assert-True (Test-Path -LiteralPath $extYmlPath -PathType Leaf) "v1.6.1(R1): hooks on creates .specify/extensions.yml"
-    Assert-True ($hkOn1.file_exists -and $hkOn1.modified -and $hkOn1.overall_state -eq 'on') "v1.6.1(R1): hooks on returns overall_state=on"
-    Assert-Equal $hkOn1.managed_hooks.after_clarify.mode 'scout' "v1.6.1(R1): after_clarify mode=scout"
-    Assert-Equal $hkOn1.managed_hooks.before_analyze.mode 'impact' "v1.6.1(R1): before_analyze mode=impact"
-    Assert-Equal $hkOn1.managed_hooks.after_converge.mode 'sync' "v1.6.1(R1): after_converge mode=sync"
-    foreach ($ev in @('after_clarify', 'before_analyze', 'after_converge')) {
+    Assert-True (Test-Path -LiteralPath $extYmlPath -PathType Leaf) "v1.6.2(R1): hooks on creates .specify/extensions.yml"
+    Assert-True ($hkOn1.file_exists -and $hkOn1.modified -and $hkOn1.overall_state -eq 'on') "v1.6.2(R1): hooks on returns overall_state=on"
+    Assert-Equal $hkOn1.managed_hooks.before_plan.mode 'scout' "v1.6.2(R1): before_plan mode=scout"
+    Assert-Equal $hkOn1.managed_hooks.after_tasks.mode 'impact' "v1.6.2(R1): after_tasks mode=impact"
+    Assert-Equal $hkOn1.managed_hooks.after_converge.mode 'sync' "v1.6.2(R1): after_converge mode=sync"
+    foreach ($ev in @('before_plan', 'after_tasks', 'after_converge')) {
         $m = $hkOn1.managed_hooks.$ev
-        Assert-True ($m.present -and $m.enabled -and (-not $m.optional) -and ($null -eq $m.condition) -and $m.effective_status -eq 'active') "v1.6.1(R1): $ev active with enabled=true optional=false condition=null"
+        Assert-True ($m.present -and $m.enabled -and (-not $m.optional) -and ($null -eq $m.condition) -and $m.effective_status -eq 'active') "v1.6.2(R1): $ev active with enabled=true optional=false condition=null"
     }
     $extBytes1 = [System.IO.File]::ReadAllBytes($extYmlPath)
-    Assert-True (-not ($extBytes1.Length -ge 3 -and $extBytes1[0] -eq 0xEF -and $extBytes1[1] -eq 0xBB -and $extBytes1[2] -eq 0xBF)) "v1.6.1(R1): extensions.yml is BOM-free"
+    Assert-True (-not ($extBytes1.Length -ge 3 -and $extBytes1[0] -eq 0xEF -and $extBytes1[1] -eq 0xBB -and $extBytes1[2] -eq 0xBF)) "v1.6.2(R1): extensions.yml is BOM-free"
     $extTxt1 = $Utf8NoBom.GetString($extBytes1)
-    Assert-True (-not $extTxt1.Contains("`r")) "v1.6.1(R1): extensions.yml uses pure LF"
-    Assert-True ($extTxt1 -match 'command:\s*speckit\.graph' -and $extTxt1 -match 'condition:\s*null' -and $extTxt1 -match 'optional:\s*false' -and $extTxt1 -match 'enabled:\s*true') "v1.6.1(R1): extensions.yml contains Spec Kit v1.5.0 fields"
+    Assert-True (-not $extTxt1.Contains("`r")) "v1.6.2(R1): extensions.yml uses pure LF"
+    Assert-True ($extTxt1 -match 'command:\s*speckit\.graph' -and $extTxt1 -match 'condition:\s*null' -and $extTxt1 -match 'optional:\s*false' -and $extTxt1 -match 'enabled:\s*true') "v1.6.2(R1): extensions.yml contains Spec Kit v1.5.1 fields"
 
     $hkOn2 = Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'on'
-    Assert-Equal $hkOn2.overall_state 'on' "v1.6.1(R1): repeated hooks on keeps overall_state=on"
+    Assert-Equal $hkOn2.overall_state 'on' "v1.6.2(R1): repeated hooks on keeps overall_state=on"
+    Assert-True (-not $hkOn2.modified) "v1.6.2(R1): repeated hooks on is 0-byte idempotent (modified=false)"
     $extTxt2 = [System.IO.File]::ReadAllText($extYmlPath, $Utf8NoBom)
-    Assert-Equal ([regex]::Matches($extTxt2, 'command:\s*speckit\.graph').Count) 3 "v1.6.1(R1): repeated hooks on does not duplicate entries (3 total)"
+    Assert-Equal ([regex]::Matches($extTxt2, 'command:\s*speckit\.graph').Count) 3 "v1.6.2(R1): repeated hooks on does not duplicate entries (3 total)"
 
     # 1c. hooks off on hooks-only file writes valid hooks: {} YAML
     $hkOffOnly = Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'off'
-    Assert-Equal $hkOffOnly.overall_state 'off' "v1.6.1(R1): hooks off sets overall_state=off"
-    Assert-Equal $hkOffOnly.removed_count 3 "v1.6.1(R1): hooks off removes 3 entries"
-    Assert-True $hkOffOnly.modified "v1.6.1(R1): hooks off sets modified=true"
+    Assert-Equal $hkOffOnly.overall_state 'off' "v1.6.2(R1): hooks off sets overall_state=off"
+    Assert-Equal $hkOffOnly.removed_count 3 "v1.6.2(R1): hooks off removes 3 entries"
+    Assert-True $hkOffOnly.modified "v1.6.2(R1): hooks off sets modified=true"
     $extOffBytes = [System.IO.File]::ReadAllBytes($extYmlPath)
-    Assert-True (-not ($extOffBytes.Length -ge 3 -and $extOffBytes[0] -eq 0xEF -and $extOffBytes[1] -eq 0xBB -and $extOffBytes[2] -eq 0xBF)) "v1.6.1(R1): off extensions.yml is BOM-free"
+    Assert-True (-not ($extOffBytes.Length -ge 3 -and $extOffBytes[0] -eq 0xEF -and $extOffBytes[1] -eq 0xBB -and $extOffBytes[2] -eq 0xBF)) "v1.6.2(R1): off extensions.yml is BOM-free"
     $extOffTxt = $Utf8NoBom.GetString($extOffBytes)
-    Assert-True (-not $extOffTxt.Contains("`r") -and $extOffTxt -match '(?m)^hooks:\s*\{\}') "v1.6.1(R1): off on hooks-only file writes valid LF hooks: {}"
+    Assert-True (-not $extOffTxt.Contains("`r") -and $extOffTxt -match '(?m)^hooks:\s*\{\}') "v1.6.2(R1): off on hooks-only file writes valid LF hooks: {}"
     $hkPostOffSt = Invoke-SpecKitGraphHooks -RepoRoot $r1HooksDir -Action 'status'
-    Assert-True ($hkPostOffSt.file_exists -and $hkPostOffSt.overall_state -eq 'off') "v1.6.1(R1): status after off reports file_exists=true, overall_state=off"
+    Assert-True ($hkPostOffSt.file_exists -and $hkPostOffSt.overall_state -eq 'off') "v1.6.2(R1): status after off reports file_exists=true, overall_state=off"
 
-    # 1d. Preserve unrelated keys, flow lists, null keys, single-mapping events, empty arrays, & quoted special scalars
-    $richHooksDir = Join-Path $TempRoot 'hooks rich[v1.6.1]'
+    # 1d. AUD-006 + Legacy Migration: Preserve # Top comment, # inline comment, blank lines, --- marker, |/> block scalars, multiline [...],
+    #     unrelated hooks (other-ext, other-analyzer, custom-ext), AND auto-migrate legacy speckit-graph from after_clarify & before_analyze!
+    $richHooksDir = Join-Path $TempRoot 'hooks rich[v1.6.2]'
     [void][System.IO.Directory]::CreateDirectory((Join-Path $richHooksDir '.specify'))
     $richExtPath = Join-Path $richHooksDir '.specify\extensions.yml'
     $richYaml = @(
-        '# Spec Kit extensions config'
-        'installed: [ext-alpha, ext-beta]'
+        '---'
+        '# Top comment'
+        ''
+        'installed: ['
+        '  ext-alpha,'
+        '  ext-beta'
+        ']'
         'settings:'
-        '  note: "team: alpha # test"'
+        '  note: "team: alpha # test" # inline comment'
+        '  literal_block: |'
+        '    line one'
+        '    line two'
+        '  folded_block: >'
+        '    folded text'
+        '    continues here'
         'custom_empty: {}'
         'null_section:'
-        'hooks:'
+        ''
+        'hooks: # hooks inline'
         '  after_clarify:'
-        '    extension: other-ext'
-        '    command: speckit.other'
-        '    enabled: true'
-        '    optional: true'
-        '    condition: "env.CI is set"'
+        '    - extension: other-ext'
+        '      command: speckit.other'
+        '      enabled: true'
+        '      optional: true'
+        '      condition: "env.CI is set"'
+        '    - extension: speckit-graph'
+        '      command: speckit.graph'
+        '      enabled: true'
         '  before_analyze:'
         '    - extension: other-analyzer'
         '      command: other.cmd'
@@ -2267,7 +2918,7 @@ assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
         '    - extension: speckit-graph'
         '      command: speckit.graph'
         '      enabled: true'
-        '  after_tasks: []'
+        '  before_specify: [] # keep empty'
         '  custom_event:'
         '    - extension: custom-ext'
         '      command: custom.cmd'
@@ -2275,13 +2926,18 @@ assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
     ) -join "`n"
     [System.IO.File]::WriteAllText($richExtPath, $richYaml + "`n", $utf8WithBom)
 
-    $richOn = Invoke-SpecKitGraphHooks -RepoRoot $richHooksDir -Action 'on'
-    Assert-Equal $richOn.overall_state 'on' "v1.6.1(R1): rich hooks on -> overall_state=on"
-    Assert-Equal $richOn.unrelated_hook_count 3 "v1.6.1(R1): preserves 3 unrelated hooks"
-    $richAfterOnTxt = [System.IO.File]::ReadAllText($richExtPath, $Utf8NoBom)
-    Assert-True ($richAfterOnTxt -match 'ext-alpha' -and $richAfterOnTxt -match 'ext-beta' -and $richAfterOnTxt -match 'team: alpha # test' -and $richAfterOnTxt -match 'other-ext' -and $richAfterOnTxt -match 'other-analyzer' -and $richAfterOnTxt -match 'custom-ext' -and $richAfterOnTxt -match 'after_tasks:\s*\[\]') "v1.6.1(R1): rich hooks on preserves flow lists, quoted scalars, single-mapping hooks, unrelated hooks, and after_tasks: []"
+    $richPreSt = Invoke-SpecKitGraphHooks -RepoRoot $richHooksDir -Action 'status'
+    Assert-Equal $richPreSt.overall_state 'partial' "v1.6.2(R1-Legacy): legacy after_clarify/before_analyze entries report overall_state=partial before migration"
 
-    # PyYAML round-trip check when PyYAML is available
+    $richOn = Invoke-SpecKitGraphHooks -RepoRoot $richHooksDir -Action 'on'
+    Assert-Equal $richOn.overall_state 'on' "v1.6.2(R1): rich hooks on -> overall_state=on"
+    Assert-Equal $richOn.removed_count 2 "v1.6.2(R1-Legacy): hooks on auto-migrates (removes) 2 legacy speckit-graph entries from after_clarify & before_analyze"
+    Assert-Equal $richOn.unrelated_hook_count 3 "v1.6.2(R1): preserves 3 unrelated hooks (other-ext, other-analyzer, custom-ext)"
+    $richAfterOnTxt = [System.IO.File]::ReadAllText($richExtPath, $Utf8NoBom)
+    Assert-True ($richAfterOnTxt -match '(?m)^---\r?$' -and $richAfterOnTxt -match '(?m)^# Top comment\r?$' -and $richAfterOnTxt -match '# inline comment' -and $richAfterOnTxt -match '(?m)^$' -and $richAfterOnTxt -match 'literal_block:\s*\|' -and $richAfterOnTxt -match 'folded_block:\s*>' -and $richAfterOnTxt -match 'ext-alpha' -and $richAfterOnTxt -match 'ext-beta' -and $richAfterOnTxt -match 'team: alpha # test' -and $richAfterOnTxt -match 'other-ext' -and $richAfterOnTxt -match 'other-analyzer' -and $richAfterOnTxt -match 'custom-ext' -and $richAfterOnTxt -match 'before_specify:\s*\[\]\s*# keep empty') "AUD-006: hooks on preserves ---, # Top comment, # inline comment, blank lines, |/> block scalars, multiline [...], unrelated hooks, and empty arrays"
+    Assert-Equal ([regex]::Matches($richAfterOnTxt, 'command:\s*speckit\.graph').Count) 3 "v1.6.2(R1-Legacy): exactly 3 canonical speckit.graph hooks after legacy migration"
+
+    # PyYAML round-trip check when PyYAML is available; explicit message if absent (AUD-023)
     $prevPyYamlEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     $hasPyYaml = $false
@@ -2290,37 +2946,67 @@ assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
         $hasPyYaml = ($LASTEXITCODE -eq 0)
     } finally { $ErrorActionPreference = $prevPyYamlEap }
     if ($hasPyYaml) {
-        $pyYamlCheck = & python -c "import json, sys, yaml; d = yaml.safe_load(open(sys.argv[1], 'r', encoding='utf-8')); print(json.dumps({'installed': d.get('installed'), 'note': d.get('settings', {}).get('note'), 'after_tasks': d.get('hooks', {}).get('after_tasks'), 'ac_len': len(d['hooks']['after_clarify']), 'ba_len': len(d['hooks']['before_analyze']), 'av_len': len(d['hooks']['after_converge'])}))" $richExtPath
-        Assert-True ($LASTEXITCODE -eq 0) "v1.6.1(R1): serialized extensions.yml parses via yaml.safe_load"
+        $pyYamlCheck = & python -c "import json, sys, yaml; d = yaml.safe_load(open(sys.argv[1], 'r', encoding='utf-8')); h = d['hooks']; print(json.dumps({'installed': d.get('installed'), 'note': d.get('settings', {}).get('note'), 'lit': d.get('settings', {}).get('literal_block'), 'before_specify': h.get('before_specify'), 'ac_exts': [x['extension'] for x in h['after_clarify']], 'ba_exts': [x['extension'] for x in h['before_analyze']], 'bp_len': len(h['before_plan']), 'at_len': len(h['after_tasks']), 'av_len': len(h['after_converge'])}))" $richExtPath
+        Assert-True ($LASTEXITCODE -eq 0) "v1.6.2(R1): serialized extensions.yml parses via yaml.safe_load"
         $pyYamlObj = $pyYamlCheck | ConvertFrom-Json
-        Assert-Equal ($pyYamlObj.installed -join ',') 'ext-alpha,ext-beta' "v1.6.1(R1): PyYAML round-trip preserves installed flow list"
-        Assert-Equal $pyYamlObj.note 'team: alpha # test' "v1.6.1(R1): PyYAML round-trip preserves quoted colon+hash scalar"
-        Assert-Equal (@($pyYamlObj.after_tasks).Count) 0 "v1.6.1(R1): PyYAML round-trip preserves after_tasks: []"
-        Assert-Equal $pyYamlObj.ac_len 2 "v1.6.1(R1): PyYAML round-trip has 2 entries in after_clarify (other-ext + speckit-graph)"
-        Assert-Equal $pyYamlObj.ba_len 2 "v1.6.1(R1): PyYAML round-trip has 2 entries in before_analyze (other-analyzer + speckit-graph)"
-        Assert-Equal $pyYamlObj.av_len 1 "v1.6.1(R1): PyYAML round-trip has 1 entry in after_converge"
+        Assert-Equal ($pyYamlObj.installed -join ',') 'ext-alpha,ext-beta' "AUD-006: PyYAML round-trip preserves multiline installed list"
+        Assert-Equal $pyYamlObj.note 'team: alpha # test' "AUD-006: PyYAML round-trip preserves quoted colon+hash scalar"
+        Assert-True ($pyYamlObj.lit -match 'line one' -and $pyYamlObj.lit -match 'line two') "AUD-006: PyYAML round-trip preserves | literal block scalar"
+        Assert-Equal (@($pyYamlObj.before_specify).Count) 0 "AUD-006: PyYAML round-trip preserves before_specify: []"
+        Assert-Equal ($pyYamlObj.ac_exts -join ',') 'other-ext' "v1.6.2(R1-Legacy): PyYAML verifies after_clarify keeps other-ext and removed speckit-graph"
+        Assert-Equal ($pyYamlObj.ba_exts -join ',') 'other-analyzer' "v1.6.2(R1-Legacy): PyYAML verifies before_analyze keeps other-analyzer and removed speckit-graph"
+        Assert-Equal $pyYamlObj.bp_len 1 "v1.6.2(R1): PyYAML round-trip has 1 entry in before_plan"
+        Assert-Equal $pyYamlObj.at_len 1 "v1.6.2(R1): PyYAML round-trip has 1 entry in after_tasks"
+        Assert-Equal $pyYamlObj.av_len 1 "v1.6.2(R1): PyYAML round-trip has 1 entry in after_converge"
+    } else {
+        Write-Host "[INFO] Skipping PyYAML round-trip check (PyYAML not installed in python)."
     }
 
     $richOff = Invoke-SpecKitGraphHooks -RepoRoot $richHooksDir -Action 'off'
-    Assert-Equal $richOff.overall_state 'off' "v1.6.1(R1): rich hooks off -> overall_state=off"
-    Assert-Equal $richOff.removed_count 3 "v1.6.1(R1): rich hooks off removes only 3 speckit-graph entries"
-    Assert-Equal $richOff.unrelated_hook_count 3 "v1.6.1(R1): rich hooks off keeps 3 unrelated hooks"
+    Assert-Equal $richOff.overall_state 'off' "v1.6.2(R1): rich hooks off -> overall_state=off"
+    Assert-Equal $richOff.removed_count 3 "v1.6.2(R1): rich hooks off removes only 3 speckit-graph entries"
+    Assert-Equal $richOff.unrelated_hook_count 3 "v1.6.2(R1): rich hooks off keeps 3 unrelated hooks"
     $richAfterOffTxt = [System.IO.File]::ReadAllText($richExtPath, $Utf8NoBom)
-    Assert-True ($richAfterOffTxt -notmatch 'speckit-graph' -and $richAfterOffTxt -notmatch 'speckit\.graph') "v1.6.1(R1): rich hooks off removes all speckit-graph entries"
-    Assert-True ($richAfterOffTxt -match 'other-ext' -and $richAfterOffTxt -match 'other-analyzer' -and $richAfterOffTxt -match 'custom-ext' -and $richAfterOffTxt -match 'after_tasks:\s*\[\]' -and $richAfterOffTxt -match 'ext-alpha') "v1.6.1(R1): rich hooks off preserves all unrelated hooks, empty arrays, and top-level keys"
+    Assert-True ($richAfterOffTxt -notmatch 'speckit-graph' -and $richAfterOffTxt -notmatch 'speckit\.graph') "v1.6.2(R1): rich hooks off removes all speckit-graph entries"
+    Assert-True ($richAfterOffTxt -match '(?m)^---\r?$' -and $richAfterOffTxt -match '(?m)^# Top comment\r?$' -and $richAfterOffTxt -match '# inline comment' -and $richAfterOffTxt -match 'literal_block:\s*\|' -and $richAfterOffTxt -match 'folded_block:\s*>' -and $richAfterOffTxt -match 'other-ext' -and $richAfterOffTxt -match 'other-analyzer' -and $richAfterOffTxt -match 'custom-ext' -and $richAfterOffTxt -match 'before_specify:\s*\[\]\s*# keep empty' -and $richAfterOffTxt -match 'ext-alpha') "AUD-006: rich hooks off preserves comments, blank lines, ---, |/>, unrelated hooks, empty arrays, and top-level keys"
 
-    # 1e. Partial, disabled, skipped_by_condition, single-mapping status, and INVALID_EXTENSIONS_YAML
+    # 1e. Partial, YAML 1.1 booleans (enabled: no / off -> disabled, AUD-006), skipped_by_condition, single-mapping status, and INVALID_EXTENSIONS_YAML
     $partHooksDir = Join-Path $TempRoot 'hooks_partial'
     [void][System.IO.Directory]::CreateDirectory((Join-Path $partHooksDir '.specify'))
     $partExtPath = Join-Path $partHooksDir '.specify\extensions.yml'
     $partYaml = @(
         'hooks:'
-        '  after_clarify:'
+        '  before_plan:'
+        '    extension: speckit-graph'
+        '    command: speckit.graph'
+        '    enabled: yes'
+        '    optional: no'
+        '    condition: null'
+        '  after_tasks:'
+        '    - extension: speckit-graph'
+        '      command: speckit.graph'
+        '      enabled: no'
+        '  after_converge:'
+        '    - extension: speckit-graph'
+        '      command: speckit.graph'
+        '      enabled: off'
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($partExtPath, $partYaml + "`n", $Utf8NoBom)
+    $partStatus = Invoke-SpecKitGraphHooks -RepoRoot $partHooksDir -Action 'status'
+    Assert-Equal $partStatus.overall_state 'partial' "AUD-006(R1): mixed yes/no/off -> overall_state=partial"
+    Assert-Equal $partStatus.managed_hooks.before_plan.effective_status 'active' "AUD-006(R1): enabled:yes single-mapping before_plan -> active"
+    Assert-True ($partStatus.managed_hooks.before_plan.enabled -and (-not $partStatus.managed_hooks.before_plan.optional)) "AUD-006(R1): enabled:yes -> true, optional:no -> false"
+    Assert-Equal $partStatus.managed_hooks.after_tasks.effective_status 'disabled' "AUD-006(R1): enabled:no -> disabled"
+    Assert-Equal $partStatus.managed_hooks.after_converge.effective_status 'disabled' "AUD-006(R1): enabled:off -> disabled"
+
+    $condYaml = @(
+        'hooks:'
+        '  before_plan:'
         '    extension: speckit-graph'
         '    command: speckit.graph'
         '    enabled: true'
         '    condition: null'
-        '  before_analyze:'
+        '  after_tasks:'
         '    - extension: speckit-graph'
         '      command: speckit.graph'
         '      enabled: false'
@@ -2330,16 +3016,16 @@ assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
         '      enabled: true'
         '      condition: "env.CI == 1"'
     ) -join "`n"
-    [System.IO.File]::WriteAllText($partExtPath, $partYaml + "`n", $Utf8NoBom)
-    $partStatus = Invoke-SpecKitGraphHooks -RepoRoot $partHooksDir -Action 'status'
-    Assert-Equal $partStatus.overall_state 'partial' "v1.6.1(R1): mixed active/disabled/condition -> overall_state=partial"
-    Assert-Equal $partStatus.managed_hooks.after_clarify.effective_status 'active' "v1.6.1(R1): single-mapping after_clarify -> active"
-    Assert-Equal $partStatus.managed_hooks.before_analyze.effective_status 'disabled' "v1.6.1(R1): enabled:false -> disabled"
-    Assert-Equal $partStatus.managed_hooks.after_converge.effective_status 'skipped_by_condition' "v1.6.1(R1): non-empty condition -> skipped_by_condition"
+    [System.IO.File]::WriteAllText($partExtPath, $condYaml + "`n", $Utf8NoBom)
+    $condStatus = Invoke-SpecKitGraphHooks -RepoRoot $partHooksDir -Action 'status'
+    Assert-Equal $condStatus.overall_state 'partial' "v1.6.2(R1): mixed active/disabled/condition -> overall_state=partial"
+    Assert-Equal $condStatus.managed_hooks.before_plan.effective_status 'active' "v1.6.2(R1): single-mapping before_plan -> active"
+    Assert-Equal $condStatus.managed_hooks.after_tasks.effective_status 'disabled' "v1.6.2(R1): enabled:false -> disabled"
+    Assert-Equal $condStatus.managed_hooks.after_converge.effective_status 'skipped_by_condition' "v1.6.2(R1): non-empty condition -> skipped_by_condition"
 
     foreach ($badYaml in @(
-        "`thooks:`n  after_clarify: []`n",
-        "hooks:`n  after_clarify: `"unclosed`n",
+        "`thooks:`n  before_plan: []`n",
+        "hooks:`n  before_plan: `"unclosed`n",
         "- item1`n- item2`n"
     )) {
         [System.IO.File]::WriteAllText($partExtPath, $badYaml, $Utf8NoBom)
@@ -2349,16 +3035,17 @@ assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
             try {
                 Invoke-SpecKitGraphHooks -RepoRoot $partHooksDir -Action $act | Out-Null
             } catch { $threwInvalidYaml = ($_.Exception.Message -match 'INVALID_EXTENSIONS_YAML') }
-            Assert-True $threwInvalidYaml "v1.6.1(R1): invalid YAML throws INVALID_EXTENSIONS_YAML on $act"
+            Assert-True $threwInvalidYaml "v1.6.2(R1): invalid YAML throws INVALID_EXTENSIONS_YAML on $act"
         }
-        Assert-Equal (Get-FileSha256Lower -LiteralPath $partExtPath) $badShaBefore "v1.6.1(R1): invalid YAML never clobbers extensions.yml"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $partExtPath) $badShaBefore "v1.6.2(R1): invalid YAML never clobbers extensions.yml"
     }
 
     # R1 PS1 vs Bash (Python 3 + Node.js) parity for hooks on | status | off
     $allGraphBashBlocks = @($graphBashBlocks | Where-Object { $_ -match 'speckit_graph_hooks\(\)' -or $_ -match 'speckit_graph_local_scout\(\)' })
-    Assert-True ($allGraphBashBlocks.Count -ge 1) "v1.6.1(R1): found bash hooks helper block in graph-protocol.md"
-    $hooksParBashScript = Join-Path $TempRoot 'run_hooks_parity.sh'
-    $hooksParBody = @'
+    Assert-True ($allGraphBashBlocks.Count -ge 1) "v1.6.2(R1): found bash hooks helper block in graph-protocol.md"
+    if ($useBash) {
+        $hooksParBashScript = Join-Path $TempRoot 'run_hooks_parity.sh'
+        $hooksParBody = @'
 #!/usr/bin/env bash
 set -euo pipefail
 '@ + "`n" + ($allGraphBashBlocks -join "`n") + @'
@@ -2379,38 +3066,39 @@ YML_ON_PATH="$(cygpath -w "$HK_DIR/.specify/extensions.on.yml" 2>/dev/null || pr
 YML_OFF_PATH="$(cygpath -w "$HK_DIR/.specify/extensions.yml" 2>/dev/null || printf '%s' "$HK_DIR/.specify/extensions.yml")"
 node -e 'const fs=require("fs"); console.log(JSON.stringify({s0:JSON.parse(process.argv[1]),on1:JSON.parse(process.argv[2]),ymlOn:fs.readFileSync(process.argv[3],"utf8"),s1:JSON.parse(process.argv[4]),off1:JSON.parse(process.argv[5]),ymlOff:fs.readFileSync(process.argv[6],"utf8"),s2:JSON.parse(process.argv[7])}));' "$S0" "$ON1" "$YML_ON_PATH" "$S1" "$OFF1" "$YML_OFF_PATH" "$S2"
 '@
-    [System.IO.File]::WriteAllText($hooksParBashScript, ($hooksParBody -replace "`r`n", "`n"), $Utf8NoBom)
-    $hooksParBashUnix = (& $gitBash -lc "cygpath -u '$($hooksParBashScript -replace "'", "'\''")'").Trim()
+        [System.IO.File]::WriteAllText($hooksParBashScript, ($hooksParBody -replace "`r`n", "`n"), $Utf8NoBom)
+        $hooksParBashUnix = ConvertTo-BashPath -HostPath $hooksParBashScript -BashExe $gitBash
 
-    $hkParPsDir = Join-Path $TempRoot 'hk_par_ps[v1.6.1]'
-    [void][System.IO.Directory]::CreateDirectory($hkParPsDir)
-    $psHkS0 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'status'
-    $psHkOn1 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'on'
-    $psYmlOn = [System.IO.File]::ReadAllText((Join-Path $hkParPsDir '.specify\extensions.yml'), $Utf8NoBom)
-    $psHkS1 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'status'
-    $psHkOff1 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'off'
-    $psYmlOff = [System.IO.File]::ReadAllText((Join-Path $hkParPsDir '.specify\extensions.yml'), $Utf8NoBom)
-    $psHkS2 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'status'
-    $psHkPayloadFile = Join-Path $TempRoot 'ps_hooks_par.json'
-    [System.IO.File]::WriteAllText($psHkPayloadFile, (([ordered]@{ s0 = $psHkS0; on1 = $psHkOn1; ymlOn = $psYmlOn; s1 = $psHkS1; off1 = $psHkOff1; ymlOff = $psYmlOff; s2 = $psHkS2 } | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"), $Utf8NoBom)
+        $hkParPsDir = Join-Path $TempRoot 'hk_par_ps[v1.6.2]'
+        [void][System.IO.Directory]::CreateDirectory($hkParPsDir)
+        $psHkS0 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'status'
+        $psHkOn1 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'on'
+        $psYmlOn = [System.IO.File]::ReadAllText((Join-Path $hkParPsDir '.specify\extensions.yml'), $Utf8NoBom)
+        $psHkS1 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'status'
+        $psHkOff1 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'off'
+        $psYmlOff = [System.IO.File]::ReadAllText((Join-Path $hkParPsDir '.specify\extensions.yml'), $Utf8NoBom)
+        $psHkS2 = Invoke-SpecKitGraphHooks -RepoRoot $hkParPsDir -Action 'status'
+        $psHkPayloadFile = Join-Path $TempRoot 'ps_hooks_par.json'
+        [System.IO.File]::WriteAllText($psHkPayloadFile, (([ordered]@{ s0 = $psHkS0; on1 = $psHkOn1; ymlOn = $psYmlOn; s1 = $psHkS1; off1 = $psHkOff1; ymlOff = $psYmlOff; s2 = $psHkS2 } | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"), $Utf8NoBom)
 
-    $hkCmpJs = Join-Path $TempRoot 'cmp_hooks_par.js'
-    [System.IO.File]::WriteAllText($hkCmpJs, @'
+        $hkCmpJs = Join-Path $TempRoot 'cmp_hooks_par.js'
+        [System.IO.File]::WriteAllText($hkCmpJs, @'
 const assert = require("assert");
 const fs = require("fs");
 const a = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const b = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 assert.deepStrictEqual(a, b);
 '@ + "`n", $Utf8NoBom)
-    foreach ($hkRt in @('python', 'node')) {
-        $hkParBashDir = Join-Path $TempRoot "hk_par_${hkRt}[v1.6.1]"
-        [void][System.IO.Directory]::CreateDirectory($hkParBashDir)
-        $hkParBashUnixDir = (& $gitBash -lc "cygpath -u '$($hkParBashDir -replace "'", "'\''")'").Trim()
-        $bashHkOut = ((& $gitBash -lc "'$hooksParBashUnix' '$hkParBashUnixDir' '$hkRt'") -join "`n")
-        $bashHkPayloadFile = Join-Path $TempRoot "bash_hooks_par_$hkRt.json"
-        [System.IO.File]::WriteAllText($bashHkPayloadFile, ($bashHkOut -replace "`r`n", "`n"), $Utf8NoBom)
-        & node $hkCmpJs $psHkPayloadFile $bashHkPayloadFile
-        Assert-True ($LASTEXITCODE -eq 0) "v1.6.1(R1-Parity-$hkRt): PS1 and Bash hooks JSON and YAML match 100%"
+        foreach ($hkRt in @('python', 'node')) {
+            $hkParBashDir = Join-Path $TempRoot "hk_par_${hkRt}[v1.6.2]"
+            [void][System.IO.Directory]::CreateDirectory($hkParBashDir)
+            $hkParBashUnixDir = ConvertTo-BashPath -HostPath $hkParBashDir -BashExe $gitBash
+            $bashHkOut = ((& $gitBash -lc "'$hooksParBashUnix' '$hkParBashUnixDir' '$hkRt'") -join "`n")
+            $bashHkPayloadFile = Join-Path $TempRoot "bash_hooks_par_$hkRt.json"
+            [System.IO.File]::WriteAllText($bashHkPayloadFile, ($bashHkOut -replace "`r`n", "`n"), $Utf8NoBom)
+            & node $hkCmpJs $psHkPayloadFile $bashHkPayloadFile
+            Assert-True ($LASTEXITCODE -eq 0) "v1.6.2(R1-Parity-$hkRt): PS1 and Bash hooks JSON and YAML match 100%"
+        }
     }
 
     # R2 Contract checks in skills/speckit-autoloop/SKILL.md & autoloop-protocol.md
@@ -2588,19 +3276,20 @@ assert.deepStrictEqual(a, b);
     # Initialize-AutoloopState -Graph & Step-AutoloopState preservation
     $stGraphPath = Join-Path $TempRoot 'autoloop_graph_state.json'
     $stGInit = Initialize-AutoloopState -StatePath $stGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md' -ImplMode 'team' -MaxIterations 5 -Graph
-    Assert-Equal $stGInit.version '1.6.1' "v1.6.1(R2-State): Initialize-AutoloopState -Graph version=1.6.1"
-    Assert-True ([bool]$stGInit.graph_enabled) "v1.6.1(R2-State): Initialize-AutoloopState -Graph sets graph_enabled=true"
-    Assert-Equal (Step-AutoloopState -StatePath $stGraphPath -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-1|k1')) 'continue' "v1.6.1(R2-State): Step-AutoloopState continues"
+    Assert-Equal $stGInit.version '1.6.2' "v1.6.2(R2-State): Initialize-AutoloopState -Graph version=1.6.2"
+    Assert-True ([bool]$stGInit.graph_enabled) "v1.6.2(R2-State): Initialize-AutoloopState -Graph sets graph_enabled=true"
+    Assert-Equal (Step-AutoloopState -StatePath $stGraphPath -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-1|k1')) 'continue' "v1.6.2(R2-State): Step-AutoloopState continues"
     $stGResumed = Initialize-AutoloopState -StatePath $stGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md' -ImplMode 'team' -MaxIterations 5
-    Assert-True ([bool]$stGResumed.graph_enabled) "v1.6.1(R2-State): resume without -Graph preserves graph_enabled=true"
+    Assert-True ([bool]$stGResumed.graph_enabled) "v1.6.2(R2-State): resume without -Graph preserves graph_enabled=true"
     $stNoGraphPath = Join-Path $TempRoot 'autoloop_nograph_state.json'
     $stNGInit = Initialize-AutoloopState -StatePath $stNoGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md'
-    Assert-True ($stNGInit.version -eq '1.6.1' -and (-not [bool]$stNGInit.graph_enabled)) "v1.6.1(R2-State): default Initialize-AutoloopState sets graph_enabled=false"
+    Assert-True ($stNGInit.version -eq '1.6.2' -and (-not [bool]$stNGInit.graph_enabled)) "v1.6.2(R2-State): default Initialize-AutoloopState sets graph_enabled=false"
 
     # R2 PS1 vs Bash (Python 3 + Node.js) parity for workspace_status + graph_impact_decision + stamp_impact_hash
-    $allAutoBashBlocks = @($autoBashBlocks | Where-Object { $_ -match 'autoloop_workspace_status\(\)' -or $_ -match 'autoloop_init_state\(\)' -or $_ -match 'autoloop_step_state\(\)' -or $_ -match 'autoloop_graph_impact_decision\(\)' -or $_ -match 'autoloop_stamp_impact_hash\(\)' })
-    $r2ParBashScript = Join-Path $TempRoot 'run_r2_parity.sh'
-    $r2ParBody = @'
+    if ($useBash) {
+        $allAutoBashBlocks = @($autoBashBlocks | Where-Object { $_ -match 'autoloop_workspace_status\(\)' -or $_ -match 'autoloop_init_state\(\)' -or $_ -match 'autoloop_step_state\(\)' -or $_ -match 'autoloop_graph_impact_decision\(\)' -or $_ -match 'autoloop_stamp_impact_hash\(\)' })
+        $r2ParBashScript = Join-Path $TempRoot 'run_r2_parity.sh'
+        $r2ParBody = @'
 #!/usr/bin/env bash
 set -euo pipefail
 '@ + "`n" + ($allAutoBashBlocks -join "`n") + @'
@@ -2619,29 +3308,29 @@ D2="$(autoloop_graph_impact_decision "specs/001-par/tasks.md" "$R2_DIR" "team" 2
 IMP_PATH="$(cygpath -w "$R2_DIR/specs/001-par/impact-report.md" 2>/dev/null || printf '%s' "$R2_DIR/specs/001-par/impact-report.md")"
 node -e 'const fs=require("fs"); console.log(JSON.stringify({ws:JSON.parse(process.argv[1]),d1:JSON.parse(process.argv[2]),d2:JSON.parse(process.argv[3]),impTxt:fs.readFileSync(process.argv[4],"utf8")}));' "$WS" "$D1" "$D2" "$IMP_PATH"
 '@
-    [System.IO.File]::WriteAllText($r2ParBashScript, ($r2ParBody -replace "`r`n", "`n"), $Utf8NoBom)
-    $r2ParBashUnix = (& $gitBash -lc "cygpath -u '$($r2ParBashScript -replace "'", "'\''")'").Trim()
+        [System.IO.File]::WriteAllText($r2ParBashScript, ($r2ParBody -replace "`r`n", "`n"), $Utf8NoBom)
+        $r2ParBashUnix = ConvertTo-BashPath -HostPath $r2ParBashScript -BashExe $gitBash
 
-    $r2ParFixDir = Join-Path $TempRoot 'r2_par_fix[v1.6.1]'
-    foreach ($sub in @('src', 'specs\001-par', 'graphify-out')) {
-        [void][System.IO.Directory]::CreateDirectory((Join-Path $r2ParFixDir $sub))
-    }
-    [System.IO.File]::WriteAllText((Join-Path $r2ParFixDir 'src\app.py'), "def p(): return 1`n", $Utf8NoBom)
-    [System.IO.File]::WriteAllText((Join-Path $r2ParFixDir 'graphify-out\graph.json'), "{}`n", $Utf8NoBom)
-    [System.IO.File]::WriteAllText((Join-Path $r2ParFixDir 'specs\001-par\tasks.md'), "## Phase 1`n- [ ] T001 [P] One`n- [ ] T002 [P] Two`n", $Utf8NoBom)
-    $parImpInit = "# Change Impact Report (001-par)`n`n## Snapshot & Scope Metadata`n`n- **Target Files**: src/app.py`n"
-    $r2ParImpPath = Join-Path $r2ParFixDir 'specs\001-par\impact-report.md'
-    [System.IO.File]::WriteAllText($r2ParImpPath, $parImpInit, $Utf8NoBom)
-    $psR2Ws = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001-par/tasks.md' -RepoRoot $r2ParFixDir
-    $psR2D1 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-par/tasks.md' -RepoRoot $r2ParFixDir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
-    Set-AutoloopImpactReportHash -ImpactReportPath $r2ParImpPath -CodeTasksSha256 $psR2D1.current_hash | Out-Null
-    $psR2D2 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-par/tasks.md' -RepoRoot $r2ParFixDir -ImplMode 'team' -CurrentIteration 2 -Status 'running'
-    $psR2ImpTxt = [System.IO.File]::ReadAllText($r2ParImpPath, $Utf8NoBom)
-    $psR2PayloadFile = Join-Path $TempRoot 'ps_r2_par.json'
-    [System.IO.File]::WriteAllText($psR2PayloadFile, (([ordered]@{ ws = $psR2Ws; d1 = $psR2D1; d2 = $psR2D2; impTxt = $psR2ImpTxt } | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"), $Utf8NoBom)
+        $r2ParFixDir = Join-Path $TempRoot 'r2_par_fix[v1.6.2]'
+        foreach ($sub in @('src', 'specs\001-par', 'graphify-out')) {
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $r2ParFixDir $sub))
+        }
+        [System.IO.File]::WriteAllText((Join-Path $r2ParFixDir 'src\app.py'), "def p(): return 1`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r2ParFixDir 'graphify-out\graph.json'), "{}`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $r2ParFixDir 'specs\001-par\tasks.md'), "## Phase 1`n- [ ] T001 [P] One`n- [ ] T002 [P] Two`n", $Utf8NoBom)
+        $parImpInit = "# Change Impact Report (001-par)`n`n## Snapshot & Scope Metadata`n`n- **Target Files**: src/app.py`n"
+        $r2ParImpPath = Join-Path $r2ParFixDir 'specs\001-par\impact-report.md'
+        [System.IO.File]::WriteAllText($r2ParImpPath, $parImpInit, $Utf8NoBom)
+        $psR2Ws = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001-par/tasks.md' -RepoRoot $r2ParFixDir
+        $psR2D1 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-par/tasks.md' -RepoRoot $r2ParFixDir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
+        Set-AutoloopImpactReportHash -ImpactReportPath $r2ParImpPath -CodeTasksSha256 $psR2D1.current_hash | Out-Null
+        $psR2D2 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-par/tasks.md' -RepoRoot $r2ParFixDir -ImplMode 'team' -CurrentIteration 2 -Status 'running'
+        $psR2ImpTxt = [System.IO.File]::ReadAllText($r2ParImpPath, $Utf8NoBom)
+        $psR2PayloadFile = Join-Path $TempRoot 'ps_r2_par.json'
+        [System.IO.File]::WriteAllText($psR2PayloadFile, (([ordered]@{ ws = $psR2Ws; d1 = $psR2D1; d2 = $psR2D2; impTxt = $psR2ImpTxt } | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"), $Utf8NoBom)
 
-    $r2CmpJs = Join-Path $TempRoot 'cmp_r2_par.js'
-    [System.IO.File]::WriteAllText($r2CmpJs, @'
+        $r2CmpJs = Join-Path $TempRoot 'cmp_r2_par.js'
+        [System.IO.File]::WriteAllText($r2CmpJs, @'
 const assert = require("assert");
 const fs = require("fs");
 const a = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
@@ -2662,39 +3351,124 @@ assert.strictEqual(a.d2.current_hash, b.d2.current_hash);
 assert.strictEqual(a.d2.recorded_hash, b.d2.recorded_hash);
 assert.strictEqual(a.impTxt, b.impTxt);
 '@ + "`n", $Utf8NoBom)
-    foreach ($r2Rt in @('python', 'node')) {
-        [System.IO.File]::WriteAllText($r2ParImpPath, $parImpInit, $Utf8NoBom)
-        $r2ParUnixDir = (& $gitBash -lc "cygpath -u '$($r2ParFixDir -replace "'", "'\''")'").Trim()
-        $bashR2Out = ((& $gitBash -lc "'$r2ParBashUnix' '$r2ParUnixDir' '$r2Rt'") -join "`n")
-        $bashR2PayloadFile = Join-Path $TempRoot "bash_r2_par_$r2Rt.json"
-        [System.IO.File]::WriteAllText($bashR2PayloadFile, ($bashR2Out -replace "`r`n", "`n"), $Utf8NoBom)
-        & node $r2CmpJs $psR2PayloadFile $bashR2PayloadFile
-        Assert-True ($LASTEXITCODE -eq 0) "v1.6.1(R2-Parity-$r2Rt): PS1 and Bash workspace_status, graph_impact_decision, and stamped impact-report.md match 100%"
+        foreach ($r2Rt in @('python', 'node')) {
+            [System.IO.File]::WriteAllText($r2ParImpPath, $parImpInit, $Utf8NoBom)
+            $r2ParUnixDir = ConvertTo-BashPath -HostPath $r2ParFixDir -BashExe $gitBash
+            $bashR2Out = ((& $gitBash -lc "'$r2ParBashUnix' '$r2ParUnixDir' '$r2Rt'") -join "`n")
+            $bashR2PayloadFile = Join-Path $TempRoot "bash_r2_par_$r2Rt.json"
+            [System.IO.File]::WriteAllText($bashR2PayloadFile, ($bashR2Out -replace "`r`n", "`n"), $Utf8NoBom)
+            & node $r2CmpJs $psR2PayloadFile $bashR2PayloadFile
+            Assert-True ($LASTEXITCODE -eq 0) "v1.6.2(R2-Parity-$r2Rt): PS1 and Bash workspace_status, graph_impact_decision, and stamped impact-report.md match 100%"
+        }
     }
 
-    # Run Git Bash suite (tests Bash R1..R5, Autoloop, BOM, v1.6.1 speckit-graph Python+Node parity, and install.sh)
-    Write-Host "=== Running Git Bash test suite (tests/verify_bash.sh) ==="
-    $bashTestUnix = (& $gitBash -lc "cygpath -u '$((Join-Path $RepoRoot 'tests\verify_bash.sh') -replace "'", "'\''")'").Trim()
-    & $gitBash -lc "'$bashTestUnix'"
-    Assert-True ($LASTEXITCODE -eq 0) "Bash verification suite failed with exit code $LASTEXITCODE"
+    # ------------------------------------------------------------------
+    # AUD-031: Static AST / Syntax Validation of Markdown Fenced PowerShell & Bash Blocks across references/*.md
+    # ------------------------------------------------------------------
+    Write-Host "=== [PS1] AUD-031: Static AST/syntax validation of fenced PowerShell & Bash blocks in references/*.md ==="
+    $refMdFiles = @(
+        Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'skills') -Recurse -Filter '*.md' -File | Where-Object { $_.Directory.Name -eq 'references' }
+        Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'addons') -Recurse -Filter '*.md' -File | Where-Object { $_.Directory.Name -eq 'references' }
+    )
+    $psBlockCount = 0
+    $bashBlockCount = 0
+    foreach ($rmf in $refMdFiles) {
+        $rmfTxt = [System.IO.File]::ReadAllText($rmf.FullName, $Utf8NoBom)
+        $psMatches = [regex]::Matches($rmfTxt, '(?ms)^([ \t]*)```powershell\r?\n(.*?)^\1```[ \t]*\r?$')
+        $pIdx = 0
+        foreach ($pm in $psMatches) {
+            $pIdx++
+            $psBlockCount++
+            $indent = $pm.Groups[1].Value
+            $code = $pm.Groups[2].Value
+            if ($indent.Length -gt 0) {
+                $code = [regex]::Replace($code, "(?m)^$([regex]::Escape($indent))", '')
+            }
+            $astTokens = $null
+            $astErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$astTokens, [ref]$astErrors)
+            Assert-Equal $astErrors.Count 0 "AUD-031(AST): $($rmf.Name) PowerShell block #$pIdx has parse errors: $(($astErrors | ForEach-Object { $_.Message }) -join '; ')"
+        }
+        if ($useBash) {
+            $shMatches = [regex]::Matches($rmfTxt, '(?ms)^([ \t]*)```bash\r?\n(.*?)^\1```[ \t]*\r?$')
+            $sIdx = 0
+            foreach ($sm in $shMatches) {
+                $sIdx++
+                $bashBlockCount++
+                $indent = $sm.Groups[1].Value
+                $code = $sm.Groups[2].Value
+                if ($indent.Length -gt 0) {
+                    $code = [regex]::Replace($code, "(?m)^$([regex]::Escape($indent))", '')
+                }
+                $tmpSh = Join-Path $TempRoot ("ast_${sIdx}_" + [guid]::NewGuid().ToString('N') + '.sh')
+                [System.IO.File]::WriteAllText($tmpSh, ($code -replace "`r`n", "`n"), $Utf8NoBom)
+                $tmpShUnix = ConvertTo-BashPath -HostPath $tmpSh -BashExe $gitBash
+                & $gitBash -n $tmpShUnix
+                Assert-True ($LASTEXITCODE -eq 0) "AUD-031(bash -n): $($rmf.Name) Bash block #$sIdx failed syntax check"
+            }
+        }
+    }
+    Assert-True ($psBlockCount -ge 10) "AUD-031(AST): expected >= 10 fenced PowerShell blocks across references/*.md (checked $psBlockCount)"
+    if ($useBash) {
+        Assert-True ($bashBlockCount -ge 10) "AUD-031(bash -n): expected >= 10 fenced Bash blocks across references/*.md (checked $bashBlockCount)"
+    }
 
-    # Validate repo root, addons/speckit-graph, temp speckit-bridge, and temp speckit-graph via agy.EXE --strict
-    $agyExe = 'C:\Users\ViDQ\AppData\Local\agy\bin\agy.EXE'
-    Assert-True (Test-Path -LiteralPath $agyExe) "agy.EXE not found at $agyExe"
-    & $agyExe plugin validate --strict $RepoRoot
-    Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on repo root"
-    & $agyExe plugin validate --strict (Join-Path $RepoRoot 'addons\speckit-graph')
-    Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on addons\speckit-graph"
-    & $agyExe plugin validate --strict (Join-Path $psInstAddon 'plugins\speckit-bridge')
-    Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp speckit-bridge"
-    & $agyExe plugin validate --strict (Join-Path $gInstBase 'cfg[v1.6]\plugins\speckit-graph')
-    Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp speckit-graph"
-    & $agyExe plugin validate --strict (Join-Path $spBrDir 'my cfg[v1.6]\plugins\speckit-graph')
-    Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on space+bracket speckit-graph"
-    & $agyExe plugin validate --strict (Join-Path $tempHomeCfg 'plugins\speckit-graph')
-    Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp HOME speckit-graph"
+    # ------------------------------------------------------------------
+    # AUD-031: Optional Live graphify CLI Smoke Test (graceful skip when absent)
+    # ------------------------------------------------------------------
+    $graphifyCmd = Get-Command graphify -ErrorAction SilentlyContinue
+    if ($null -ne $graphifyCmd) {
+        Write-Host "=== [PS1] AUD-031: Optional live graphify CLI smoke test ($($graphifyCmd.Source)) ==="
+        $gLiveDir = Join-Path $TempRoot 'graphify_live_smoke'
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $gLiveDir 'src'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $gLiveDir 'specs\001-live'))
+        [System.IO.File]::WriteAllText((Join-Path $gLiveDir 'src\math_util.py'), "def add(a, b):`n    return a + b`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $gLiveDir 'src\app.py'), "from math_util import add`ndef run():`n    return add(1, 2)`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $gLiveDir 'specs\001-live\tasks.md'), "## Phase 1`n- [ ] T001 Update ``src/math_util.py```n", $Utf8NoBom)
+        Push-Location -LiteralPath $gLiveDir
+        try {
+            & $graphifyCmd.Source extract . --code-only | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "AUD-031(graphify live): graphify extract . --code-only succeeded"
+            $liveGraphJson = Join-Path $gLiveDir 'graphify-out\graph.json'
+            Assert-True (Test-Path -LiteralPath $liveGraphJson -PathType Leaf) "AUD-031(graphify live): graphify-out/graph.json generated"
+            $liveScout = Invoke-SpecKitGraphLocalScout -GraphPath $liveGraphJson -RepoRoot $gLiveDir -Query 'add math'
+            Assert-True ($liveScout.backend -eq 'local_graph_json' -and $liveScout.code_node_count -ge 2) "AUD-031(graphify live): local_scout parsed live graphify AST (code_node_count=$($liveScout.code_node_count))"
+            $liveImpact = Invoke-SpecKitGraphLocalImpact -GraphPath $liveGraphJson -TasksPath 'specs/001-live/tasks.md' -RepoRoot $gLiveDir
+            Assert-True ($liveImpact.target_files -contains 'src/math_util.py') "AUD-031(graphify live): local_impact resolved target src/math_util.py against live graph.json"
+        } finally { Pop-Location }
+    } else {
+        Write-Host "[INFO] Skipping live graphify CLI smoke test (graphify not on PATH)."
+    }
 
-    Write-Host "`nALL SPECKIT PLUS v1.6.1 VERIFICATION CHECKS PASSED!"
+    # Run Git Bash suite (honoring -SkipBash and dynamic Git Bash discovery, AUD-009)
+    if ($useBash) {
+        Write-Host "=== Running Git Bash test suite (tests/verify_bash.sh) ==="
+        $bashTestUnix = ConvertTo-BashPath -HostPath (Join-Path $RepoRoot 'tests\verify_bash.sh') -BashExe $gitBash
+        & $gitBash -lc "'$bashTestUnix'"
+        Assert-True ($LASTEXITCODE -eq 0) "Bash verification suite failed with exit code $LASTEXITCODE"
+    }
+
+    # Validate repo root, addons/speckit-graph, temp speckit-bridge, and temp speckit-graph via dynamic agy CLI (AUD-009)
+    $agyExe = Resolve-AgyCliPath -ExplicitPath $AgyPath
+    if (-not [string]::IsNullOrWhiteSpace($agyExe)) {
+        Write-Host "=== Running agy plugin validate --strict ($agyExe) ==="
+        & $agyExe plugin validate --strict $RepoRoot
+        Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on repo root"
+        & $agyExe plugin validate --strict (Join-Path $RepoRoot 'addons\speckit-graph')
+        Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on addons\speckit-graph"
+        & $agyExe plugin validate --strict (Join-Path $psInstAddon 'plugins\speckit-bridge')
+        Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp speckit-bridge"
+        & $agyExe plugin validate --strict (Join-Path $gInstBase 'cfg[v1.6]\plugins\speckit-graph')
+        Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp speckit-graph"
+        & $agyExe plugin validate --strict (Join-Path $spBrDir 'my cfg[v1.6]\plugins\speckit-graph')
+        Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on space+bracket speckit-graph"
+        & $agyExe plugin validate --strict (Join-Path $tempHomeCfg 'plugins\speckit-graph')
+        Assert-True ($LASTEXITCODE -eq 0) "agy plugin validate --strict failed on temp HOME speckit-graph"
+    } else {
+        Write-Host "[WARN] Skipping agy validate (agy CLI not found)"
+    }
+
+    Write-Host "`nALL SPECKIT PLUS v1.6.2 VERIFICATION CHECKS PASSED!"
 } finally {
     Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

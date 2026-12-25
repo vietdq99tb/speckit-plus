@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.1"
+  version: "1.6.2"
 ---
 
 ## User Input
@@ -33,7 +33,7 @@ Act as a grounded **Thought Partner & Socratic Interviewer** between the user's 
    - Read `.specify/memory/constitution.md` if present (skip silently if absent or unfilled template).
    - Read `.specify/feature.json` if present to see if an active feature (`specs/<feature>/spec.md`, `plan.md`, `discussion.md`) is already in progress.
    - Check `.specify/discussions/index.json` and `.specify/discussions/latest.md` if continuing a prior discussion.
-   - Read optional `<FEATURE_DIR>/graph-context.md` or `.specify/discussions/graph-context-latest.md` if present for codebase touchpoint and Reuse Map context (skip silently if absent).
+   - Read optional `<FEATURE_DIR>/graph-context.md` — or `.specify/discussions/graph-context-latest.md` **only when `Bound Feature: Unbound` and `Feature / Topic` matches the current topic** — if present for codebase touchpoint and Reuse Map context (skip silently if absent or bound to another feature).
 2. **Check for extension hooks (before discussion)**:
    - Check if `.specify/extensions.yml` exists in the project root.
    - If it exists, read it and look for entries under the `hooks.before_discuss` key.
@@ -74,7 +74,7 @@ Act as a grounded **Thought Partner & Socratic Interviewer** between the user's 
 
 1. If `$ARGUMENTS` is empty and no problem statement was given in the conversation, ask the user concisely what problem, feature idea, or design question they want to discuss.
 2. Perform a targeted read-only scan of the workspace (if a project exists):
-   - Identify tech stack, relevant modules/files, existing data models, and integration touchpoints related to the topic (incorporating any optional Reuse Map / touchpoints from `<FEATURE_DIR>/graph-context.md` or unbound `.specify/discussions/graph-context-latest.md` while keeping `constitution.md` and live source files authoritative).
+   - Identify tech stack, relevant modules/files, existing data models, and integration touchpoints related to the topic (incorporating any optional Reuse Map / touchpoints from `<FEATURE_DIR>/graph-context.md`, or `.specify/discussions/graph-context-latest.md` only when `Bound Feature: Unbound` and topic matches, while keeping `constitution.md` and live source files authoritative).
    - Determine whether this discussion is for a **new feature** (`feature_directory: null`) or **refining an existing active feature** in `specs/<dir>/` (from `.specify/feature.json` or explicit user reference).
 
 ### Phase 2: Iterative Socratic Dialogue (`Agent <-> User`)
@@ -105,7 +105,7 @@ Once aligned:
 
 1. **Ensure `.specify/` structure exists (Cross-Platform Auto-Bootstrap)**:
    - If `.specify/` does not exist in the project root (and a project workspace is active), bootstrap Spec Kit using the shell/runtime matching the host OS (and `--integration` matching your agent if `specify` CLI is installed, defaulting to `agy`; if `specify` is not installed, simply create `.specify/discussions/` directly):
-     - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
+     - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.1)**:
        ```powershell
        $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
        ```
@@ -125,7 +125,7 @@ Once aligned:
      - `.specify/discussions/latest.md` (latest brief convenience pointer)
    - **If this discussion refines an ALREADY EXISTING feature directory** `<FEATURE_DIR>` (e.g. `specs/002-checkout` before `/speckit-plan`):
      - Also write the brief to `<FEATURE_DIR>/discussion.md` and set `"feature_directory": "<FEATURE_DIR>"` in this brief's `.specify/discussions/index.json` entry (store only `"feature_directory"` in `.specify/feature.json`; never write brief paths into `.specify/feature.json`).
-   - **Update `.specify/discussions/index.json`** (create if absent, preserving prior entries):
+   - **Update `.specify/discussions/index.json`** (create if absent, preserving prior entries; if an existing `index.json` is malformed JSON, warn the user and back it up to `.specify/discussions/index.json.corrupt` instead of silently discarding prior entries):
      ```json
      {
        "latest": ".specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md",

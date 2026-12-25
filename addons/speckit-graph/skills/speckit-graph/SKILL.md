@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1, macOS/Li
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.1"
+  version: "1.6.2"
 ---
 
 ## User Input
@@ -23,8 +23,8 @@ You **MUST** consider `$ARGUMENTS` before proceeding. Always respond in the user
 | `scout` \| `impact` \| `sync` | Optional 1st keyword | Explicit execution mode. When omitted, resolve deterministically via **Smart Auto-Select** (`Resolve-SpecKitGraphMode` / `speckit_graph_resolve_mode`) or **Hook-Event Mode Routing** when triggered by `.specify/extensions.yml`. |
 | `hooks <on \| off \| status>` | Project-level | Manage Spec Kit `v1.5.0` `.specify/extensions.yml` hooks (`on`/`off`/`status`) without requiring `<FEATURE_DIR>`, MCP, or CLI; skips `before_graph`/`after_graph` hooks. Invalid sub-action fails with `INVALID_GRAPH_HOOK_ACTION`. |
 | `--apply` | `impact` only | Opt-in **Append-Only** `tasks.md` remediation task write after **SpecKit Plus Bridge Rule 3** open `- [ ]` deduplication. Without `--apply`, `tasks.md` stays **0-byte Read-Only** unless the user explicitly confirms interactive application. |
-| `--feature-dir <path>` | All modes | Explicit feature directory override. When omitted, resolve via `.specify/scripts/{powershell,bash,python}/check-prerequisites.*` (`-PathsOnly` / `--paths-only`), `.specify/feature.json` (`"feature_directory"`), current `NNN-*` Git branch under `specs/`, or latest `specs/<NNN-*>` folder. |
-| `--graph-path <path>` | Local backend | Explicit path to `graph.json`. Defaults to `$GRAPHIFY_OUT/graph.json` when `GRAPHIFY_OUT` is non-empty and not `.` or `..`, else `<REPO_ROOT>/graphify-out/graph.json`. |
+| `--feature-dir <path>` | All modes | Explicit feature dir override. When omitted, run `.specify/scripts/powershell/check-prerequisites.ps1`, `.specify/scripts/bash/check-prerequisites.sh`, or `.specify/scripts/python/check_prerequisites.py` with `SPECIFY_FEATURE_NO_PERSIST=1` (`-PathsOnly`/`--paths-only`), else check `.specify/feature.json` (`"feature_directory"`), current `NNN-*` Git branch, or latest `specs/<NNN-*>`. |
+| `--graph-path <path>` | Local backend | Explicit `graph.json` path via `Resolve-SpecKitGraphPath` / `speckit_graph_resolve_path`. Defaults to `$GRAPHIFY_OUT/graph.json` when strictly inside `<REPO_ROOT>`, else `<REPO_ROOT>/graphify-out/graph.json`; dirs/`<REPO_ROOT>` fail with `INVALID_GRAPH_PATH`. |
 | `<question / paths / symbols>` | `scout`, `impact` | Free-text discovery query or target file/symbol hints forwarded to Hosted Graphify MCP tools or local `graph.json` helpers. |
 
 ---
@@ -53,17 +53,17 @@ Inspect the resolved `<FEATURE_DIR>` using `Resolve-SpecKitGraphMode` (PowerShel
 
 When the 1st arg is `hooks`, resolve `<REPO_ROOT>` and run `Invoke-SpecKitGraphHooks` (PS1) or `speckit_graph_hooks` (Bash) in [references/graph-protocol.md](./references/graph-protocol.md):
 
-- **`hooks on`**: Idempotently upserts `after_clarify`, `before_analyze`, and `after_converge` in `.specify/extensions.yml` (`extension: speckit-graph`, `command: speckit.graph`, `enabled: true`, `optional: false`, `priority: 10`, `condition: null`), preserving unrelated keys/hooks.
-- **`hooks off`**: Selectively removes only `speckit-graph` entries (`extension == "speckit-graph"` or `command == "speckit.graph"`) without creating absent files or altering unrelated hooks/empty arrays.
-- **`hooks status`**: Strictly Read-Only; reports `overall_state` (`on`/`off`/`partial`), per-hook `effective_status` (`active`/`missing`/`disabled`/`skipped_by_condition`), and `unrelated_hook_count`. Invalid YAML fails with `INVALID_EXTENSIONS_YAML`.
+- **`hooks on`**: Upserts `before_plan`, `after_tasks`, and `after_converge` (`extension: speckit-graph`, `command: speckit.graph`, `enabled: true`, `optional: false`, `priority: 10`, `condition: null`) via comment-preserving surgery, auto-migrating (removing) legacy `speckit-graph` entries from other events (e.g., `after_clarify`, `before_analyze`) while preserving comments and unrelated keys/hooks verbatim.
+- **`hooks off`**: Removes `speckit-graph` entries (`extension == "speckit-graph"` or `command == "speckit.graph"`) across all events via comment-preserving surgery (`hooks: {}` if empty), without creating absent files or altering comments/unrelated hooks/empty arrays.
+- **`hooks status`**: Strictly Read-Only; reports `overall_state` (`on`/`off`/`partial` — `partial` if other `speckit-graph` entries exist or any managed event is missing/disabled/conditional), per-hook `effective_status` (`active`/`missing`/`disabled`/`skipped_by_condition`), and `unrelated_hook_count`. Invalid YAML fails with `INVALID_EXTENSIONS_YAML`.
 
 ### Hook-Event Mode Routing (`command: speckit.graph`)
 
 When invoked via `.specify/extensions.yml` (empty `$ARGUMENTS`), route by triggering event before Smart Auto-Select:
 
-- **`hooks.after_clarify`** -> **`scout`** (`<FEATURE_DIR>/graph-context.md`), even if `plan.md` exists; never run `impact`/`sync`.
-- **`hooks.before_analyze`** -> **`impact`** (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only, never `--apply`); never run `sync`.
-- **`hooks.after_converge`** -> **`sync`** **ONLY** when convergence outcome is `converged` (`✅ Converged`, never `tasks_appended` or `open_tasks_pending`), `.specify/.autoloop-state.json` for `<FEATURE_DIR>` is NOT active (`running`/`awaiting_confirmation`), AND `Resolve-SpecKitGraphMode` / `speckit_graph_resolve_mode` returns `'sync'` (`0` open `- [ ]` and `>= 1` `[x]`/`[X]`). Otherwise, **MUST NOT** trigger `impact` or `sync` — emit `[speckit-graph] Skipping after_converge sync: convergence not finalized yet.` and exit `0`.
+- **`hooks.before_plan`** (legacy **`hooks.after_clarify`**) -> **`scout`** (`<FEATURE_DIR>/graph-context.md`), even if `plan.md` exists; never run `impact`/`sync`.
+- **`hooks.after_tasks`** (legacy **`hooks.before_analyze`**) -> **`impact`** (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only, never `--apply`, stamping `<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->` so `/speckit-autoloop` hits cache); never run `sync`.
+- **`hooks.after_converge`** -> **`sync`** **ONLY** when outcome is `converged` (`✅ Converged`, never `tasks_appended`/`open_tasks_pending`), `.specify/.autoloop-state.json` for `<FEATURE_DIR>` is NOT active (`running`/`awaiting_confirmation`), AND `Resolve-SpecKitGraphMode` / `speckit_graph_resolve_mode` returns `'sync'` (`0` open `- [ ]`, `>= 1` `[x]`/`[X]`). Else **MUST NOT** trigger `impact`/`sync` — emit `[speckit-graph] Skipping after_converge sync: convergence not finalized yet.` and exit `0`.
 
 ---
 
@@ -72,28 +72,15 @@ When invoked via `.specify/extensions.yml` (empty `$ARGUMENTS`), route by trigge
 1. **Resolve `<REPO_ROOT>`, `<FEATURE_DIR>`, and `<MODE>`**:
    - Determine `<REPO_ROOT>` (`git rev-parse --show-toplevel` if inside a Git worktree, else current workspace directory).
    - If `$ARGUMENTS` starts with `hooks`, execute **Project-Level Hook Management** above and stop (skipping `before_graph` / `after_graph` hooks).
-   - Resolve `<FEATURE_DIR>` (from `--feature-dir`, Spec Kit `check-prerequisites` scripts across `.ps1`/`.sh`/`.py`, `.specify/feature.json`, `NNN-*` branch, or latest `specs/<NNN-*>`). If none exists and `<MODE>` resolves to `scout`, set `<BOUND_FEATURE> = "Unbound"` and target `.specify/discussions/graph-context-latest.md`.
+   - Resolve `<FEATURE_DIR>` via `--feature-dir`, `.specify/scripts/powershell/check-prerequisites.ps1`, `.specify/scripts/bash/check-prerequisites.sh`, or `.specify/scripts/python/check_prerequisites.py` (`SPECIFY_FEATURE_NO_PERSIST=1`), `.specify/feature.json`, `NNN-*` branch, or latest `specs/<NNN-*>`. If none exists and `<MODE>` is `scout`, set `<BOUND_FEATURE> = "Unbound"` and write `.specify/discussions/graph-context-latest.md`.
    - Resolve `<MODE>` (`scout`, `impact`, or `sync`) via explicit keyword, **Hook-Event Mode Routing**, or Smart Auto-Select.
 
-2. **Check Pre-Execution Hooks (`hooks.before_graph` & `hooks.before_graph_<mode>`)**:
-   - If `.specify/extensions.yml` exists in `<REPO_ROOT>`, read `hooks.before_graph` followed by `hooks.before_graph_<mode>` (`before_graph_scout`, `before_graph_impact`, or `before_graph_sync`), deduplicated in order.
-   - Enforce Spec Kit `v1.5.0` hook rules:
-     - If `.specify/extensions.yml` is invalid/unparseable YAML, **do not skip silently**: report the parser error to the user and state that no hooks (including mandatory `optional: false` hooks) were checked, then continue.
-     - Filter out entries with `enabled: false` (hooks without `enabled` default to enabled).
-     - Do **not** evaluate non-empty `condition` expressions: execute hooks only when `condition` is absent/null/empty; skip hooks with non-empty `condition`.
-     - Convert `.` to `-` in hook command names (e.g., `speckit.git.commit` -> `/speckit-git-commit`).
-     - For **mandatory hooks (`optional: false`)**, emit:
-       ```text
-       ## Extension Hooks
-
-       **Automatic Pre-Hook**: {extension}
-       Executing: `/{command}`
-       EXECUTE_COMMAND: {command}
-
-       Wait for the result of the hook command before proceeding.
-       ```
-       Then **actually invoke** `/{command}` and wait for completion before continuing.
-     - For **optional hooks (`optional: true`)**, display the standard `Optional Pre-Hook` prompt block (`Command`, `Description`, `Prompt`, `To execute`).
+2. **Pre-Execution Hooks (`hooks.before_graph` & `hooks.before_graph_<mode>`)**:
+   - If `.specify/extensions.yml` exists in `<REPO_ROOT>`, read `hooks.before_graph` then `hooks.before_graph_<mode>` (`before_graph_{scout,impact,sync}`), deduplicated in order, under Spec Kit `v1.5.0` rules:
+     - On invalid YAML, **never skip silently**: report parser error and state no hooks (`optional: false` included) were checked, then continue.
+     - Skip `enabled: false` (default enabled) and non-empty `condition` (run only when absent/null/empty); map `.` -> `-` (`speckit.git.commit` -> `/speckit-git-commit`).
+     - Mandatory (`optional: false`): emit `## Extension Hooks` / `**Automatic Pre-Hook**: {extension}` / ``Executing: `/{command}` `` / `EXECUTE_COMMAND: {command}` / `Wait for the result of the hook command before proceeding.`, then invoke `/{command}` and wait.
+     - Optional (`optional: true`): display `Optional Pre-Hook` (`Command`, `Description`, `Prompt`, `To execute`).
 
 ---
 
@@ -103,19 +90,19 @@ Consult [references/graph-protocol.md](./references/graph-protocol.md) for full 
 
 ### Priority 1 — Hosted Graphify MCP (`graphify_graphify` or `graphify`)
 
-1. Check whether Hosted Graphify MCP tools are registered in the active session (`graphify_graphify` under Antigravity's `<plugin>_<server>` namespace or `graphify` under direct MCP config).
-2. Resolve `repository_id` (`owner/name` from `git remote get-url origin` when inside a Git checkout, or via `list_repositories`).
-3. Verify readiness via `list_repositories` (and `setup_status` if empty/unready):
-   - **Workspace Selection Consent**: If the target repository lives in a different Graphify workspace, call `list_workspaces`, show available `handle` values, and **ask for explicit user consent** before calling `set_workspace({handle, make_default: false})` (pass `handle`, never display name/tenant ID, and warn that without an MCP session—or when `make_default: true`—`set_workspace` replaces the account default across sessions).
-   - **Background Indexing**: If the repository is connected in Hosted Graphify but unindexed and the user wants Hosted indexing, trigger `index_repository({repository, branch?})` once without tight-polling, and fall through to **Priority 2** immediately if a local graph/CLI is available.
-   - If Hosted MCP is absent, unauthenticated, or the repository is not connected, fall through cleanly to **Priority 2**.
+1. Check if Hosted Graphify MCP (`graphify_graphify` or `graphify`) is registered in the session.
+2. Resolve `repository_id` (`owner/name` from `git remote get-url origin` or `list_repositories`).
+3. Check readiness via `list_repositories` (and `setup_status` if empty/unready):
+   - **Workspace Consent**: If the repo is in another workspace, call `list_workspaces`, show `handle` values, and get **explicit user consent** before `set_workspace({handle, make_default: false})` (pass `handle` only; warn it replaces the account default across sessions without an MCP session or when `make_default: true`).
+   - **Background Indexing**: If connected but unindexed and requested, call `index_repository({repository, branch?})` once without tight-polling, falling through to **Priority 2** if local graph/CLI exists.
+   - If MCP is absent, unauthenticated, or repo unconnected, fall through to **Priority 2**.
 
 ### Priority 2 — Open-Source Graphify Local CLI (`graphify` / PyPI `graphifyy`) & Local `graph.json`
 
-1. Resolve `<GRAPH_PATH>` (`--graph-path`, `$GRAPHIFY_OUT/graph.json` when valid, else `<REPO_ROOT>/graphify-out/graph.json`).
-2. If `<GRAPH_PATH>` does not exist and `graphify` CLI is available on `PATH`, run `graphify extract . --code-only` from `<REPO_ROOT>` to build `graphify-out/graph.json` deterministically via AST analysis (zero LLM tokens). Note that the PyPI package name is **`graphifyy` (two `y`s)** while the executable binary is **`graphify`** (`uv tool install graphifyy`, `pipx install graphifyy`, or `python -m pip install --user graphifyy`); if neither `<GRAPH_PATH>` nor `graphify` CLI exists on `PATH`, do **not** auto-install silently — fall through to **Priority 3**.
-   - **Clean-Worktree & `.gitignore` Guard**: Inside a Git repository, test `git -C <REPO_ROOT> check-ignore -q graphify-out/`. If unignored (non-zero exit), warn the user to add `graphify-out/` to `.gitignore` before running `/speckit-team-implement` in `branch` or `worktree` isolation.
-3. Load and run the deterministic PowerShell (`pwsh` 7+ / Windows PowerShell 5.1) or Bash (`python3` -> `python` -> `node` fallback) helpers in [references/graph-protocol.md](./references/graph-protocol.md).
+1. Resolve `<GRAPH_PATH>` via `Resolve-SpecKitGraphPath` / `speckit_graph_resolve_path` (`--graph-path`, valid in-repo `$GRAPHIFY_OUT/graph.json`, else `<REPO_ROOT>/graphify-out/graph.json`).
+2. If `<GRAPH_PATH>` is absent and `graphify` is on `PATH`, run `graphify extract . --code-only` from `<REPO_ROOT>` (deterministic AST, zero LLM tokens). PyPI package is **`graphifyy` (two `y`s)**, binary **`graphify`** (`uv tool install graphifyy`, `pipx install graphifyy`, or `python -m pip install --user graphifyy`); if neither exists, do **not** auto-install silently — fall through to **Priority 3**.
+   - **Clean-Worktree & `.gitignore` Guard**: In Git, test `git -C <REPO_ROOT> check-ignore -q graphify-out/`; if unignored, warn to add `graphify-out/` to `.gitignore` before `/speckit-team-implement` `branch`/`worktree` isolation.
+3. Run the PowerShell (`pwsh` 7+/PS 5.1) or Bash (`python3`->`python`->`node`) helpers in [references/graph-protocol.md](./references/graph-protocol.md).
 
 ### Priority 3 — Clean 1-Line Graceful Exit & Interactive Setup Guidance
 
@@ -167,7 +154,7 @@ Audit blast radius, unaddressed callers/cross-repo consumers, missing linked tes
 
 1. **Extract Target Files & `[P]` Task Mappings**:
    - Parse repo-relative code paths and symbol targets from `tasks.md` (recording phase headers and open `- [ ]` `[P]` parallel tasks), `plan.md`, and `$ARGUMENTS`.
-   - Apply the **Spec Kit `v1.5.0` `Entity.field` False-Positive Guard**: never treat bare `data-model.md` citations (`User.email`, `Order.status`), version strings (`v1.6.1`), or runtime labels (`Node.js`) as file paths.
+   - Apply the **Spec Kit `v1.5.0` `Entity.field` False-Positive Guard**: never treat bare `data-model.md` citations (`User.email`, `Order.status`), version strings (`v1.6.2`), or runtime labels (`Node.js`) as file paths.
 
 2. **Query Active Backend**:
    - **Hosted Graphify MCP (Mandatory 2-Step File -> Symbol Fanout)**:
@@ -177,7 +164,7 @@ Audit blast radius, unaddressed callers/cross-repo consumers, missing linked tes
    - **Local `graph.json`**:
      - Run `Invoke-SpecKitGraphLocalImpact` (PowerShell) or `speckit_graph_local_impact` (Bash) with `-GraphPath`, `-TasksPath`, `-PlanPath`, `-TargetPaths`, `-RepoRoot`, and `-OutputMarkdownPath`.
 
-3. **Write `<FEATURE_DIR>/impact-report.md`** (UTF-8 no-BOM LF) with all 6 required sections:
+3. **Write `<FEATURE_DIR>/impact-report.md`** (UTF-8 no-BOM LF) with all 6 required sections (and when `tasks.md` exists, including during `hooks.after_tasks`, stamp `<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->` so a subsequent `/speckit-autoloop` run hits cache and skips re-running `impact`):
    1. `# Change Impact Report (<feature-slug>)`
    2. `## Snapshot & Scope Metadata` (`Backend`, `Graph Commit` vs `Local HEAD`, `Graph Commit Reachable`, `Stale/Modified Files Checked Locally`, `Target Files`)
    3. `## Unaddressed Callers & Cross-Repository Consumers` (callers/importers outside `plan.md`/`tasks.md`, grouped by `by_repo` when workspace graphs cross repositories)
@@ -207,12 +194,12 @@ Persist durable post-convergence architectural knowledge and/or refresh the loca
    - **STOP and ask for explicit approval** before calling `remember` or modifying `graphify-out/`.
 
 3. **Execute Approved Actions**:
-   - **Hosted Graphify MCP (`remember`)**: Call `remember({text, repository_id, tags?, occurred_at?, session_id?})` once per approved statement. Explicitly inform the user that in **Graphify Memory v2**, `remember` performs **durable intake** queued under **`Memory > Needs review`** for an authorized workspace member to accept before publication (inspectable via `recall({query, repository_id, profile: "audit"})`).
-   - **Local Graphify CLI**: Run `graphify update .` from `<REPO_ROOT>` when `.graphify_manifest.json` exists (note: open-source `graphify update .` exits `1` printing `"Nothing to update"` when no code files changed since the manifest stamp — treat `"Nothing to update"` as a clean up-to-date `0`-change success rather than an error), or `graphify extract . --code-only` when no manifest exists yet. Report updated node/edge counts and `built_at_commit`.
+   - **Hosted Graphify MCP (`remember`)**: Call `remember({text, repository_id, tags?, occurred_at?, session_id?})` per approved item. Inform the user that **Graphify Memory v2** queues durable intake under **`Memory > Needs review`** for authorized acceptance (inspectable via `recall({query, repository_id, profile: "audit"})`).
+   - **Local Graphify CLI**: Run `graphify update .` when `.graphify_manifest.json` exists (treat exit `1` with `"Nothing to update"` as a clean `0`-change success), else `graphify extract . --code-only`. Report updated node/edge counts and `built_at_commit`.
 
 ---
 
 ## Mandatory Post-Execution Hooks & Completion Summary
 
-1. Check `.specify/extensions.yml` for `hooks.after_graph` and `hooks.after_graph_<mode>` (`after_graph_scout`, `after_graph_impact`, `after_graph_sync`), deduplicated in order, enforcing the exact Spec Kit `v1.5.0` hook rules (report invalid YAML, skip `enabled: false` and non-empty `condition`, map `.` -> `-`, invoke mandatory `optional: false` hooks with `EXECUTE_COMMAND: {command}` waiting for completion, and display `optional: true` hooks).
-2. Present a concise summary naming the resolved mode, active backend + `Graph Commit` vs `HEAD` drift status, written artifact path (`graph-context.md` or `impact-report.md`) or `sync` intake status, and recommended next Spec Kit command.
+1. Check `.specify/extensions.yml` for `hooks.after_graph` then `hooks.after_graph_<mode>` (`after_graph_{scout,impact,sync}`), deduplicated in order, using Spec Kit `v1.5.0` hook rules (report invalid YAML; skip `enabled: false`/non-empty `condition`; map `.`->`-`; invoke `optional: false` via `EXECUTE_COMMAND: {command}` and wait; display `optional: true`).
+2. Summarize resolved mode, backend + `Graph Commit` vs `HEAD` drift, written artifact (`graph-context.md`/`impact-report.md`) or `sync` status, and next Spec Kit command.

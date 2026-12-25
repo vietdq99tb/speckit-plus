@@ -1,12 +1,12 @@
-# SpecKit Graph (`v1.6.1`) — Optional Code-Graph Intelligence Addon
+# SpecKit Graph (`v1.6.2`) — Optional Code-Graph Intelligence Addon
 
-**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.1`)** built on top of Spec Kit `v1.5.0`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
+**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.2`)** built on top of Spec Kit `v1.5.1`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
 
 ---
 
 ## Non-Collision Package Design
 
-- **Isolated under `addons/speckit-graph/`**: Keeping `speckit-graph` outside the root `skills/` directory preserves 100% backwards-compatible default installations (`13` skills by default, or `4` Plus skills with `-AddonOnly` / `--addon-only`) whenever `-WithGraphify` / `--with-graphify` is omitted.
+- **Isolated under `addons/speckit-graph/`**: Keeping `speckit-graph` outside the root `skills/` directory preserves 100% backwards-compatible default installations (`13` skills by default, or `4` Plus skills with `-AddonOnly` / `--addon-only`) on fresh installs whenever `-WithGraphify` / `--with-graphify` is omitted. If `speckit-graph` is already installed at the target path, re-running `install.ps1` / `install.sh` automatically upgrades it in place even without `-WithGraphify` / `--with-graphify` so it never drifts out of sync.
 - **No bundled `mcp_config.json`**: Hosted Graphify MCP (`https://api.graphify.com/mcp`) is provided by the user's official `graphify` plugin or MCP configuration. Omitting `mcp_config.json` from `addons/speckit-graph/` prevents duplicate MCP server collisions in Antigravity while still discovering `graphify_graphify` / `graphify` tools automatically when active.
 
 ---
@@ -35,16 +35,17 @@ When invoked without an explicit mode (`/speckit-graph`), Smart Auto-Select insp
 | **`impact`** | `plan.md` exists, or `tasks.md` has `>= 1` open `- [ ]` task (or `0` checkboxes) | Writes `<FEATURE_DIR>/impact-report.md` covering unaddressed callers/consumers, missing linked tests, and same-phase **Parallel `[P]` Task Dependency Collisions** so `/speckit-team-implement` sequences coupled `[P]` tasks into consecutive waves. |
 | **`sync`** | `tasks.md` exists with `0` open `- [ ]` tasks and `>= 1` completed `- [X]`/`- [x]` tasks | Extracts 1–5 candidate architectural decisions from `discussion.md` / `plan.md` and asks for explicit user consent before calling `remember` (noting **Memory v2** durable intake queued under **`Memory > Needs review`**) and/or refreshing local `graphify update .`. |
 
-### Project-Level Hooks (`hooks on | off | status`)
+### Project-Level Backbone Hooks (`hooks on | off | status`)
 
-Manage Spec Kit `v1.5.0` project hooks in `<REPO_ROOT>/.specify/extensions.yml` without touching any core `SKILL.md` files:
+Manage Spec Kit `v1.5.1` project hooks in `<REPO_ROOT>/.specify/extensions.yml` cleanly without requiring edits to core `SKILL.md` files (including under `-AddonOnly` / `--addon-only` setups where upstream core skills remain untouched):
 
-- `/speckit-graph hooks on` — Idempotently enables 3 mandatory (`optional: false`, `condition: null`, `command: speckit.graph`) hooks while preserving all unrelated hooks and top-level keys:
-  - `after_clarify` -> `scout` (`<FEATURE_DIR>/graph-context.md`)
-  - `before_analyze` -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly read-only)
-  - `after_converge` -> `sync` **only** when `✅ Converged` (`0` open `- [ ]` tasks and `>= 1` completed `[x]`/`[X]` task, and deferred until Phase C finalizes when invoked inside `/speckit-autoloop`; never triggers `impact` or `sync` on `tasks_appended` or `open_tasks_pending`).
-- `/speckit-graph hooks off` — Selectively removes only `speckit-graph` entries (`extension: speckit-graph` / `command: speckit.graph`) without creating files when absent or altering unrelated hooks.
-- `/speckit-graph hooks status` — Read-only inspection of current hook state (`on` / `off` / `partial`) and effective Spec Kit `v1.5.0` executability (`active`, `disabled`, `skipped_by_condition`, `missing`).
+- `/speckit-graph hooks on` — Idempotently enables 3 mandatory (`optional: false`, `condition: null`, `command: speckit.graph`) **backbone hooks** while preserving all unrelated hooks, top-level keys, and YAML comments, and **automatically migrating legacy `after_clarify` / `before_analyze` hook entries**:
+  - `before_plan` -> `scout` (`<FEATURE_DIR>/graph-context.md`)
+  - `after_tasks` -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly read-only)
+  - `after_converge` -> `sync` (**self-gated inside `/speckit-graph`** — because Spec Kit `v1.5.1`'s skill-level hook protocol skips hooks with non-empty `condition`, `/speckit-converge` invokes `speckit.graph` with `condition: null` and `/speckit-graph` immediately self-skips without running `impact` or `sync` whenever the convergence outcome is `tasks_appended` or `open_tasks_pending`, open `- [ ]` tasks remain, or `/speckit-autoloop` is active; `sync` runs **only** on `✅ Converged` with `0` open `- [ ]` and `>= 1` completed `[x]`/`[X]` tasks).
+  - Together, these 3 backbone hooks cover **both streamlined (`specify -> plan -> tasks -> implement/autoloop -> converge`) and full (`specify -> clarify -> plan -> tasks -> analyze -> implement/autoloop -> converge`) workflows with zero duplicate runs**.
+- `/speckit-graph hooks off` — Selectively removes only `speckit-graph` entries (`extension: speckit-graph` / `command: speckit.graph`) without creating files when absent or altering unrelated hooks/comments.
+- `/speckit-graph hooks status` — Read-only inspection of current hook state (`on` / `off` / `partial`) and effective Spec Kit `v1.5.1` executability (`active`, `disabled`, `skipped_by_condition`, `missing`).
 
 ### Read-Only `tasks.md` Default vs `--apply` (Bridge Rule 3)
 
@@ -71,7 +72,7 @@ Add `graphify-out/` to your repository's `.gitignore` to keep Git worktrees clea
 
 ## Installation
 
-From the SpecKit Plus repository root, pass `-WithGraphify` (PowerShell) or `--with-graphify` (Bash):
+From the SpecKit Plus repository root, pass `-WithGraphify` (PowerShell) or `--with-graphify` (Bash). Once installed, future runs of `install.ps1` / `install.sh` against that target automatically upgrade the existing `speckit-graph` installation even if `-WithGraphify` / `--with-graphify` is omitted:
 
 ```powershell
 # Antigravity (installs plugin bundle to ~/.gemini/config/plugins/speckit-graph)

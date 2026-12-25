@@ -47,7 +47,7 @@ trap cleanup EXIT
 "$PY_BIN" - "$ORCH_MD_PY" <<'PY' > "${HELPERS_SH}"
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+blocks = re.findall(r"```bash\r?\n(.*?)```", text, re.S)
 wanted_tokens = ("wave_review_snapshot()", "capture_verified_trace()", "integrate_wave_workers()")
 selected = [b for b in blocks if any(tok in b for tok in wanted_tokens)]
 if len(selected) < 3:
@@ -58,7 +58,7 @@ PY
 "$PY_BIN" - "$AUTO_PROTO_MD_PY" <<'PY' > "${AUTO_HELPERS_SH}"
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+blocks = re.findall(r"```bash\r?\n(.*?)```", text, re.S)
 wanted_tokens = (
     "autoloop_workspace_status()",
     "autoloop_init_state()",
@@ -78,6 +78,8 @@ text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 blocks = re.findall(r"^```bash\r?\n(.*?)^```[ \t]*\r?$", text, re.S | re.M)
 wanted_tokens = (
     "speckit_graph_resolve_mode()",
+    "speckit_graph_resolve_path()",
+    "speckit_graph_git_drift()",
     "speckit_graph_local_scout()",
     "speckit_graph_local_impact()",
     "speckit_graph_apply_tasks()",
@@ -96,7 +98,7 @@ source "${AUTO_HELPERS_SH}"
 # shellcheck source=/dev/null
 source "${GRAPH_HELPERS_SH}"
 
-for req_fn in autoloop_graph_impact_decision autoloop_stamp_impact_hash speckit_graph_hooks; do
+for req_fn in autoloop_graph_impact_decision autoloop_stamp_impact_hash speckit_graph_resolve_path speckit_graph_git_drift speckit_graph_hooks; do
   if ! declare -F "$req_fn" >/dev/null 2>&1; then
     echo "ASSERT FAILED: expected helper function $req_fn to be defined" >&2
     exit 1
@@ -113,6 +115,23 @@ assert_eq() {
   fi
 }
 
+assert_dir_utf8_no_bom_lf() {
+  local dir_path="$1" label="$2"
+  "$PY_BIN" - "$(host_path "$dir_path")" "$label" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+label = sys.argv[2]
+exts = {".md", ".mdc", ".json", ".svg", ".yml", ".yaml", ".ps1", ".sh", ".py"}
+files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in exts]
+assert len(files) > 0, f"{label}: expected at least 1 text file under {root}"
+for p in files:
+    raw = p.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), f"{label}: UTF-8 BOM found in {p}"
+    raw.decode("utf-8")
+    assert b"\r" not in raw, f"{label}: CR/CRLF byte found in {p}"
+PY
+}
+
 echo "[Bash] Testing R5 GIT|NONE snapshot, un-scoped detection, cache exclusions, and --exclude-tasks..."
 NONGIT_DIR="${TMP_BASE}/nongit"
 mkdir -p "${NONGIT_DIR}/specs/001" "${NONGIT_DIR}/src"
@@ -127,8 +146,8 @@ printf '# Tasks\n- [ ] T001\n' > "${NONGIT_DIR}/specs/001/tasks.md"
   printf '%s\n' "$snap1" | grep -q '^FILE|src/other.py|'
   printf '%s\n' "$snap1" | grep -q '^FILE|src/app.py|'
 
-  # Creating cache/runtime artifacts MUST NOT change snapshot
-  mkdir -p __pycache__ src/__pycache__ .pytest_cache/v/cache .mypy_cache/3.14 .ruff_cache/0.1 node_modules/pkg .venv venv .specify/.worktrees/w1
+  # Creating cache/runtime artifacts + graphify-out/ MUST NOT change snapshot (AUD-016)
+  mkdir -p __pycache__ src/__pycache__ .pytest_cache/v/cache .mypy_cache/3.14 .ruff_cache/0.1 node_modules/pkg .venv venv .specify/.worktrees/w1 graphify-out/deep
   printf 'x' > __pycache__/a.cpython-314.pyc
   printf 'x' > src/__pycache__/b.pyc
   printf 'x' > stray.pyc
@@ -142,9 +161,11 @@ printf '# Tasks\n- [ ] T001\n' > "${NONGIT_DIR}/specs/001/tasks.md"
   printf '{}' > .specify/.team-implement-state.json
   printf '{}' > .specify/.autoloop-state.json
   printf 'x' > .specify/.worktrees/w1/scratch.py
+  printf '{"v":1}\n' > graphify-out/graph.json
+  printf '{"v":2}\n' > graphify-out/deep/sub.json
 
   snap2="$(wave_review_snapshot "" "specs/001/tasks.md" "src/app.py")"
-  assert_eq "$snap2" "$snap1" "GIT|NONE ignores __pycache__, *.pyc, pytest/mypy/ruff caches, node_modules, .venv, venv, state json, worktrees"
+  assert_eq "$snap2" "$snap1" "GIT|NONE ignores __pycache__, *.pyc, caches, node_modules, .venv, venv, state json, worktrees, and graphify-out/ (AUD-016)"
 
   # Modifying an un-scoped file MUST change snapshot
   printf 'print("other_v2")\n' > "${NONGIT_DIR}/src/other.py"
@@ -189,6 +210,31 @@ mkdir -p "${R1_GIT}/specs/001" "${R1_GIT}/src"
   int_sha="$(git rev-parse HEAD)"
 
   trace_json="$(capture_verified_trace "$base_sha" "specs/001/tasks.md" "src/mod.py")"
+  # AUD-003: capture_verified_trace accepts --exclude-tasks before AND after positional args
+  trace_excl_before="$(capture_verified_trace --exclude-tasks "$base_sha" "specs/001/tasks.md" "src/mod.py")"
+  trace_excl_after="$(capture_verified_trace "$base_sha" "specs/001/tasks.md" "src/mod.py" --exclude-tasks)"
+  assert_eq "$trace_excl_before" "$trace_json" "AUD-003: capture_verified_trace --exclude-tasks before positional args matches default"
+  assert_eq "$trace_excl_after" "$trace_json" "AUD-003: capture_verified_trace --exclude-tasks after positional args matches default"
+
+  # AUD-004: Pure-Bash wave_review_snapshot & capture_verified_trace with POSIX /tmp/... and lowercase c:/... paths
+  posix_tasks="${R1_GIT}/specs/001/tasks.md"
+  snap_rel_ex="$(wave_review_snapshot --exclude-tasks "$base_sha" "specs/001/tasks.md" "src/mod.py")"
+  snap_posix_ex="$(wave_review_snapshot --exclude-tasks "$base_sha" "$posix_tasks" "src/mod.py")"
+  assert_eq "$snap_posix_ex" "$snap_rel_ex" "AUD-004: wave_review_snapshot --exclude-tasks handles POSIX absolute path (${posix_tasks})"
+  trace_posix="$(capture_verified_trace --exclude-tasks "$base_sha" "$posix_tasks" "src/mod.py")"
+  assert_eq "$trace_posix" "$trace_json" "AUD-004: capture_verified_trace handles POSIX absolute path"
+  if command -v cygpath >/dev/null 2>&1; then
+    lower_m_tasks="$(cygpath -m "$posix_tasks" | sed 's/^\([A-Z]\):/\L\1:/')"
+    snap_lower_ex="$(wave_review_snapshot --exclude-tasks "$base_sha" "$lower_m_tasks" "src/mod.py")"
+    assert_eq "$snap_lower_ex" "$snap_rel_ex" "AUD-004: wave_review_snapshot --exclude-tasks handles lowercase drive c:/... path (${lower_m_tasks})"
+    trace_lower="$(capture_verified_trace --exclude-tasks "$base_sha" "$lower_m_tasks" "src/mod.py")"
+    assert_eq "$trace_lower" "$trace_json" "AUD-004: capture_verified_trace handles lowercase drive c:/... path"
+  fi
+  printf '# Tasks\n- [ ] T001\n# AUD-004 edit\n' > specs/001/tasks.md
+  assert_eq "$(wave_review_snapshot --exclude-tasks "$base_sha" "$posix_tasks" "src/mod.py")" "$snap_rel_ex" "AUD-004: editing tasks.md does not mutate POSIX --exclude-tasks snapshot"
+  assert_eq "$(capture_verified_trace "$base_sha" "$posix_tasks" "src/mod.py")" "$trace_json" "AUD-004: editing tasks.md does not mutate POSIX capture_verified_trace"
+  printf '# Tasks\n- [ ] T001\n' > specs/001/tasks.md
+
   state_file="${R1_GIT}/.specify/.team-implement-state.json"
   state_file_py="$(host_path "$state_file")"
   mkdir -p "${R1_GIT}/.specify"
@@ -1097,6 +1143,115 @@ PY
   assert_eq "$(cat src/b.txt)" "drop_v1" "R4-empty: dropped branch re-integrated cleanly after downgrade"
 )
 
+echo "[Bash] Testing AUD-031 git worktree + binary commit worker integration & AUD-024 UTF-8 conflict path..."
+WT_BIN_GIT="${TMP_BASE}/wt_bin_git"
+mkdir -p "${WT_BIN_GIT}/assets"
+(
+  cd "${WT_BIN_GIT}"
+  git init -b main >/dev/null
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  git config core.autocrlf false
+  printf '.specify/.team-implement-state.json\n.specify/.worktrees/\n' > .gitignore
+  printf 'base\n' > README.txt
+  git add .
+  git commit -m "base" >/dev/null
+  wt_base="$(git rev-parse HEAD)"
+
+  git worktree add -b speckit/wave-1-wt .specify/.worktrees/w1 "$wt_base" >/dev/null 2>&1
+  mkdir -p .specify/.worktrees/w1/assets
+  printf '\x89PNG\r\n\x1a\n\x00\x01\x02\xfe\xffB' > .specify/.worktrees/w1/assets/sample.bin
+  (
+    cd .specify/.worktrees/w1
+    git add assets/sample.bin
+    git commit -m "add binary asset in worktree" >/dev/null
+  )
+
+  mkdir -p .specify
+  wt_state="${WT_BIN_GIT}/.specify/.team-implement-state.json"
+  wt_state_py="$(host_path "$wt_state")"
+  "$PY_BIN" - "$wt_state_py" "$wt_base" <<'PY'
+import json, sys
+sp, base_sha = sys.argv[1:]
+st = {
+    "version": "1.6.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "branch",
+    "updated_at": "2026-12-25T00:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001"],
+        "base_sha": base_sha,
+        "integrated_sha": None,
+        "status": "dispatched",
+        "worker_branches": ["speckit/wave-1-wt"],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "fix_round": 0,
+        "updated_at": "2026-12-25T00:00:00Z"
+    }]
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+
+  integrate_wave_workers "$wt_state" "wave-1"
+  cmp -s assets/sample.bin .specify/.worktrees/w1/assets/sample.bin || { echo "ASSERT FAILED: AUD-031 binary asset bytes differ after worktree integration" >&2; exit 1; }
+  integrate_wave_workers "$wt_state" "wave-1"
+  wt_st_after="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1]))["waves"][0]["status"])' "$wt_state_py" | tr -d '\r')"
+  assert_eq "$wt_st_after" "integrated" "AUD-031(worktree+bin): worktree binary commit integrates idempotently"
+  git worktree remove --force .specify/.worktrees/w1 >/dev/null 2>&1
+
+  # AUD-024: UTF-8 filename conflict preserves UTF-8 diagnostics without mojibake
+  utf8_name="$(printf 'src/t\xc3\xa0i_li\xe1\xbb\x87u.txt')"
+  mkdir -p src
+  printf 'v0\n' > "$utf8_name"
+  git add "$utf8_name"
+  git commit -m "add utf8 file" >/dev/null
+  u_base="$(git rev-parse HEAD)"
+  git checkout -b speckit/wave-2-utf8 "$u_base" >/dev/null 2>&1
+  printf 'worker_utf8\n' > "$utf8_name"
+  git add "$utf8_name"
+  git commit -m "worker utf8 edit" >/dev/null
+  git checkout main >/dev/null 2>&1
+  printf 'main_utf8\n' > "$utf8_name"
+  git add "$utf8_name"
+  git commit -m "main utf8 edit" >/dev/null
+  "$PY_BIN" - "$wt_state_py" "$u_base" <<'PY'
+import json, sys
+sp, base_sha = sys.argv[1:]
+st = {
+    "version": "1.6.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "branch",
+    "updated_at": "2026-12-25T00:00:00Z",
+    "waves": [{
+        "wave_id": "wave-2",
+        "task_ids": ["T002"],
+        "base_sha": base_sha,
+        "integrated_sha": None,
+        "status": "dispatched",
+        "worker_branches": ["speckit/wave-2-utf8"],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "fix_round": 0,
+        "updated_at": "2026-12-25T00:00:00Z"
+    }]
+}
+with open(sp, "w", encoding="utf-8", newline="\n") as fh:
+    json.dump(st, fh, indent=2)
+PY
+  u_err="${TMP_BASE}/utf8_conflict_err.txt"
+  if integrate_wave_workers "$wt_state" "wave-2" 2>"$u_err"; then
+    echo "ASSERT FAILED: AUD-024 expected UTF-8 conflict to fail" >&2
+    exit 1
+  fi
+  grep -Fq "$utf8_name" "$u_err" || { echo "ASSERT FAILED: AUD-024 UTF-8 conflict path missing from diagnostics" >&2; cat "$u_err" >&2; exit 1; }
+  git cherry-pick --abort >/dev/null 2>&1
+)
+
 echo "[Bash] Testing v1.4.0 Autoloop helpers (Python + Node fallback)..."
 AUTO_DIR="${TMP_BASE}/autoloop_bash"
 mkdir -p "${AUTO_DIR}/git/specs/001/checklists" "${AUTO_DIR}/git/src" "${AUTO_DIR}/git/.specify" "${AUTO_DIR}/nongit/specs/001" "${AUTO_DIR}/nongit/src" "${AUTO_DIR}/nongit/.specify"
@@ -1200,19 +1355,77 @@ run_autoloop_bash_suite() {
     assert_eq "$(autoloop_step_state "$st_cb3" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-009"]')" "continue" "${label}: CB3 iter 1 continues"
     assert_eq "$(autoloop_step_state "$st_cb3" "tasks_appended" '["T002"]' '[]' '["T003"]' "fp2" "fp3" '["missing|HIGH|FR-009"]')" "halt:repeated_findings_oscillation" "${label}: CB3 repeated_findings_oscillation"
 
+    # AUD-005: 2-cycle A -> B -> A oscillation halts on iteration 3
+    local st_osc2="${base}/st_osc2.json"
+    autoloop_init_state "$st_osc2" "specs/005b" "specs/005b/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_osc2" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["partial|HIGH|FR-001|gap-a"]')" "continue" "${label}(AUD-005): 2-cycle iter 1 (A) continues"
+    assert_eq "$(autoloop_step_state "$st_osc2" "tasks_appended" '["T002"]' '[]' '["T003"]' "fp2" "fp3" '["partial|HIGH|FR-002|gap-b"]')" "continue" "${label}(AUD-005): 2-cycle iter 2 (B) continues"
+    assert_eq "$(autoloop_step_state "$st_osc2" "tasks_appended" '["T003"]' '[]' '["T004"]' "fp3" "fp4" '["partial|HIGH|FR-001|gap-a"]')" "halt:repeated_findings_oscillation" "${label}(AUD-005): 2-cycle iter 3 (A->B->A) halts oscillation"
+
     local st_cb4="${base}/st_cb4.json"
     autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 2 >/dev/null
     assert_eq "$(autoloop_step_state "$st_cb4" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-001"]')" "continue" "${label}: CB4 iter 1 continues"
     assert_eq "$(autoloop_step_state "$st_cb4" "tasks_appended" '["T002"]' '[]' '["T003"]' "fp2" "fp3" '["partial|MEDIUM|FR-002"]')" "halt:max_iterations_reached" "${label}: CB4 max_iterations_reached"
+    # AUD-033: unchanged --max-iterations resume without --reset MUST fail with MAX_ITERATIONS_ALREADY_REACHED
+    local max_err="${base}/max_reached_err.txt"
+    if autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 2 >/dev/null 2>"$max_err"; then
+      echo "ASSERT FAILED: ${label}(AUD-033): expected unchanged max_iterations resume to fail" >&2
+      exit 1
+    fi
+    grep -q "MAX_ITERATIONS_ALREADY_REACHED" "$max_err" || { echo "ASSERT FAILED: ${label}(AUD-033): missing MAX_ITERATIONS_ALREADY_REACHED" >&2; cat "$max_err" >&2; exit 1; }
     local resumed_json
     resumed_json="$(autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 4)"
     assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).current_iteration);' "$resumed_json" | tr -d '\r')" "3" "${label}: resume from max_iterations_reached advances to 3"
+    # AUD-024: ACTIVE_OTHER_FEATURE blocks switching while active
+    local other_err="${base}/other_feat_err.txt"
+    if autoloop_init_state "$st_cb4" "specs/999-other" "specs/999-other/tasks.md" "single" 4 >/dev/null 2>"$other_err"; then
+      echo "ASSERT FAILED: ${label}(AUD-024): expected ACTIVE_OTHER_FEATURE to block switching" >&2
+      exit 1
+    fi
+    grep -q "ACTIVE_OTHER_FEATURE" "$other_err" || { echo "ASSERT FAILED: ${label}(AUD-024): missing ACTIVE_OTHER_FEATURE" >&2; cat "$other_err" >&2; exit 1; }
+    local reset_json
+    reset_json="$(autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 2 --reset)"
+    assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).current_iteration);' "$reset_json" | tr -d '\r')" "1" "${label}(AUD-033): --reset resets current_iteration to 1"
 
-    # v1.6.1 R2: --graph state, graph exclusions, $GRAPHIFY_OUT safety, Non-Git pruning, cache decision & hash stamping
+    # AUD-018: MaxIterations > 20, 0, and non-ASCII digit '²' rejected with INVALID_MAX_ITERATIONS
+    local st_b="${base}/st_bounds.json"
+    local b_err="${base}/bounds_err.txt"
+    local sup2
+    sup2="$(printf '\xc2\xb2')"
+    for bad_m in "0" "21" "100" "$sup2"; do
+      if autoloop_init_state "$st_b" "specs/007" "specs/007/tasks.md" "single" "$bad_m" >/dev/null 2>"$b_err"; then
+        echo "ASSERT FAILED: ${label}(AUD-018): expected max_iterations=${bad_m} to fail" >&2
+        exit 1
+      fi
+      grep -q "INVALID_MAX_ITERATIONS" "$b_err" || { echo "ASSERT FAILED: ${label}(AUD-018): missing INVALID_MAX_ITERATIONS for ${bad_m}" >&2; cat "$b_err" >&2; exit 1; }
+    done
+
+    # AUD-019: awaiting_confirmation resets to running on external --code-fingerprint change OR --open-count > 0
+    local st_aw="${base}/st_await.json"
+    autoloop_init_state "$st_aw" "specs/008" "specs/008/tasks.md" "single" 5 >/dev/null
+    assert_eq "$(autoloop_step_state "$st_aw" "converged" '["T001"]' '[]' '[]' "fp1" "fpClean" '[]')" "confirm_required" "${label}(AUD-019): enters awaiting_confirmation"
+    local aw_keep aw_fp aw_open
+    aw_keep="$(autoloop_init_state "$st_aw" "specs/008" "specs/008/tasks.md" "single" 5 --code-fingerprint "fpClean" --open-count 0)"
+    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.status+"|"+o.consecutive_clean_audits+"|"+o.confirmed_code_fingerprint);' "$aw_keep" | tr -d '\r')" "awaiting_confirmation|1|fpClean" "${label}(AUD-019): unchanged fp + open_count=0 preserves awaiting_confirmation"
+    aw_fp="$(autoloop_init_state "$st_aw" "specs/008" "specs/008/tasks.md" "single" 5 --code-fingerprint "fpChanged" --open-count 0)"
+    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.status+"|"+o.consecutive_clean_audits+"|"+String(o.confirmed_code_fingerprint));' "$aw_fp" | tr -d '\r')" "running|0|null" "${label}(AUD-019): external code_fingerprint change resets awaiting_confirmation -> running"
+    assert_eq "$(autoloop_step_state "$st_aw" "converged" '[]' '[]' '[]' "fpChanged" "fpClean2" '[]')" "confirm_required" "${label}(AUD-019): re-enters awaiting_confirmation"
+    aw_open="$(autoloop_init_state "$st_aw" "specs/008" "specs/008/tasks.md" "single" 5 --code-fingerprint "fpClean2" --open-count 1)"
+    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.status+"|"+o.consecutive_clean_audits+"|"+String(o.confirmed_code_fingerprint));' "$aw_open" | tr -d '\r')" "running|0|null" "${label}(AUD-019): open_count > 0 resets awaiting_confirmation -> running"
+
+    # AUD-023/AUD-029: Unicode path & non-ASCII JSON round-trip check
+    local vi_slug
+    vi_slug="$(printf '\xc4\x90\xc4\x83ng_nh\xe1\xba\xadp')"
+    local st_uni="${base}/st_uni.json"
+    local uni_json
+    uni_json="$(autoloop_init_state "$st_uni" "specs/009-${vi_slug}" "specs/009-${vi_slug}/tasks.md" "single" 3 --fast)"
+    node -e 'const a=require("assert"), o=JSON.parse(process.argv[1]); a.strictEqual(o.feature_dir, "specs/009-"+process.argv[2]); a.strictEqual(o.tasks_file, "specs/009-"+process.argv[2]+"/tasks.md");' "$uni_json" "$vi_slug"
+
+    # v1.6.2 R2: --graph state, graph exclusions, $GRAPHIFY_OUT safety, Non-Git pruning, cache decision & hash stamping
     local st_gr="${base}/st_graph.json"
     local st_gr_json
     st_gr_json="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5 --graph)"
-    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.version+"|"+o.graph_enabled);' "$st_gr_json" | tr -d '\r')" "1.6.1|true" "${label}(R2): --graph sets version=1.6.1 and graph_enabled=true"
+    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.version+"|"+o.graph_enabled);' "$st_gr_json" | tr -d '\r')" "1.6.2|true" "${label}(R2): --graph sets version=1.6.2 and graph_enabled=true"
     assert_eq "$(autoloop_step_state "$st_gr" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-1|k1"]')" "continue" "${label}(R2): step continues with graph_enabled"
     local st_gr_res
     st_gr_res="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5)"
@@ -1220,7 +1433,7 @@ run_autoloop_bash_suite() {
     local st_nogr="${base}/st_nograph.json"
     local st_nogr_json
     st_nogr_json="$(autoloop_init_state "$st_nogr" "specs/001" "specs/001/tasks.md" "single" 5)"
-    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.version+"|"+o.graph_enabled);' "$st_nogr_json" | tr -d '\r')" "1.6.1|false" "${label}(R2): default sets version=1.6.1 and graph_enabled=false"
+    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.version+"|"+o.graph_enabled);' "$st_nogr_json" | tr -d '\r')" "1.6.2|false" "${label}(R2): default sets version=1.6.2 and graph_enabled=false"
 
     # Git exclusions + impact_report_sha256 + code_tasks_sha256 + GRAPHIFY_OUT guard
     mkdir -p "${git_d}/graphify-out" "${git_d}/custom_graph" "${git_d}/.specify/discussions"
@@ -1339,12 +1552,12 @@ run_bom_suite() {
   ws_out="$(autoloop_workspace_status "specs/001/tasks.md" "${base}")"
   assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.max_phase_num + "|" + o.open_task_ids.join(","));' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
 
-  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.6.1 without BOM
-  printf '\xef\xbb\xbf{"version":"1.6.1","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
+  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.6.2 without BOM
+  printf '\xef\xbb\xbf{"version":"1.6.2","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
   assert_eq "$(autoloop_step_state "$auto_st" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: autoloop_step_state reads BOM state JSON"
-  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.6.1" "${label}: autoloop_step_state rewrites BOM-free version 1.6.1"
+  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.6.2" "${label}: autoloop_step_state rewrites BOM-free version 1.6.2"
 
-  # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo
+  # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo + AUD-002/015 omitted fields test
   (
     cd "${base}"
     local tr_bom
@@ -1354,7 +1567,7 @@ const fs = require("fs");
 const [sp, trStr] = process.argv.slice(2);
 const tr = JSON.parse(trStr);
 const st = {
-  version: "1.5.0",
+  version: "1.6.2",
   feature_dir: "specs/001",
   tasks_file: "specs/001/tasks.md",
   isolation_mode: "inherit",
@@ -1381,6 +1594,42 @@ JS
     local res_bom
     res_bom="$(resolve_verified_resume "$team_st" "wave-1" "specs/001/tasks.md")"
     printf '%s\n' "$res_bom" | grep -q '"valid":true'
+
+    # AUD-002/AUD-015: BOM state JSON with omitted updated_at and verified_* downgrades cleanly
+    node - "$(host_path "$team_st")" <<'JS'
+const fs = require("fs");
+const st = {
+  version: "1.6.2",
+  feature_dir: "specs/001",
+  tasks_file: "specs/001/tasks.md",
+  isolation_mode: "inherit",
+  waves: [{
+    wave_id: "wave-1",
+    task_ids: ["T001"],
+    base_sha: null,
+    status: "verified",
+    worker_branches: [],
+    worker_commits: {},
+    integrated_workers: [],
+    wave_files: ["src/app.py"],
+    fix_round: 0
+  }]
+};
+fs.writeFileSync(process.argv[2], "\uFEFF" + JSON.stringify(st, null, 2) + "\n", "utf8");
+JS
+    if resolve_verified_resume "$team_st" "wave-1" "specs/001/tasks.md" >/dev/null; then
+      echo "ASSERT FAILED: ${label}(AUD-002/015): omitted verified_* should downgrade" >&2
+      exit 1
+    fi
+    node - "$(host_path "$team_st")" "$label" <<'JS'
+const assert = require("assert"), fs = require("fs");
+const b = fs.readFileSync(process.argv[2]);
+assert.ok(!(b[0]===0xEF && b[1]===0xBB && b[2]===0xBF), process.argv[3] + ": BOM stripped on rewrite");
+const st = JSON.parse(b.toString("utf8"));
+assert.strictEqual(st.waves[0].status, "integrated");
+assert.ok(typeof st.updated_at === "string" && st.updated_at.length > 0);
+assert.ok(typeof st.waves[0].updated_at === "string" && st.waves[0].updated_at.length > 0);
+JS
   )
 }
 
@@ -1391,7 +1640,7 @@ run_bom_suite "Bash(Python BOM)" "${BOM_DIR}/py"
   run_bom_suite "Bash(Node BOM)" "${BOM_DIR}/node"
 )
 
-# BOM AGENTS.md test for install.sh (genuinely isolated Python AND Node paths)
+# BOM AGENTS.md test for install.sh (genuinely isolated Python AND Node paths, incl. AUD-025 duplicate managed blocks!)
 printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
 (
   # Remove node from PATH so install.sh MUST execute the Python branch (python3 or python)
@@ -1402,9 +1651,10 @@ printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
   chmod +x "${NO_NODE_BIN}/node"
   PATH="${NO_NODE_BIN}:${CLEAN_NO_NODE_PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.6.1"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.6.1 bridge"
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.6.2"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.6.2 bridge"
 
-printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
+# AUD-025: Node-only fallback replaces duplicate managed blocks (/g flag) AND strips BOM + CRLF
+printf '\xef\xbb\xbf# Existing Rules Node\r\n\r\n<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_BLOCK_1\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_BLOCK_2\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n' > "${BOM_DIR}/ws_node/AGENTS.md"
 (
   # Mask BOTH python3 AND python via PATH shims so install.sh MUST use Node fallback
   NO_PY_BIN="${TMP_BASE}/no_py_bin"
@@ -1414,7 +1664,7 @@ printf '\xef\xbb\xbf# Existing Rules Node\n' > "${BOM_DIR}/ws_node/AGENTS.md"
   chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
   PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Node")+"|"+t.includes("v1.6.1"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Node forced, no python3/python) strips UTF-8 BOM from existing AGENTS.md and writes v1.6.1 bridge"
+assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); const cr=b.includes(13); console.log([bom,cr,t.includes("# Existing Rules Node"),t.includes("v1.6.2"),t.includes("STALE_BLOCK_1"),t.includes("STALE_BLOCK_2")].join("|"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|false|true|true|false|false" "AUD-025: install.sh (Node forced) strips BOM/CRLF and replaces ALL duplicate managed blocks"
 
 # Bash .gitignore preflight UTF-8 BOM line-1 test (autoloop + teamwork)
 GI_BOM_REPO="${TMP_BASE}/gi_bom_repo"
@@ -1435,20 +1685,96 @@ mkdir -p "${GI_BOM_REPO}"
   git check-ignore -q -- '.specify/.worktrees/'
 )
 
-# Test install.sh across ALL 6 targets (antigravity, agy, codex, claude, cursor, workspace) with bracketed paths [v1.5]
-BRACKET_SH="${TMP_BASE}/bracket_targets[v1.5]"
-mkdir -p "${BRACKET_SH}/ws[v1.5]"
-"${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.5]" >/dev/null
-grep -q '"version": "1.6.1"' "${BRACKET_SH}/cfg_agy[v1.5]/plugins/speckit-bridge/plugin.json"
-"${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.5]" >/dev/null
-grep -q 'v1.6.1' "${BRACKET_SH}/cfg_codex[v1.5]/AGENTS.md"
-"${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.5]" >/dev/null
-grep -q 'v1.6.1' "${BRACKET_SH}/cfg_claude[v1.5]/rules/speckit-bridge.md"
-"${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.5]" >/dev/null
-grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
-grep -q 'v1.6.1' "${BRACKET_SH}/cfg_cursor[v1.5]/rules/speckit-bridge.mdc"
-"${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.5]" >/dev/null
-grep -q 'v1.6.1' "${BRACKET_SH}/ws[v1.5]/AGENTS.md"
+# Test install.sh across ALL 6 targets (antigravity, agy, codex, claude, cursor, workspace) with bracketed paths [v1.6]
+BRACKET_SH="${TMP_BASE}/bracket_targets[v1.6]"
+mkdir -p "${BRACKET_SH}/ws[v1.6]"
+"${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.6]" >/dev/null
+grep -q '"version": "1.6.2"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
+grep -q '"logo": "assets/logo.svg"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
+[ -f "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/assets/logo.svg" ]
+assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_agy[v1.6]" "AUD-001(install.sh agy)"
+
+"${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.6]" >/dev/null
+grep -q 'v1.6.2' "${BRACKET_SH}/cfg_codex[v1.6]/AGENTS.md"
+assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_codex[v1.6]" "AUD-001(install.sh codex)"
+
+"${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.6]" >/dev/null
+grep -q 'v1.6.2' "${BRACKET_SH}/cfg_claude[v1.6]/rules/speckit-bridge.md"
+assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_claude[v1.6]" "AUD-001(install.sh claude)"
+
+"${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.6]" >/dev/null
+grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
+grep -q 'v1.6.2' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
+assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_cursor[v1.6]" "AUD-001(install.sh cursor)"
+
+"${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.6]" >/dev/null
+grep -q 'v1.6.2' "${BRACKET_SH}/ws[v1.6]/AGENTS.md"
+assert_dir_utf8_no_bom_lf "${BRACKET_SH}/ws[v1.6]" "AUD-001(install.sh workspace)"
+
+# AUD-014: Reject empty/whitespace --workspace-path and warn when --config-root is passed with --target workspace
+for bad_ws in "" "   "; do
+  if "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "$bad_ws" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: AUD-014 install.sh should reject --workspace-path '${bad_ws}'" >&2
+    exit 1
+  fi
+done
+mkdir -p "${BRACKET_SH}/ws_warn"
+ws_warn_out="$("${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws_warn" --config-root "${BRACKET_SH}/ignored_cfg")"
+printf '%s\n' "$ws_warn_out" | grep -q '\[WARN\].*--config-root'
+[ -f "${BRACKET_SH}/ws_warn/AGENTS.md" ]
+[ ! -e "${BRACKET_SH}/ignored_cfg" ]
+
+# AUD-013: Re-running install.sh WITHOUT --with-graphify auto-upgrades pre-existing speckit-graph
+UPG_SH="${TMP_BASE}/upg_sh"
+"${REPO_ROOT}/install.sh" --addon-only --target antigravity --config-root "${UPG_SH}/ag" --with-graphify >/dev/null
+printf 'STALE_SH_AG\n' > "${UPG_SH}/ag/plugins/speckit-graph/skills/speckit-graph/SKILL.md"
+upg_ag_out="$("${REPO_ROOT}/install.sh" --addon-only --target antigravity --config-root "${UPG_SH}/ag")"
+printf '%s\n' "$upg_ag_out" | grep -q '\[OK\] Upgraded existing'
+! grep -q 'STALE_SH_AG' "${UPG_SH}/ag/plugins/speckit-graph/skills/speckit-graph/SKILL.md"
+
+"${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${UPG_SH}/codex" --with-graphify >/dev/null
+printf 'STALE_SH_CODEX\n' > "${UPG_SH}/codex/skills/speckit-graph/SKILL.md"
+upg_codex_out="$("${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${UPG_SH}/codex")"
+printf '%s\n' "$upg_codex_out" | grep -q '\[OK\] Upgraded existing'
+! grep -q 'STALE_SH_CODEX' "${UPG_SH}/codex/skills/speckit-graph/SKILL.md"
+
+# AUD-001: Install from a CRLF-converted temp copy of rules/AGENTS.md, assets/logo.svg, a skill, and speckit-graph -> strict LF & 0 BOM across all 6 targets
+CRLF_SRC="${TMP_BASE}/crlf_src_sh"
+mkdir -p "${CRLF_SRC}/rules" "${CRLF_SRC}/assets" "${CRLF_SRC}/skills" "${CRLF_SRC}/addons"
+cp "${REPO_ROOT}/install.sh" "${CRLF_SRC}/install.sh"
+chmod +x "${CRLF_SRC}/install.sh"
+for psk in speckit-discuss speckit-council speckit-team-implement speckit-autoloop; do
+  cp -R "${REPO_ROOT}/skills/${psk}" "${CRLF_SRC}/skills/${psk}"
+done
+cp -R "${REPO_ROOT}/addons/speckit-graph" "${CRLF_SRC}/addons/speckit-graph"
+cp "${REPO_ROOT}/rules/AGENTS.md" "${CRLF_SRC}/rules/AGENTS.md"
+cp "${REPO_ROOT}/assets/logo.svg" "${CRLF_SRC}/assets/logo.svg"
+"$PY_BIN" - "$(host_path "${CRLF_SRC}")" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for rel in ("rules/AGENTS.md", "assets/logo.svg", "skills/speckit-discuss/SKILL.md", "addons/speckit-graph/plugin.json"):
+    p = root / rel
+    txt = p.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n")
+    prefix = b"\xef\xbb\xbf" if rel.endswith(".md") else b""
+    p.write_bytes(prefix + txt.encode("utf-8"))
+PY
+CRLF_OUT="${TMP_BASE}/crlf_out_sh"
+mkdir -p "${CRLF_OUT}/workspace"
+for tgt in antigravity agy codex claude cursor; do
+  "${CRLF_SRC}/install.sh" --addon-only --with-graphify --target "${tgt}" --config-root "${CRLF_OUT}/${tgt}" >/dev/null
+  assert_dir_utf8_no_bom_lf "${CRLF_OUT}/${tgt}" "AUD-001(CRLF-src install.sh ${tgt})"
+done
+printf '\xef\xbb\xbf# Existing CRLF\r\n' > "${CRLF_OUT}/workspace/AGENTS.md"
+"${CRLF_SRC}/install.sh" --addon-only --with-graphify --target workspace --workspace-path "${CRLF_OUT}/workspace" >/dev/null
+assert_dir_utf8_no_bom_lf "${CRLF_OUT}/workspace" "AUD-001(CRLF-src install.sh workspace)"
+
+# AUD-031: Default codex layout without --config-root under temp HOME
+TEMP_HOME_CODEX="${TMP_BASE}/temp_home_codex"
+mkdir -p "${TEMP_HOME_CODEX}"
+HOME="${TEMP_HOME_CODEX}" "${REPO_ROOT}/install.sh" --addon-only --target codex >/dev/null
+[ -f "${TEMP_HOME_CODEX}/.codex/AGENTS.md" ]
+[ -f "${TEMP_HOME_CODEX}/.agents/skills/speckit-discuss/SKILL.md" ]
+assert_dir_utf8_no_bom_lf "${TEMP_HOME_CODEX}" "AUD-031(default codex layout)"
 
 echo "[Bash] Testing R6 install.sh into isolated temp --config-root (default 13 skills & --addon-only)..."
 INST_FULL="${TMP_BASE}/inst_full"
@@ -1457,7 +1783,10 @@ skill_count_full="$(find "${INST_FULL}/skills" -mindepth 1 -maxdepth 1 -type d -
 assert_eq "$skill_count_full" "13" "install.sh default installs all 13 skills"
 [ ! -e "${INST_FULL}/plugins/speckit-graph" ]
 [ ! -e "${INST_FULL}/skills/speckit-graph" ]
-grep -q '"version": "1.6.1"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.6.2"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"logo": "assets/logo.svg"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+[ -f "${INST_FULL}/plugins/speckit-bridge/assets/logo.svg" ]
+assert_dir_utf8_no_bom_lf "${INST_FULL}" "AUD-001(install.sh antigravity full)"
 
 INST_ADDON="${TMP_BASE}/inst_addon"
 mkdir -p "${INST_ADDON}/skills/speckit-specify"
@@ -1471,7 +1800,9 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 [ -f "${INST_ADDON}/skills/speckit-autoloop/references/autoloop-protocol.md" ]
 [ ! -e "${INST_ADDON}/plugins/speckit-graph" ]
 [ ! -e "${INST_ADDON}/skills/speckit-graph" ]
-grep -q '"version": "1.6.1"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.6.2"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"logo": "assets/logo.svg"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+[ -f "${INST_ADDON}/plugins/speckit-bridge/assets/logo.svg" ]
 
 echo "[Bash] Testing v1.6.0 speckit-graph helpers (Python 3 + Node fallback parity, BOM, bracketed paths)..."
 GRAPH_SUITE_BASE="${TMP_BASE}/graph_v160"
@@ -1487,10 +1818,13 @@ run_graph_bash_suite() {
   local nongit="${root_dir}/nongit[v1.6]"
   mkdir -p "${proj}/src" "${proj}/tests" "${proj}/specs/001-demo" "${proj}/graphify-out" "${proj}/.specify" "${mode_dir}/specs/002-mode"
 
-  # 1. speckit_graph_resolve_mode
+  # 1. speckit_graph_resolve_mode (incl. AUD-031 0-checkbox tasks.md)
   assert_eq "$(speckit_graph_resolve_mode "" | tr -d '\r')" "scout" "${label}: empty dir arg -> scout"
   assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/missing" | tr -d '\r')" "scout" "${label}: missing dir -> scout"
   assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" | tr -d '\r')" "scout" "${label}: empty feature dir -> scout"
+  printf '\xef\xbb\xbf# Tasks\n\nNo checkboxes yet.\n' > "${mode_dir}/specs/002-mode/tasks.md"
+  assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" | tr -d '\r')" "impact" "${label}(AUD-031): 0-checkbox tasks.md without plan.md -> impact"
+  rm -f "${mode_dir}/specs/002-mode/tasks.md"
   printf '\xef\xbb\xbf# Plan\n' > "${mode_dir}/specs/002-mode/plan.md"
   assert_eq "$(speckit_graph_resolve_mode "${mode_dir}/specs/002-mode" | tr -d '\r')" "impact" "${label}: plan.md only -> impact"
   printf '\xef\xbb\xbf## Phase 1\n- [ ] T001 Init\n' > "${mode_dir}/specs/002-mode/tasks.md"
@@ -1502,6 +1836,44 @@ run_graph_bash_suite() {
     echo "ASSERT FAILED: ${label}: invalid mode should fail" >&2
     exit 1
   fi
+
+  # 1b. AUD-022: speckit_graph_resolve_path rejects ./, ., .., sub/.., and directories; unsafe GRAPHIFY_OUT falls back safely
+  local rp_dir="${root_dir}/rp_proj[v1.6.2]"
+  mkdir -p "${rp_dir}/sub" "${rp_dir}/custom_out"
+  local rp_err="${root_dir}/rp_err.txt"
+  for bad_gp in "./" "." ".." "sub/.." "sub/" "sub"; do
+    if speckit_graph_resolve_path "${rp_dir}" "${bad_gp}" >/dev/null 2>"$rp_err"; then
+      echo "ASSERT FAILED: ${label}(AUD-022): expected resolve_path to reject '${bad_gp}'" >&2
+      exit 1
+    fi
+    grep -q "INVALID_GRAPH_PATH" "$rp_err" || { echo "ASSERT FAILED: ${label}(AUD-022): missing INVALID_GRAPH_PATH for '${bad_gp}'" >&2; cat "$rp_err" >&2; exit 1; }
+  done
+  local def_gp custom_gp
+  def_gp="$(speckit_graph_resolve_path "${rp_dir}" "" "" | tr -d '\r')"
+  for bad_go in "./" "sub/.." "." ".." "../outside"; do
+    assert_eq "$(speckit_graph_resolve_path "${rp_dir}" "" "${bad_go}" | tr -d '\r')" "$def_gp" "${label}(AUD-022): unsafe GRAPHIFY_OUT='${bad_go}' falls back to default"
+  done
+  custom_gp="$(speckit_graph_resolve_path "${rp_dir}" "" "custom_out" | tr -d '\r')"
+  printf '%s\n' "$custom_gp" | grep -q '/custom_out/graph\.json$'
+
+  # 1c. AUD-030: --graph-path src/graph.json excludes src/graph.json without hiding drifted src/app.py
+  local gp_drift="${root_dir}/src_drift[v1.6.2]"
+  mkdir -p "${gp_drift}/src"
+  printf 'def f(): return 1\n' > "${gp_drift}/src/app.py"
+  local sd_base sd_out
+  (
+    cd "${gp_drift}"
+    git init -b main >/dev/null 2>&1
+    git config user.name "SpecKit Test"
+    git config user.email "test@example.com"
+    git add src/app.py
+    git commit -q -m "base src"
+  )
+  sd_base="$(cd "${gp_drift}" && git rev-parse HEAD | tr -d '\r')"
+  printf '{"built_at_commit":"%s","nodes":[],"edges":[]}\n' "$sd_base" > "${gp_drift}/src/graph.json"
+  printf 'def f(): return 2\n' > "${gp_drift}/src/app.py"
+  sd_out="$(speckit_graph_git_drift "${gp_drift}" "src/graph.json" "$sd_base" | tr -d '\r')"
+  node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.stale_files.join(","),"src/app.py",process.argv[2]);' "$sd_out" "${label}(AUD-030): --graph-path src/graph.json drift"
 
   # 2. Setup Git repo with deterministic commit hashes and UTF-8 BOM fixtures
   printf 'def verify_token(): return True\n' > "${proj}/src/auth.py"
@@ -1889,8 +2261,76 @@ JSON
       [ -f "specs/001-sp/impact-report.md" ]
     )
 
-    # v1.6.1 R1: speckit_graph_hooks (on | off | status) across Python 3 & Node.js fallback
-    local hk_empty="${root_dir}/hooks proj[v1.6.1]"
+    # AUD-007, AUD-008, AUD-030: Adversarial local_impact & speckit_graph_apply_tasks tests
+    local adv_dir="${root_dir}/adv_reg[v1.6.2]"
+    mkdir -p "${adv_dir}/src/v1" "${adv_dir}/src/v2" "${adv_dir}/src/routes" "${adv_dir}/tests/v1" "${adv_dir}/specs/001-adv" "${adv_dir}/graphify-out"
+    for af in src/api.py src/auth.py src/cli.py src/worker.py src/v1/auth.py src/v2/auth.py src/routes/index.ts 'src/[id].tsx' tests/test_api.py tests/v1/test_auth.py; do
+      printf 'x = 1\n' > "${adv_dir}/${af}"
+    done
+    cat <<'JSON' > "${adv_dir}/graphify-out/graph.json"
+{
+  "nodes": [
+    { "id": "n_api", "label": "handle_api()", "source_file": "src/api.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_auth", "label": "verify_auth()", "source_file": "src/auth.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_cli", "label": "run_cli()", "source_file": "src/cli.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_worker", "label": "run_worker()", "source_file": "src/worker.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_v1auth", "label": "v1_auth()", "source_file": "src/v1/auth.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_v2auth", "label": "v2_auth()", "source_file": "src/v2/auth.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_idx", "label": "index_route()", "source_file": "src/routes/index.ts", "source_location": "L1", "file_type": "code" },
+    { "id": "n_idtsx", "label": "IdPage()", "source_file": "src/[id].tsx", "source_location": "L1", "file_type": "code" }
+  ],
+  "links": [
+    { "source": "n_cli", "target": "n_auth", "relation": "calls", "source_location": "L5" },
+    { "source": "n_worker", "target": "n_auth", "relation": "calls", "source_location": "L6" },
+    { "source": "n_api", "target": "n_auth", "relation": "calls", "source_location": "L7" }
+  ]
+}
+JSON
+
+    cat <<'EOF' > "${adv_dir}/specs/001-adv/tasks_aud007.md"
+## Phase 1: Prior
+- [X] T001 Add `tests/test_api.py` and review addressed caller `src/worker.py`
+> Note: `tests/test_api.py` is deferred until follow-up.
+
+## Phase 2: Active
+- [ ] [P] T002 Refactor `src/api.py:10:5` and `[src/[id].tsx](src/[id].tsx#L12)`
+- [ ] T003 [P][US1] Harden `src/auth.py:L12:3-L20:8`
+EOF
+    local adv_imp7
+    adv_imp7="$(speckit_graph_local_impact "adv_reg[v1.6.2]/graphify-out/graph.json" "adv_reg[v1.6.2]/specs/001-adv/tasks_aud007.md" "" "" "adv_reg[v1.6.2]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.target_files.join(","),"src/[id].tsx,src/api.py,src/auth.py",process.argv[2]+" targets"); a.strictEqual(o.missing_tests.map(x=>x.target_file).join(","),"src/[id].tsx,src/api.py,src/auth.py",process.argv[2]+" missing_tests"); a.strictEqual(o.unaddressed_callers.map(x=>x.caller_file).join(","),"src/cli.py",process.argv[2]+" callers"); a.strictEqual(o.parallel_collisions.map(c=>`${c.task_a}<->${c.task_b}:${c.relation}`).join(","),"T002<->T003:calls",process.argv[2]+" [P] collisions");' "$adv_imp7" "${label}(AUD-007/030)"
+
+    cat <<'EOF' > "${adv_dir}/specs/001-adv/tasks_aud008.md"
+## Phase 1: Core
+- [ ] T010 Add unit tests for `src/v1/auth.py`
+- [ ] T011 Update `src/v2/auth.py` token signing
+- [ ] T012 Add tests for search index behavior
+- [ ] T013 Refactor `src/routes/index.ts` routing
+- [ ] T014 Implement `src/auth.py` (no tests yet)
+- [ ] T015 Format logging messages in `src/cli.py`
+EOF
+    local adv_imp8 adv_imp8_v1 adv_f8 adv_p8 adv_cov8
+    adv_imp8="$(speckit_graph_local_impact "adv_reg[v1.6.2]/graphify-out/graph.json" "adv_reg[v1.6.2]/specs/001-adv/tasks_aud008.md" "" "" "adv_reg[v1.6.2]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),m=o.missing_tests.map(x=>x.target_file); a.ok(m.includes("src/v2/auth.py"),process.argv[2]+" v2/auth"); a.ok(m.includes("src/routes/index.ts"),process.argv[2]+" routes/index.ts"); a.ok(m.includes("src/auth.py"),process.argv[2]+" no tests yet");' "$adv_imp8" "${label}(AUD-008 local_impact)"
+
+    cat <<'EOF' > "${adv_dir}/specs/001-adv/tasks_aud008_v1.md"
+## Phase 1: Core
+- [ ] T010 Add unit tests for `src/v1/auth.py` in `tests/v1/test_auth.py`
+- [ ] T011 Update `src/v2/auth.py` token signing
+EOF
+    adv_imp8_v1="$(speckit_graph_local_impact "adv_reg[v1.6.2]/graphify-out/graph.json" "adv_reg[v1.6.2]/specs/001-adv/tasks_aud008_v1.md" "" "" "adv_reg[v1.6.2]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),m=o.missing_tests.map(x=>x.target_file); a.ok(!m.includes("src/v1/auth.py"),process.argv[2]+" v1 covered"); a.ok(m.includes("src/v2/auth.py"),process.argv[2]+" v2 not suppressed");' "$adv_imp8_v1" "${label}(AUD-008 v1 vs v2)"
+
+    adv_f8='[{"source_ref":"impact:test:src/v2/auth.py","category":"missing_test","target_file":"src/v2/auth.py","caller_file":"","summary":"Add tests for src/v2/auth.py"},{"source_ref":"impact:test:src/routes/index.ts","category":"missing_test","target_file":"src/routes/index.ts","caller_file":"","summary":"Add tests for src/routes/index.ts"},{"source_ref":"impact:test:src/auth.py","category":"missing_test","target_file":"src/auth.py","caller_file":"","summary":"Add tests for src/auth.py"},{"source_ref":"impact:caller:src/cli.py->src/auth.py","category":"unaddressed_caller","target_file":"src/auth.py","caller_file":"src/cli.py","summary":"Verify caller src/cli.py for src/auth.py"}]'
+    adv_p8="$(speckit_graph_apply_tasks "adv_reg[v1.6.2]/specs/001-adv/tasks_aud008.md" "$adv_f8" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]); a.strictEqual(o.net_new_count,4,process.argv[2]);' "$adv_p8" "${label}(AUD-008 apply)"
+
+    printf '## Phase 1: Core\n- [ ] T020 Update call site in `src/cli.py` for `src/auth.py` contract change\n' > "${adv_dir}/specs/001-adv/tasks_aud008_cov.md"
+    adv_cov8="$(speckit_graph_apply_tasks "adv_reg[v1.6.2]/specs/001-adv/tasks_aud008_cov.md" '[{"source_ref":"impact:caller:src/cli.py->src/auth.py","category":"unaddressed_caller","target_file":"src/auth.py","caller_file":"src/cli.py","summary":"Verify caller src/cli.py for src/auth.py"}]' | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]); a.strictEqual(o.covering_open_tasks.join(","),"T020");' "$adv_cov8" "${label}(AUD-008 genuine caller)"
+
+    # v1.6.2 R1: speckit_graph_hooks (before_plan, after_tasks, after_converge + legacy migration + AUD-006 YAML surgery) across Python 3 & Node.js fallback
+    local hk_empty="${root_dir}/hooks proj[v1.6.2]"
     mkdir -p "${hk_empty}"
     local hk_s0 hk_off0 hk_on1 hk_on2 hk_s1 hk_off1 hk_s2
     hk_s0="$(speckit_graph_hooks "${hk_empty}" "status" | tr -d '\r')"
@@ -1910,23 +2350,93 @@ JSON
     hk_yml_off="$(cat "${hk_empty}/.specify/extensions.yml")"
     hk_s2="$(speckit_graph_hooks "${hk_empty}" "status" | tr -d '\r')"
 
-    # Rich YAML preservation & partial/invalid checks
-    local hk_rich="${root_dir}/hooks rich[v1.6.1]"
+    # AUD-006 + Legacy Migration: # Top comment, # inline comment, blank lines, ---, |/> block scalars, multiline [...],
+    # and legacy speckit-graph under after_clarify & before_analyze alongside other-ext & other-analyzer!
+    local hk_rich="${root_dir}/hooks rich[v1.6.2]"
     mkdir -p "${hk_rich}/.specify"
-    printf '\xef\xbb\xbf# Ext config\ninstalled: [ext-alpha, ext-beta]\nsettings:\n  note: "team: alpha # test"\ncustom_empty: {}\nnull_section:\nhooks:\n  after_clarify:\n    extension: other-ext\n    command: speckit.other\n    enabled: true\n    optional: true\n    condition: "env.CI is set"\n  before_analyze:\n    - extension: other-analyzer\n      command: other.cmd\n      enabled: true\n      prompt: "Check: [a] #b"\n    - extension: speckit-graph\n      command: speckit.graph\n      enabled: true\n  after_tasks: []\n  custom_event:\n    - extension: custom-ext\n      command: custom.cmd\n      enabled: true\n' > "${hk_rich}/.specify/extensions.yml"
-    local r_on r_off r_yml_on r_yml_off
+    cat <<'YAML' > "${hk_rich}/.specify/extensions.yml.body"
+---
+# Top comment
+
+installed: [
+  ext-alpha,
+  ext-beta
+]
+settings:
+  note: "team: alpha # test" # inline comment
+  literal_block: |
+    line one
+    line two
+  folded_block: >
+    folded text
+    continues here
+custom_empty: {}
+null_section:
+
+hooks: # hooks inline
+  after_clarify:
+    - extension: other-ext
+      command: speckit.other
+      enabled: true
+      optional: true
+      condition: "env.CI is set"
+    - extension: speckit-graph
+      command: speckit.graph
+      enabled: true
+  before_analyze:
+    - extension: other-analyzer
+      command: other.cmd
+      enabled: true
+      prompt: "Check: [a] #b"
+    - extension: speckit-graph
+      command: speckit.graph
+      enabled: true
+  before_specify: [] # keep empty
+  custom_event:
+    - extension: custom-ext
+      command: custom.cmd
+      enabled: true
+YAML
+    printf '\xef\xbb\xbf' > "${hk_rich}/.specify/extensions.yml"
+    cat "${hk_rich}/.specify/extensions.yml.body" >> "${hk_rich}/.specify/extensions.yml"
+    rm -f "${hk_rich}/.specify/extensions.yml.body"
+    local r_pre r_on r_off r_yml_on r_yml_off
+    r_pre="$(speckit_graph_hooks "${hk_rich}" "status" | tr -d '\r')"
     r_on="$(speckit_graph_hooks "${hk_rich}" "on" | tr -d '\r')"
     r_yml_on="$(cat "${hk_rich}/.specify/extensions.yml")"
+    # Optional PyYAML verification with explicit skip message if absent (AUD-023)
+    if "$PY_BIN" -c 'import yaml' >/dev/null 2>&1; then
+      "$PY_BIN" - "$(host_path "${hk_rich}/.specify/extensions.yml")" "$label" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], "r", encoding="utf-8"))
+lbl = sys.argv[2]
+assert d["installed"] == ["ext-alpha", "ext-beta"], f"{lbl}: installed"
+assert d["settings"]["note"] == "team: alpha # test", f"{lbl}: note"
+assert "line one" in d["settings"]["literal_block"] and "line two" in d["settings"]["literal_block"], f"{lbl}: literal_block"
+h = d["hooks"]
+assert h["before_specify"] == [], f"{lbl}: before_specify"
+assert [x["extension"] for x in h["after_clarify"]] == ["other-ext"], f"{lbl}: after_clarify legacy migrated"
+assert [x["extension"] for x in h["before_analyze"]] == ["other-analyzer"], f"{lbl}: before_analyze legacy migrated"
+assert len(h["before_plan"]) == 1 and len(h["after_tasks"]) == 1 and len(h["after_converge"]) == 1, f"{lbl}: 3 backbone hooks"
+PY
+    else
+      echo "[INFO] ${label}: Skipping PyYAML round-trip check (PyYAML not installed in ${PY_BIN})."
+    fi
     r_off="$(speckit_graph_hooks "${hk_rich}" "off" | tr -d '\r')"
     r_yml_off="$(cat "${hk_rich}/.specify/extensions.yml")"
 
+    # AUD-006: YAML 1.1 booleans (enabled: yes / no / off, optional: no) + skipped_by_condition
     local hk_part="${root_dir}/hooks_partial"
     mkdir -p "${hk_part}/.specify"
-    printf 'hooks:\n  after_clarify:\n    extension: speckit-graph\n    command: speckit.graph\n    enabled: true\n    condition: null\n  before_analyze:\n    - extension: speckit-graph\n      command: speckit.graph\n      enabled: false\n  after_converge:\n    - extension: speckit-graph\n      command: speckit.graph\n      enabled: true\n      condition: "env.CI == 1"\n' > "${hk_part}/.specify/extensions.yml"
+    printf 'hooks:\n  before_plan:\n    extension: speckit-graph\n    command: speckit.graph\n    enabled: yes\n    optional: no\n    condition: null\n  after_tasks:\n    - extension: speckit-graph\n      command: speckit.graph\n      enabled: no\n  after_converge:\n    - extension: speckit-graph\n      command: speckit.graph\n      enabled: off\n' > "${hk_part}/.specify/extensions.yml"
+    local p_bool_st
+    p_bool_st="$(speckit_graph_hooks "${hk_part}" "status" | tr -d '\r')"
+
+    printf 'hooks:\n  before_plan:\n    extension: speckit-graph\n    command: speckit.graph\n    enabled: true\n    condition: null\n  after_tasks:\n    - extension: speckit-graph\n      command: speckit.graph\n      enabled: false\n  after_converge:\n    - extension: speckit-graph\n      command: speckit.graph\n      enabled: true\n      condition: "env.CI == 1"\n' > "${hk_part}/.specify/extensions.yml"
     local p_st
     p_st="$(speckit_graph_hooks "${hk_part}" "status" | tr -d '\r')"
 
-    printf '\thooks:\n  after_clarify: []\n' > "${hk_part}/.specify/extensions.yml"
+    printf '\thooks:\n  before_plan: []\n' > "${hk_part}/.specify/extensions.yml"
     local bad_sha_before bad_sha_after
     bad_sha_before="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${hk_part}/.specify/extensions.yml")")"
     for bad_act in status on off; do
@@ -1938,19 +2448,21 @@ JSON
     bad_sha_after="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${hk_part}/.specify/extensions.yml")")"
     assert_eq "$bad_sha_after" "$bad_sha_before" "${label}: invalid YAML left untouched"
 
-    node - "$label" "$(host_path "${hk_empty}/.specify/extensions.yml")" "$(host_path "${hk_rich}/.specify/extensions.yml")" "$(host_path "${root_dir}/hooks_summary.json")" "$hk_s0" "$hk_off0" "$hk_on1" "$hk_on2" "$hk_s1" "$hk_off1" "$hk_s2" "$hk_yml_on" "$hk_yml_off" "$r_on" "$r_off" "$r_yml_on" "$r_yml_off" "$p_st" <<'JS'
+    node - "$label" "$(host_path "${hk_empty}/.specify/extensions.yml")" "$(host_path "${hk_rich}/.specify/extensions.yml")" "$(host_path "${root_dir}/hooks_summary.json")" "$hk_s0" "$hk_off0" "$hk_on1" "$hk_on2" "$hk_s1" "$hk_off1" "$hk_s2" "$hk_yml_on" "$hk_yml_off" "$r_pre" "$r_on" "$r_off" "$r_yml_on" "$r_yml_off" "$p_bool_st" "$p_st" <<'JS'
 const assert = require("assert");
 const fs = require("fs");
-const [label, emptyYmlPath, richYmlPath, outPath, s0s, off0s, on1s, on2s, s1s, off1s, s2s, yOn, yOff, rOns, rOffs, rYOn, rYOff, pSts] = process.argv.slice(2);
+const [label, emptyYmlPath, richYmlPath, outPath, s0s, off0s, on1s, on2s, s1s, off1s, s2s, yOn, yOff, rPres, rOns, rOffs, rYOn, rYOff, pBools, pSts] = process.argv.slice(2);
 const s0 = JSON.parse(s0s), off0 = JSON.parse(off0s), on1 = JSON.parse(on1s), on2 = JSON.parse(on2s), s1 = JSON.parse(s1s), off1 = JSON.parse(off1s), s2 = JSON.parse(s2s);
-const rOn = JSON.parse(rOns), rOff = JSON.parse(rOffs), pSt = JSON.parse(pSts);
+const rPre = JSON.parse(rPres), rOn = JSON.parse(rOns), rOff = JSON.parse(rOffs), pBool = JSON.parse(pBools), pSt = JSON.parse(pSts);
 
+assert.strictEqual(Object.keys(s0.managed_hooks).join(","), "before_plan,after_tasks,after_converge", label + ": managed_hooks keys");
 assert.strictEqual(s0.file_exists, false, label + ": s0 file_exists");
 assert.strictEqual(s0.overall_state, "off", label + ": s0 off");
 assert.strictEqual(off0.removed_count, 0, label + ": off0 removed_count");
 assert.strictEqual(on1.overall_state, "on", label + ": on1 on");
 assert.strictEqual(on1.modified, true, label + ": on1 modified");
 assert.strictEqual(on2.overall_state, "on", label + ": on2 idempotent");
+assert.strictEqual(on2.modified, false, label + ": on2 0-byte idempotent");
 assert.strictEqual((yOn.match(/command:\s*speckit\.graph/g) || []).length, 3, label + ": 3 managed commands");
 assert.strictEqual(s1.overall_state, "on", label + ": s1 on");
 assert.strictEqual(off1.overall_state, "off", label + ": off1 off");
@@ -1959,18 +2471,30 @@ assert.ok(/^hooks:\s*\{\}/m.test(yOff), label + ": off writes hooks: {}");
 assert.strictEqual(s2.overall_state, "off", label + ": s2 off");
 assert.strictEqual(s2.file_exists, true, label + ": s2 file_exists");
 
+assert.strictEqual(rPre.overall_state, "partial", label + ": legacy hooks report partial");
 assert.strictEqual(rOn.overall_state, "on", label + ": rich on");
+assert.strictEqual(rOn.removed_count, 2, label + ": rich on auto-migrated 2 legacy entries");
 assert.strictEqual(rOn.unrelated_hook_count, 3, label + ": rich unrelated 3");
-assert.ok(rYOn.includes("ext-alpha") && rYOn.includes("other-ext") && rYOn.includes("other-analyzer") && rYOn.includes("custom-ext") && /after_tasks:\s*\[\]/.test(rYOn), label + ": rich on preserves unrelated entries");
+for (const tok of ["---", "# Top comment", "# inline comment", "literal_block: |", "folded_block: >", "ext-alpha", "ext-beta", "other-ext", "other-analyzer", "custom-ext", "before_specify: [] # keep empty"]) {
+  assert.ok(rYOn.includes(tok), label + ": rich on preserves " + tok);
+  assert.ok(rYOff.includes(tok), label + ": rich off preserves " + tok);
+}
+assert.ok(/\n\n/.test(rYOn) && /\n\n/.test(rYOff), label + ": blank lines preserved");
+assert.strictEqual((rYOn.match(/command:\s*speckit\.graph/g) || []).length, 3, label + ": exactly 3 speckit.graph entries after legacy migration");
 assert.strictEqual(rOff.overall_state, "off", label + ": rich off");
 assert.strictEqual(rOff.removed_count, 3, label + ": rich off removed 3");
 assert.strictEqual(rOff.unrelated_hook_count, 3, label + ": rich off keeps 3 unrelated");
 assert.ok(!rYOff.includes("speckit-graph") && !rYOff.includes("speckit.graph"), label + ": rich off removes all speckit-graph");
-assert.ok(rYOff.includes("other-ext") && rYOff.includes("other-analyzer") && rYOff.includes("custom-ext") && /after_tasks:\s*\[\]/.test(rYOff), label + ": rich off keeps unrelated");
+
+assert.strictEqual(pBool.overall_state, "partial", label + ": AUD-006 bool partial");
+assert.strictEqual(pBool.managed_hooks.before_plan.effective_status, "active", label + ": AUD-006 enabled:yes active");
+assert.strictEqual(pBool.managed_hooks.before_plan.optional, false, label + ": AUD-006 optional:no false");
+assert.strictEqual(pBool.managed_hooks.after_tasks.effective_status, "disabled", label + ": AUD-006 enabled:no disabled");
+assert.strictEqual(pBool.managed_hooks.after_converge.effective_status, "disabled", label + ": AUD-006 enabled:off disabled");
 
 assert.strictEqual(pSt.overall_state, "partial", label + ": partial");
-assert.strictEqual(pSt.managed_hooks.after_clarify.effective_status, "active", label + ": after_clarify active");
-assert.strictEqual(pSt.managed_hooks.before_analyze.effective_status, "disabled", label + ": before_analyze disabled");
+assert.strictEqual(pSt.managed_hooks.before_plan.effective_status, "active", label + ": before_plan active");
+assert.strictEqual(pSt.managed_hooks.after_tasks.effective_status, "disabled", label + ": after_tasks disabled");
 assert.strictEqual(pSt.managed_hooks.after_converge.effective_status, "skipped_by_condition", label + ": after_converge skipped_by_condition");
 
 for (const fp of [emptyYmlPath, richYmlPath]) {
@@ -1978,7 +2502,7 @@ for (const fp of [emptyYmlPath, richYmlPath]) {
   assert.ok(!(b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF), label + ": BOM-free " + fp);
   assert.ok(!b.toString("utf8").includes("\r"), label + ": LF-only " + fp);
 }
-fs.writeFileSync(outPath, JSON.stringify({ s0, off0, on1, on2, s1, off1, s2, yOn, yOff, rOn, rOff, rYOn, rYOff, pSt }, null, 2) + "\n", "utf8");
+fs.writeFileSync(outPath, JSON.stringify({ s0, off0, on1, on2, s1, off1, s2, yOn, yOff, rPre, rOn, rOff, rYOn, rYOff, pBool, pSt }, null, 2) + "\n", "utf8");
 JS
   )
 }
@@ -1997,13 +2521,13 @@ const assert = require("assert");
 const fs = require("fs");
 const pyObj = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const nodeObj = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-assert.deepStrictEqual(nodeObj, pyObj, "v1.6.1: Python 3 and Node.js speckit-graph helper outputs must have 100% JSON & Markdown parity");
+assert.deepStrictEqual(nodeObj, pyObj, "v1.6.2: Python 3 and Node.js speckit-graph helper outputs must have 100% JSON & Markdown parity");
 const pyHk = JSON.parse(fs.readFileSync(process.argv[4], "utf8"));
 const nodeHk = JSON.parse(fs.readFileSync(process.argv[5], "utf8"));
-assert.deepStrictEqual(nodeHk, pyHk, "v1.6.1(R1): Python 3 and Node.js speckit_graph_hooks outputs must have 100% JSON & YAML parity");
+assert.deepStrictEqual(nodeHk, pyHk, "v1.6.2(R1): Python 3 and Node.js speckit_graph_hooks outputs must have 100% JSON & YAML parity");
 JS
 
-echo "[Bash] Testing v1.6.1 install.sh 6-target --with-graphify matrix (relative + bracketed [v1.6] + idempotent reinstall)..."
+echo "[Bash] Testing v1.6.2 install.sh 6-target --with-graphify matrix (relative + bracketed [v1.6] + idempotent reinstall)..."
 G_INST_SH="${TMP_BASE}/graph_inst_sh[v1.6]"
 mkdir -p "${G_INST_SH}/ws[v1.6]"
 (
@@ -2021,6 +2545,7 @@ mkdir -p "${G_INST_SH}/ws[v1.6]"
   [ -f "./cfg_ag[v1.6]/plugins/speckit-graph/skills/speckit-graph/SKILL.md" ]
   [ ! -e "./cfg_ag[v1.6]/plugins/speckit-graph/speckit-graph" ]
   [ ! -e "./cfg_ag[v1.6]/plugins/speckit-graph/mcp_config.json" ]
+  assert_dir_utf8_no_bom_lf "./cfg_ag[v1.6]" "AUD-001(install.sh antigravity --with-graphify)"
 
   # agy (--addon-only --with-graphify + idempotent reinstall)
   "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "./cfg_agy[v1.6]" --with-graphify >/dev/null
@@ -2070,48 +2595,217 @@ assert_eq "$(cat "${TEMP_HOME_AG}/.gemini/config/skills/speckit-specify/SKILL.md
 assert_eq "$(find "${TEMP_HOME_AG}/.gemini/config/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "5" "install.sh temp HOME --addon-only keeps 1 core + 4 Plus skills"
 [ ! -e "${TEMP_HOME_AG}/.gemini/config/skills/speckit-graph" ]
 [ -f "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-bridge/plugin.json" ]
+[ -f "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-bridge/assets/logo.svg" ]
 [ -f "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-graph/plugin.json" ]
 [ -f "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-graph/skills/speckit-graph/SKILL.md" ]
 [ ! -e "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-graph/mcp_config.json" ]
 
-echo "[Bash] Testing M2/v1.6.1 repo-wide UTF-8 no-BOM + LF across tracked files and < 24000 B across all 14 SKILL.md files..."
-"$PY_BIN" - "$(host_path "${REPO_ROOT}")" <<'PY'
-import pathlib, re, subprocess, sys
+echo "[Bash] Testing v1.6.2 repo-wide .gitattributes, UTF-8 no-BOM LF, locked 9 core SHA-256 hashes, v1.5.1 parity, and 14-skill caps..."
+"$PY_BIN" - "$(host_path "${REPO_ROOT}")" "$(host_path "${TMP_BASE}")" <<'PY'
+import hashlib, json, pathlib, re, subprocess, sys
 
 repo = pathlib.Path(sys.argv[1])
+tmp_base = pathlib.Path(sys.argv[2])
+
+# AUD-001: .gitattributes exists and enforces * text=auto eol=lf
+ga = repo / ".gitattributes"
+assert ga.is_file(), "AUD-001: root .gitattributes must exist"
+ga_txt = ga.read_text(encoding="utf-8")
+assert re.search(r"^\*\s+text=auto\s+eol=lf\r?$", ga_txt, re.M), "AUD-001: .gitattributes must enforce '* text=auto eol=lf'"
+
 proc = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], stdout=subprocess.PIPE, check=True)
 tracked = [p for p in proc.stdout.decode("utf-8").split("\0") if p]
-assert len(tracked) > 0, "Expected tracked files"
+if ".gitattributes" not in tracked:
+    tracked.append(".gitattributes")
+assert len(tracked) >= 35, f"Expected >= 35 tracked files, found {len(tracked)}"
+stale_pat = re.compile(r"1\.3\.[012]|1\.4\.0|1\.6\.0|1\.6\.1")
 for rel in tracked:
     fp = repo / rel
     raw = fp.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {rel}"
-    raw.decode("utf-8")
+    txt = raw.decode("utf-8")
     assert b"\r" not in raw, f"CR/CRLF found in {rel}"
+    if fp.name not in ("Verify-SpecKitPlus.ps1", "verify_bash.sh"):
+        assert not stale_pat.search(txt), f"Stale 1.3.x/1.4.0/1.6.0/1.6.1 version found in {rel}"
 
+# Exact locked LF SHA-256 hashes of the 9 core SKILL.md files (v1.5.1 + speckit_plus_version: 1.6.2)
+expected_core_hashes = {
+    "speckit-analyze":      "0651CE72B05414A6E400916298768EDE85A22AE09126DFB5963A080A8E0CD382",
+    "speckit-checklist":    "250F1796235EB690971CFDD01899F497EBCDC345F17AE62FD3EA99095C6CFB43",
+    "speckit-clarify":      "1CC20F0E7BDEB70A2D23C029200CA66F9898809E60A02FBC87C61024A51D0C4C",
+    "speckit-constitution": "735525648425B40B2DEB252101AE329B8C1810AD8F78B9B716C5B6713BDD1102",
+    "speckit-converge":     "0D97ED6D310C7465F8B6B933C891F9A9169637E97C1D713AD042DFFF73550C47",
+    "speckit-implement":    "0CCE47ABD5E3AD428E0944CD2132A1649C644C2C29D0708E3DB486440E3C141B",
+    "speckit-plan":         "5FBD6630836DC1D442FCEF9D6A524C8B6DF6E90BF8C63F665F514B2B258CF0FA",
+    "speckit-specify":      "966FE8A4D8297AC294F4C6396957F91E54542E09BCF898EB24C71036F965EA96",
+    "speckit-tasks":        "61FB1D3ADC560C41A73E05F66D377C7C4B5A2DD1B003710FE3B53F12455866C6",
+}
+for name, exp_sha in expected_core_hashes.items():
+    sf = repo / "skills" / name / "SKILL.md"
+    act_sha = hashlib.sha256(sf.read_bytes()).hexdigest().upper()
+    assert act_sha == exp_sha, f"AUD-024: {name}/SKILL.md SHA-256 mismatch: {act_sha} != {exp_sha}"
+    txt = sf.read_text(encoding="utf-8")
+    assert re.search(r'version:\s*"1\.5\.1"', txt), f"{name}: missing version 1.5.1"
+    assert re.search(r'speckit_plus_version:\s*"1\.6\.2"', txt), f"{name}: missing speckit_plus_version 1.6.2"
+    assert "--script py" in txt and "Windows PowerShell 5.1" in txt, f"{name}: missing --script py or PS 5.1 notice"
+
+# 14-skill < 24,000 B cap + AUD-010 checklist < 22,500 B
 skill_files = sorted(list((repo / "skills").glob("*/SKILL.md")) + list((repo / "addons").glob("*/skills/*/SKILL.md")))
 assert len(skill_files) == 14, f"Expected 14 SKILL.md files, found {len(skill_files)}"
 for sf in skill_files:
     raw = sf.read_bytes()
     assert len(raw) < 24000, f"{sf} total bytes {len(raw)} >= 24000"
+    if sf.parent.name == "speckit-checklist":
+        assert len(raw) < 22500, f"AUD-010: speckit-checklist/SKILL.md {len(raw)} >= 22500"
     txt = raw.decode("utf-8")
-    m = re.match(r"^---\n.*?\n---\n(.*)$", txt, re.S)
+    m = re.match(r"^---\r?\n.*?\r?\n---\r?\n(.*)$", txt, re.S)
     assert m is not None, f"{sf} missing YAML frontmatter"
     body_bytes = len(m.group(1).encode("utf-8"))
     assert body_bytes < 24000, f"{sf} body bytes {body_bytes} >= 24000"
 
+# AUD-011/012/020/021/024/026/027/028/032 contract assertions
+analyze_txt = (repo / "skills/speckit-analyze/SKILL.md").read_text(encoding="utf-8")
+assert "SPECIFY_FEATURE_NO_PERSIST=1" in analyze_txt and '$env:SPECIFY_FEATURE_NO_PERSIST = "1"' in analyze_txt
+assert re.search(r"/speckit-implement.*`/speckit-team-implement`.*`/speckit-autoloop`", analyze_txt)
+checklist_txt = (repo / "skills/speckit-checklist/SKILL.md").read_text(encoding="utf-8")
+assert re.search(r"^   - plan\.md: Technical details, dependencies\r?$", checklist_txt, re.M)
+assert "```powershell" in checklist_txt and "(matching the host OS if multiple exist)" in checklist_txt
+converge_txt = (repo / "skills/speckit-converge/SKILL.md").read_text(encoding="utf-8")
+assert re.search(r"/speckit-implement.*`/speckit-team-implement`.*`/speckit-autoloop`", converge_txt)
+agents_txt = (repo / "rules/AGENTS.md").read_text(encoding="utf-8")
+assert "v1.6.2" in agents_txt and "without altering any core SKILL.md file" not in agents_txt and "--addon-only" in agents_txt
+assert "index.json.corrupt" in agents_txt and "- **Related Feature**:" in agents_txt
+assert re.search(r"tasks_appended.*`/speckit-autoloop`", agents_txt) and re.search(r"open_tasks_pending.*`/speckit-autoloop`", agents_txt)
+council_txt = (repo / "skills/speckit-council/SKILL.md").read_text(encoding="utf-8")
+assert "Bound Feature: Unbound" in council_txt and re.search(r"council-product.*if spawned", council_txt)
+discuss_txt = (repo / "skills/speckit-discuss/SKILL.md").read_text(encoding="utf-8")
+assert "Bound Feature: Unbound" in discuss_txt
+
+# AUD-024: Functional Priority 1 & Priority 2 index.json brief reuse simulation
+sim_dir = tmp_base / "v132_r5_bash_sim"
+(sim_dir / ".specify/discussions").mkdir(parents=True, exist_ok=True)
+(sim_dir / "specs/001-feature-a").mkdir(parents=True, exist_ok=True)
+(sim_dir / "specs/002-feature-b").mkdir(parents=True, exist_ok=True)
+arch = ".specify/discussions/20261129-060000-auth.md"
+for rel in (arch, "specs/001-feature-a/discussion.md", "specs/002-feature-b/discussion.md"):
+    (sim_dir / rel).write_text("# Brief: Auth\n", encoding="utf-8")
+idx_path = sim_dir / ".specify/discussions/index.json"
+idx_path.write_text(json.dumps({
+    "latest": arch,
+    "entries": [
+        {"slug": "auth", "topic": "Auth", "file": arch, "feature_directory": "specs/001-feature-a"},
+        {"slug": "002-feature-b", "topic": "Auth", "file": "specs/002-feature-b/discussion.md", "feature_directory": "specs/002-feature-b"},
+    ]
+}, indent=2) + "\n", encoding="utf-8")
+loaded = json.loads(idx_path.read_text(encoding="utf-8"))
+ea = next(e for e in loaded["entries"] if e["feature_directory"] == "specs/001-feature-a")
+eb = next(e for e in loaded["entries"] if e["feature_directory"] == "specs/002-feature-b")
+assert (sim_dir / ea["file"]).is_file() and eb["file"] == "specs/002-feature-b/discussion.md" and (sim_dir / eb["file"]).is_file()
+
 graph_skill_txt = (repo / "addons/speckit-graph/skills/speckit-graph/SKILL.md").read_text(encoding="utf-8")
-assert "uv tool install graphifyy" in graph_skill_txt, "speckit-graph SKILL.md missing uv tool install graphifyy"
-assert "two 'y's" in graph_skill_txt and "two `y`s" in graph_skill_txt, "speckit-graph SKILL.md missing two-y graphifyy warning"
-assert "Automatic Hook Invocation" in graph_skill_txt and "Direct Interactive" in graph_skill_txt, "speckit-graph SKILL.md missing hook vs interactive Priority 3 split"
-assert "NEVER silently install `graphifyy`" in graph_skill_txt, "speckit-graph SKILL.md missing no-silent-install guardrail"
-assert re.search(r"hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>", graph_skill_txt) and "INVALID_GRAPH_HOOK_ACTION" in graph_skill_txt, "speckit-graph SKILL.md missing hooks CLI contract"
+assert "uv tool install graphifyy" in graph_skill_txt
+assert "two 'y's" in graph_skill_txt and "two `y`s" in graph_skill_txt
+assert "Automatic Hook Invocation" in graph_skill_txt and "Direct Interactive" in graph_skill_txt
+assert "NEVER silently install `graphifyy`" in graph_skill_txt
+assert "check_prerequisites.py" in graph_skill_txt and "check-prerequisites.*" not in graph_skill_txt
+assert re.search(r"hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>", graph_skill_txt) and "INVALID_GRAPH_HOOK_ACTION" in graph_skill_txt
+assert "before_plan" in graph_skill_txt and "after_tasks" in graph_skill_txt and "after_converge" in graph_skill_txt and "INVALID_GRAPH_PATH" in graph_skill_txt
 auto_skill_txt = (repo / "skills/speckit-autoloop/SKILL.md").read_text(encoding="utf-8")
-assert "--graph" in auto_skill_txt and "code_tasks_sha256" in auto_skill_txt and "audit_mutation_violation" in auto_skill_txt, "speckit-autoloop SKILL.md missing --graph / SHA-256 cache contract"
+assert "--graph" in auto_skill_txt and "code_tasks_sha256" in auto_skill_txt and "audit_mutation_violation" in auto_skill_txt and "hooks.after_autoloop" in auto_skill_txt
 for doc_rel in ("addons/speckit-graph/README.md", "README.md", "README.vi.md"):
     doc_txt = (repo / doc_rel).read_text(encoding="utf-8")
     assert "uv tool install graphifyy" in doc_txt, f"{doc_rel} missing uv tool install graphifyy"
-    assert "v1.6.1" in doc_txt and "hooks" in doc_txt, f"{doc_rel} missing v1.6.1 or hooks docs"
+    assert "v1.6.2" in doc_txt and "v1.5.1" in doc_txt and "hooks" in doc_txt and "before_plan" in doc_txt and "after_tasks" in doc_txt, f"{doc_rel} missing v1.6.2/v1.5.1/backbone hooks docs"
+assert "self-gated" in (repo / "addons/speckit-graph/README.md").read_text(encoding="utf-8")
 PY
 
-echo "[Bash] ALL BASH CHECKS PASSED!"
+echo "[Bash] Testing AUD-031 static bash -n syntax validation across references/*.md and scripts..."
+bash -n "${REPO_ROOT}/install.sh"
+bash -n "${REPO_ROOT}/tests/verify_bash.sh"
+"$PY_BIN" - "$(host_path "${REPO_ROOT}")" "$(host_path "${TMP_BASE}")" <<'PY'
+import pathlib, re, subprocess, sys, textwrap
+
+repo = pathlib.Path(sys.argv[1])
+tmp_dir = pathlib.Path(sys.argv[2]) / "ast_sh_blocks"
+tmp_dir.mkdir(parents=True, exist_ok=True)
+refs = sorted(list(repo.glob("skills/*/references/*.md")) + list(repo.glob("addons/*/skills/*/references/*.md")))
+count = 0
+for rf in refs:
+    txt = rf.read_text(encoding="utf-8")
+    for idx, m in enumerate(re.finditer(r"^([ \t]*)```bash\r?\n(.*?)^\1```[ \t]*\r?$", txt, re.S | re.M), 1):
+        count += 1
+        code = textwrap.dedent(m.group(2)).replace("\r\n", "\n")
+        out_f = tmp_dir / f"{rf.stem}_{idx}.sh"
+        out_f.write_text(code, encoding="utf-8", newline="\n")
+assert count >= 10, f"Expected >= 10 fenced bash blocks across references/*.md, found {count}"
+PY
+for sh_blk in "${TMP_BASE}/ast_sh_blocks/"*.sh; do
+  bash -n "$sh_blk"
+done
+
+# AUD-024: Optional live specify-cli --script py smoke test
+if command -v specify >/dev/null 2>&1; then
+  echo "[Bash] Testing AUD-024 optional live specify init --script py smoke test..."
+  PY_SPEC_DIR="${TMP_BASE}/py_e2e_bash"
+  mkdir -p "${PY_SPEC_DIR}"
+  (
+    cd "${PY_SPEC_DIR}"
+    specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py >/dev/null
+    mkdir -p specs/001-demo
+    printf '{"feature_directory":"specs/001-demo"}' > .specify/feature.json
+    printf '# Plan\n' > specs/001-demo/plan.md
+    if "$PY_BIN" .specify/scripts/python/check_prerequisites.py --json --require-spec --template checklist-template >/dev/null 2>&1; then
+      echo "ASSERT FAILED: check_prerequisites.py --require-spec should fail when spec.md is missing" >&2
+      exit 1
+    fi
+    printf '# Spec\n' > specs/001-demo/spec.md
+    printf '# Data Model\n## User\n- email: string max 254\n' > specs/001-demo/data-model.md
+    printf '# Tasks\n- [ ] T001 Implement User.email per data-model.md\n' > specs/001-demo/tasks.md
+    "$PY_BIN" .specify/scripts/python/check_prerequisites.py --json --require-spec --template checklist-template >/dev/null
+    "$PY_BIN" .specify/scripts/python/setup_tasks.py --json >/dev/null
+    "$PY_BIN" .specify/scripts/python/setup_plan.py --json >/dev/null
+    "$PY_BIN" .specify/scripts/python/resolve_template.py spec-template --json >/dev/null
+  )
+else
+  echo "[INFO] Skipping live specify init --script py smoke test (specify not on PATH)."
+fi
+
+# AUD-031: Optional live graphify CLI smoke test
+if command -v graphify >/dev/null 2>&1; then
+  echo "[Bash] Testing AUD-031 optional live graphify CLI smoke test..."
+  G_LIVE_SH="${TMP_BASE}/graphify_live_sh"
+  mkdir -p "${G_LIVE_SH}/src" "${G_LIVE_SH}/specs/001-live"
+  printf 'def add(a, b):\n    return a + b\n' > "${G_LIVE_SH}/src/math_util.py"
+  printf 'from math_util import add\ndef run():\n    return add(1, 2)\n' > "${G_LIVE_SH}/src/app.py"
+  printf '## Phase 1\n- [ ] T001 Update `src/math_util.py`\n' > "${G_LIVE_SH}/specs/001-live/tasks.md"
+  (
+    cd "${G_LIVE_SH}"
+    graphify extract . --code-only >/dev/null
+    [ -f "graphify-out/graph.json" ]
+    live_s="$(speckit_graph_local_scout "graphify-out/graph.json" "." "add math" "" | tr -d '\r')"
+    live_i="$(speckit_graph_local_impact "graphify-out/graph.json" "specs/001-live/tasks.md" "" "" "." "" | tr -d '\r')"
+    node -e 'const a=require("assert"),s=JSON.parse(process.argv[1]),i=JSON.parse(process.argv[2]); a.strictEqual(s.backend,"local_graph_json"); a.ok(s.code_node_count>=2); a.ok(i.target_files.includes("src/math_util.py"));' "$live_s" "$live_i"
+  )
+else
+  echo "[INFO] Skipping live graphify CLI smoke test (graphify not on PATH)."
+fi
+
+# AUD-009/AUD-024: Optional agy plugin validate --strict
+AGY_BIN=""
+if command -v agy >/dev/null 2>&1; then
+  AGY_BIN="$(command -v agy)"
+elif [ -n "${LOCALAPPDATA:-}" ] && command -v cygpath >/dev/null 2>&1; then
+  AGY_CAND="$(cygpath -u "${LOCALAPPDATA}")/agy/bin/agy.EXE"
+  if [ -x "$AGY_CAND" ]; then AGY_BIN="$AGY_CAND"; fi
+fi
+if [ -n "$AGY_BIN" ]; then
+  echo "[Bash] Running agy plugin validate --strict (${AGY_BIN})..."
+  "$AGY_BIN" plugin validate --strict "$(host_path "${REPO_ROOT}")"
+  "$AGY_BIN" plugin validate --strict "$(host_path "${REPO_ROOT}/addons/speckit-graph")"
+  "$AGY_BIN" plugin validate --strict "$(host_path "${INST_ADDON}/plugins/speckit-bridge")"
+  "$AGY_BIN" plugin validate --strict "$(host_path "${G_INST_SH}/cfg_ag[v1.6]/plugins/speckit-graph")"
+else
+  echo "[WARN] Skipping agy validate (agy CLI not found)"
+fi
+
+echo "[Bash] ALL SPECKIT PLUS v1.6.2 BASH VERIFICATION CHECKS PASSED!"

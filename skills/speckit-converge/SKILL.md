@@ -5,7 +5,8 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/converge.md"
-  version: "1.5.0"
+  version: "1.5.1"
+  speckit_plus_version: "1.6.2"
 ---
 
 
@@ -21,7 +22,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
 - If `.specify/` does not exist in the project root, automatically initialize it using the shell/runtime matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
+  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.1)**:
     ```powershell
     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
     ```
@@ -281,8 +282,8 @@ Append to the **end** of `tasks.md`, per the append contract:
 
 ### 8. Provide Next Actions (Handoff)
 
-- On **`tasks_appended`**: state how many net-new tasks were appended under which phase, and recommend both `/speckit-implement` (sequential single-agent) and `/speckit-team-implement` (parallel workers + independent reviewer gate) side-by-side to complete them; note that a follow-up converge run will find fewer or no remaining items.
-- On **`open_tasks_pending`**: state that `tasks.md` remained byte-for-byte unchanged because all remaining actionable gaps are already tracked by existing open `- [ ]` tasks (explicitly listing those open task IDs), recommend running `/speckit-implement` or `/speckit-team-implement` side-by-side to complete them, and explicitly state that the feature is **not** `converged` yet.
+- On **`tasks_appended`**: state how many net-new tasks were appended under which phase, and recommend `/speckit-implement` (sequential single-agent), `/speckit-team-implement` (parallel workers + independent reviewer gate), and `/speckit-autoloop` (or `/speckit-autoloop --team` for closed-loop multi-agent convergence) side-by-side to complete them; note that a follow-up converge run will find fewer or no remaining items.
+- On **`open_tasks_pending`**: state that `tasks.md` remained byte-for-byte unchanged because all remaining actionable gaps are already tracked by existing open `- [ ]` tasks (explicitly listing those open task IDs), recommend running `/speckit-implement`, `/speckit-team-implement`, or `/speckit-autoloop` (or `/speckit-autoloop --team`) side-by-side to complete them, and explicitly state that the feature is **not** `converged` yet.
 - On **`converged`**: recommend proceeding to review / opening a PR. No further implement pass is needed for this feature's specified scope.
 
 ### 9. Check for extension hooks

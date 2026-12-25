@@ -1,8 +1,8 @@
-# SpecKit Plus (`v1.6.1`)
+# SpecKit Plus (`v1.6.2`)
 
 > 🌐 **Language / Ngôn ngữ:** **English** | [Tiếng Việt](./README.vi.md)
 
-**Cross-Platform, Multi-Provider Spec-Driven Development (SDD) + Multi-Agent Teamwork Suite** built on top of [github/spec-kit](https://github.com/github/spec-kit) — compatible with **Google Antigravity (`agy`)**, **OpenAI Codex CLI**, **Claude Code**, **Cursor**, and **SKILL.md-compatible AI coding agents** on Windows, macOS, and Linux.
+**Cross-Platform, Multi-Provider Spec-Driven Development (SDD) + Multi-Agent Teamwork Suite** built on top of [github/spec-kit](https://github.com/github/spec-kit) — compatible with **Google Antigravity (`agy`)**, **OpenAI Codex CLI**, **Claude Code**, **Cursor**, **GitHub Copilot**, and **SKILL.md-compatible AI coding agents** on Windows, macOS, and Linux.
 
 ---
 
@@ -26,17 +26,17 @@
    - Persists resumable state in `.specify/.autoloop-state.json` (with `.gitignore` preflight), tracks `tasks_sha256`, `checklists_sha256`, and `impact_report_sha256` for Phase B non-mutation verification, uses 4-field canonical `finding_signatures` (`<gap-type>|<severity>|<source-ref>|<gap-key>`) so partial requirement narrowing never triggers false oscillation halts, and enforces 4 safety circuit breakers (`human_decision_required`, `stalled_no_progress`, `repeated_findings_oscillation`, `max_iterations_reached`).
    - **Optional `--graph` & `graphify-out/graph.json` Auto-Detection**: Automatically enables graph-assisted impact caching when `--graph` is passed or `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json`) exists. Computes a zero-token `code + tasks.md` SHA-256 (`code_tasks_sha256`) stamped onto `<FEATURE_DIR>/impact-report.md`: reuses the report on 100% match, re-runs `impact` (with `tasks.md` read-only) on mismatch, and on iterations `2+` re-runs only when `--team` is active with `>= 2` open `[P]` tasks. Excludes `impact-report.md` from `code_fingerprint`, defers `impact-report.md` rewrites when `.specify/.team-implement-state.json` has resumable waves (`Get-WaveReviewSnapshot` / Phase B isolation), suppresses `hooks.after_converge` `speckit-graph` triggers during Phase B, and triggers `/speckit-graph sync` confirmation once only after `✅ Converged`.
 5. **Optional Dual-Backend Code-Graph Intelligence Addon** (`addons/speckit-graph/` — `/speckit-graph` + `rules/AGENTS.md` Rule 4)
-   - **Zero-Collision Packaging**: Lives under `addons/speckit-graph/` (outside root `skills/`) with **no `mcp_config.json`**, preventing duplicate-server collisions with the official `graphify` plugin (`https://api.graphify.com/mcp`) while keeping default installs unchanged unless `-WithGraphify` / `--with-graphify` is passed.
+   - **Zero-Collision Packaging & Safe Auto-Upgrade**: Lives under `addons/speckit-graph/` (outside root `skills/`) with **no `mcp_config.json`**, preventing duplicate-server collisions with the official `graphify` plugin (`https://api.graphify.com/mcp`). Fresh installs without `-WithGraphify` / `--with-graphify` leave `speckit-graph` absent, while re-running `install.ps1` / `install.sh` automatically upgrades any pre-existing `speckit-graph` install (even without `-WithGraphify` / `--with-graphify`) to eliminate version skew.
    - **3-Tier Dual-Backend Resolution**: Prioritizes **Hosted Graphify MCP** (`graphify_graphify` / `graphify` with `commitSha` vs `HEAD` drift checks, `[semantic suggestion]` local verification, and explicit user consent before `set_workspace` or `remember`), falls back to **Open-Source Graphify Local CLI & `graphify-out/graph.json`** (`links` and `edges` dual-schema support via deterministic PowerShell 5.1/7+ and Bash Python/Node helpers), and exits cleanly in 1 informational line when neither backend is available.
    - **3 Modes + Smart Auto-Select**: `scout` writes `<FEATURE_DIR>/graph-context.md` (ranked touchpoints, Reuse Map, prior memory); `impact` writes `<FEATURE_DIR>/impact-report.md` (2-step file->symbol blast radius, unaddressed callers, missing linked tests, and same-phase `Parallel [P] Task Dependency Collisions`, keeping `tasks.md` strictly Read-Only by default with `--apply` Append-Only + Bridge Rule 3 open `- [ ]` deduplication); `sync` runs user-confirmed durable memory intake (Graphify Memory v2 `Memory > Needs review`) or local AST graph refresh.
-   - **Project-Level Hook Management (`/speckit-graph hooks on | off | status`)**: Manages `<REPO_ROOT>/.specify/extensions.yml` without requiring `<FEATURE_DIR>`, Hosted MCP, or `graphify` CLI. `hooks on` idempotently registers Spec Kit `v1.5.0`-compatible entries (`command: speckit.graph`, `condition: null`, `optional: false`, `enabled: true`, `priority: 10`) for `after_clarify` → `scout`, `before_analyze` → `impact` (read-only `tasks.md`), and `after_converge` → `sync` **only when `✅ Converged`** (`0` open `- [ ]` and `>= 1` `[x]`/`[X]` task, never triggering on `tasks_appended` / `open_tasks_pending` or mid-loop inside `/speckit-autoloop`); `hooks off` selectively removes only `speckit-graph` entries while preserving unrelated keys and hooks; `hooks status` performs read-only inspection (`on` / `partial` / `off`, `active` / `disabled` / `skipped_by_condition` / `missing`).
+   - **Project-Level Backbone Hook Management (`/speckit-graph hooks on | off | status`)**: Manages `<REPO_ROOT>/.specify/extensions.yml` without requiring `<FEATURE_DIR>`, Hosted MCP, or `graphify` CLI. `hooks on` idempotently registers 3 Spec Kit `v1.5.1`-compatible backbone hooks (`command: speckit.graph`, `condition: null`, `optional: false`, `enabled: true`, `priority: 10`) — **`before_plan` → `scout`**, **`after_tasks` → `impact`** (read-only `tasks.md`), and **`after_converge` → `sync`** — covering both streamlined (`specify -> plan -> tasks -> implement/autoloop -> converge`) and full (`specify -> clarify -> plan -> tasks -> analyze -> implement/autoloop -> converge`) workflows with zero duplicate runs, and automatically migrating legacy `after_clarify` / `before_analyze` entries. Because Spec Kit's skill-level hook protocol skips non-empty `condition` expressions, `after_converge` is self-gated inside `/speckit-graph` itself (executing `sync` **only** when `✅ Converged` with `0` open `- [ ]` tasks, `>= 1` `[x]`/`[X]` task, and no active `/speckit-autoloop` session, and immediately skipping cleanly on `tasks_appended` or `open_tasks_pending`); `hooks off` selectively removes only `speckit-graph` entries while preserving unrelated keys, hooks, and YAML comments; `hooks status` performs read-only inspection (`on` / `partial` / `off`, `active` / `disabled` / `skipped_by_condition` / `missing`).
    - **Tool-Neutral Core Bridge (Rule 4)**: `/speckit-specify` stays strictly technology-agnostic; `/speckit-plan` consumes optional `graph-context.md` Reuse Maps; `/speckit-team-implement` sequences coupled `[P]` task pairs from `impact-report.md` into consecutive waves; and read-only `speckit-reviewer` / `speckit-converge-auditor` agents are strictly forbidden from invoking `/speckit-graph` or `graphify` CLI during SHA-256 guarded audits.
-6. **Synced with GitHub Spec Kit `v1.5.0` (Upstream `v1.4.1`–`v1.5.0`)**
-   - **Citation-First Canonical Field Constraints & Drift Analysis**: `/speckit-tasks` cites canonical `data-model.md` `Entity.field` definitions (including type-encoded constraints) instead of duplicating unchanged constraint prose; `/speckit-analyze` audits constrained-field citations (`Constrained-Field Coverage` table) and flags missing/unresolved citations or contradictory task constraints as `HIGH` (upstream `#5458`); `/speckit-team-implement` and `/speckit-autoloop` pass/verify cited `data-model.md` constraints across Workers and Reviewers.
+6. **Synced with GitHub Spec Kit `v1.5.1`**
+   - **Citation-First Canonical Field Constraints & Drift Analysis**: `/speckit-tasks` cites canonical `data-model.md` `Entity.field` definitions (including type-encoded constraints) instead of duplicating unchanged constraint prose; `/speckit-analyze` sets `SPECIFY_FEATURE_NO_PERSIST=1` (upstream `#5851`) so one-off `SPECIFY_FEATURE_DIRECTORY` overrides never mutate `.specify/feature.json`, audits constrained-field citations (`Constrained-Field Coverage` table), and flags missing/unresolved citations or contradictory task constraints as `HIGH` (upstream `#5458`); `/speckit-team-implement` and `/speckit-autoloop` pass/verify cited `data-model.md` constraints across Workers and Reviewers.
    - **Spec-Required Checklist Guard**: `/speckit-checklist` enforces `-RequireSpec` / `--require-spec` across PowerShell, Bash, and Python setup scripts and loads `plan.md` directly as a required context artifact (upstream `#5785`).
-   - **Skill Version Provenance**: All 9 bundled core skills include `metadata.version: "1.5.0"` alongside `metadata.author` and `metadata.source` (upstream `#5456`).
-   - **Full 3-Runtime Script Support (`ps` / `sh` / `py`) & PowerShell 7+ (`pwsh`) Readiness**: Every skill resolves `.specify/scripts/powershell/`, `.specify/scripts/bash/`, and `.specify/scripts/python/` (`--script py`), and documents Spec Kit `v1.5.0`'s deprecation of Windows PowerShell 5.1 (upstream `#5662`, `#5788`, `#5789`).
-   - **UTF-8 BOM Tolerance, PS 5.1 Direct SHA-256 & Literal Bracketed-Path Safety**: Installers (`install.ps1` / `install.sh`) and Bash/PowerShell orchestration, autoloop, and graph helpers safely handle UTF-8 BOM inputs and literal bracketed directory paths (e.g., `proj[v1.6]`), compute SHA-256 directly via `[System.Security.Cryptography.SHA256]::Create()` without utility module-autoload failures under inherited PowerShell 7 `PSModulePath`, and emit strict BOM-free UTF-8 LF outputs.
+   - **Explicit Skill Version Provenance**: All 9 bundled core skills include `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.2"` alongside `metadata.author` and `metadata.source` (upstream `#5456`), clearly distinguishing SpecKit Plus-enhanced bundles from untouched upstream cores managed via `-AddonOnly` / `--addon-only`.
+   - **Full 3-Runtime Script Support (`ps` / `sh` / `py`) & PowerShell 7+ (`pwsh`) Readiness**: Every skill resolves `.specify/scripts/powershell/`, `.specify/scripts/bash/`, and `.specify/scripts/python/` (`--script py`), and documents Spec Kit `v1.5.1`'s deprecation of Windows PowerShell 5.1 (upstream `#5662`, `#5788`, `#5789`).
+   - **UTF-8 BOM Tolerance, Strict LF Normalization, PS 5.1 Direct SHA-256 & Literal Bracketed-Path Safety**: Installers (`install.ps1` / `install.sh`) normalize all installed skill, rule, and plugin text files to strict BOM-free UTF-8 LF (with `assets/logo.svg` bundled into `speckit-bridge`), validate `-WorkspacePath` / `--workspace-path`, tolerate UTF-8 BOM inputs and literal bracketed directory paths (e.g., `proj[v1.6]`), and compute SHA-256 directly via `[System.Security.Cryptography.SHA256]::Create()` without utility module-autoload failures under inherited PowerShell 7 `PSModulePath`.
 
 ---
 
@@ -49,44 +49,50 @@ flowchart TD
     Discuss --> Brief[".specify/discussions/index.json + latest.md"]
     Council --> Brief
     Brief -->|"Sections 1–5 + Bind specs/NNN/discussion.md"| Specify["/speckit-specify (spec.md)"]
-    Specify --> Clarify["/speckit-clarify"]
-    Clarify --> Plan["/speckit-plan (plan.md)"]
+    Specify --> Clarify["/speckit-clarify (Optional)"]
+    Specify -.->|"Streamlined flow"| Plan["/speckit-plan (plan.md)"]
+    Clarify --> Plan
     Specify -.->|"specs/NNN/discussion.md<br/>(Section 6 + Council)"| Plan
-    GraphScout["/speckit-graph scout (Optional)<br/>(graph-context.md Reuse Map)"] -.-> Plan
-    Plan --> Checklist["/speckit-checklist"]
+    GraphScout["/speckit-graph scout (Optional / before_plan)<br/>(graph-context.md Reuse Map)"] -.-> Plan
+    Plan --> Checklist["/speckit-checklist (Optional)"]
     Plan --> Tasks["/speckit-tasks (tasks.md)"]
-    Tasks -.-> GraphImpact["/speckit-graph impact (Optional)<br/>(impact-report.md Blast Radius & [P] Waves)"]
-    Tasks --> Analyze["/speckit-analyze"]
+    Tasks -.->|"after_tasks"| GraphImpact["/speckit-graph impact (Optional)<br/>(impact-report.md Blast Radius & [P] Waves)"]
+    Tasks --> Analyze["/speckit-analyze (Optional)"]
     GraphImpact -.-> Analyze
     GraphImpact -.-> TeamImpl
-    Analyze --> Impl["/speckit-implement<br/>(Single Agent - Small Scope)"]
-    Analyze --> TeamImpl["/speckit-team-implement<br/>(Parallel Workers -> Merge -> Reviewer Gate)"]
-    Analyze --> AutoLoop["/speckit-autoloop [--team] [--graph]<br/>(Closed-Loop Implement ↔ Converge until ✅ Converged)"]
+    Tasks -.->|"Streamlined flow"| Impl["/speckit-implement<br/>(Single Agent - Small Scope)"]
+    Tasks -.->|"Streamlined flow"| TeamImpl["/speckit-team-implement<br/>(Parallel Workers -> Merge -> Reviewer Gate)"]
+    Tasks -.->|"Streamlined flow"| AutoLoop["/speckit-autoloop [--team] [--graph]<br/>(Closed-Loop Implement ↔ Converge until ✅ Converged)"]
+    Analyze --> Impl
+    Analyze --> TeamImpl
+    Analyze --> AutoLoop
     Impl --> Converge["/speckit-converge"]
     TeamImpl --> Converge
     Converge -->|"If tasks_appended / open_tasks_pending"| AutoLoop
     AutoLoop -->|"✅ Converged"| Done["Ready for Review / PR"]
-    Done -.-> GraphSync["/speckit-graph sync (Optional)<br/>(User-Confirmed Memory / Local AST Refresh)"]
+    Done -.->|"after_converge (✅ Converged)"| GraphSync["/speckit-graph sync (Optional)<br/>(User-Confirmed Memory / Local AST Refresh)"]
 ```
 
 ---
 
 ## Included Components
 
-### SpecKit Plus Extensions (`v1.6.1`)
+### SpecKit Plus Extensions (`v1.6.2`)
 | Component | Purpose |
 | :--- | :--- |
 | **`speckit-discuss`** | Interactive `Agent <-> User` Socratic discovery grounded in the repo, `constitution.md`, and optional `graph-context.md` Reuse Maps; saves indexed briefs with concrete Section 7 archive paths and binds `<FEATURE_DIR>/discussion.md`. |
-| **`speckit-council`** | Multi-agent `Explorer + Architect + Challenger` parallel investigation and cross-rebuttal council across Antigravity, Claude Code, Codex CLI, and Cursor (consuming optional read-only `graph-context.md` / `impact-report.md` evidence), with concrete Section 7 brief paths. |
+| **`speckit-council`** | Multi-agent `Explorer + Architect + Challenger` (+ optional `council-product`) parallel investigation and cross-rebuttal council across Antigravity, Claude Code, Codex CLI, and Cursor (consuming optional read-only `graph-context.md` / `impact-report.md` evidence), with concrete Section 7 brief paths. |
 | **`speckit-team-implement`** | Multi-agent Wave execution of `tasks.md` with cross-platform `.ps1`/`.sh`/`.py` detection, canonical `data-model.md` `Entity.field` constraint enforcement, optional `impact-report.md` `[P]` dependency-collision wave sequencing, `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD` review, direct `.NET` SHA-256 non-mutation verification, resumable `.specify/.team-implement-state.json` state, and independent `speckit-reviewer` verification. |
 | **`speckit-autoloop`** | 3-agent closed-loop controller (`Pure Loop Controller` + fresh `speckit-implementer` or `/speckit-team-implement` with `--team` + brand-new blind `speckit-converge-auditor`) with default 2-pass cold-start confirmation gate (`--fast` to opt out), `--graph` & `graphify-out/graph.json` auto-detection (`code_tasks_sha256` impact caching, loop `2+` `--team` + `>= 2` `[P]` gate, single post-convergence `sync`), Controller Build/Test Gate, SHA-256 audit non-mutation guard, 4-field `finding_signatures`, and 4 safety circuit breakers. |
-| **`rules/AGENTS.md`** | Workflow bridge rules (Rules 1–4): unified `CANDIDATE_BRIEF` resolution in `/speckit-specify`, 3-tier `/speckit-plan` brief resolution without `.specify/feature.json` coupling, `/speckit-converge` open `- [ ]` task deduplication, side-by-side `/speckit-implement`, `/speckit-team-implement`, and `/speckit-autoloop` recommendations, and tool-neutral optional consumption of `graph-context.md` & `impact-report.md`. |
-| **`addons/speckit-graph`** *(Optional)* | Opt-in Dual-Backend code-graph intelligence addon (`/speckit-graph` `scout`, `impact`, `sync`, Smart Auto-Select, plus project-level `hooks on \| off \| status` for `.specify/extensions.yml`) across Hosted Graphify MCP and local `graphify-out/graph.json` without `mcp_config.json` collision; installed via `-WithGraphify` / `--with-graphify`. |
+| **`rules/AGENTS.md`** | Workflow bridge rules (Rules 1–4): unified `CANDIDATE_BRIEF` resolution in `/speckit-specify`, 3-tier `/speckit-plan` brief resolution without `.specify/feature.json` coupling, `/speckit-converge` open `- [ ]` task deduplication, side-by-side `/speckit-implement`, `/speckit-team-implement`, and `/speckit-autoloop` recommendations, and tool-neutral optional consumption of `graph-context.md` & `impact-report.md` — operating seamlessly even when core skills stay unmodified via `-AddonOnly` / `--addon-only`. |
+| **`addons/speckit-graph`** *(Optional)* | Opt-in Dual-Backend code-graph intelligence addon (`/speckit-graph` `scout`, `impact`, `sync`, Smart Auto-Select, plus project-level `hooks on \| off \| status` for `.specify/extensions.yml` backbone hooks `before_plan`, `after_tasks`, `after_converge`) across Hosted Graphify MCP and local `graphify-out/graph.json` without `mcp_config.json` collision; installed via `-WithGraphify` / `--with-graphify` and auto-upgraded on subsequent reinstalls when already present. |
 
 #### Quick Usage: Project Graph Hooks & Autoloop `--graph`
 
 ```text
-# 1. Manage Spec Kit v1.5.0 project hooks in .specify/extensions.yml (after_clarify -> scout, before_analyze -> impact, after_converge -> sync on ✅ Converged only)
+# 1. Manage Spec Kit v1.5.1 backbone project hooks in .specify/extensions.yml
+#    (before_plan -> scout, after_tasks -> impact, after_converge -> self-gated sync on ✅ Converged;
+#     covers both streamlined & full workflows with zero duplicate runs and auto-migrates legacy after_clarify/before_analyze hooks)
 /speckit-graph hooks on
 /speckit-graph hooks status
 /speckit-graph hooks off
@@ -97,23 +103,23 @@ flowchart TD
 ```
 
 ### Bundled Core Spec Kit Skills (UTF-8 without BOM, Cross-OS `.ps1` / `.sh` / `.py`)
-Includes BOM-free UTF-8 copies of the 9 core Spec Kit skills (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — synced with **`specify-cli v1.5.0`** including `metadata.version: "1.5.0"`, citation-first `tasks`/`analyze` field constraints, and `checklist --require-spec`), each upgraded for **cross-OS PowerShell (`.ps1`), macOS/Linux/Git Bash (`.sh`), and Python (`.py`)** auto-bootstrap and `.specify/scripts/` runtime detection.
-> **Tip:** If you prefer `specify-cli` (`v1.5.0+`) to manage the 9 core skills per project/version, install with `-AddonOnly` / `--addon-only` so **SpecKit Plus** installs only the 4 Plus skills + Bridge Rule!
+Includes BOM-free UTF-8 SpecKit Plus-enhanced copies of the 9 core Spec Kit skills (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — synced with **`specify-cli v1.5.1`** with `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.2"`, `SPECIFY_FEATURE_NO_PERSIST=1` read-only analysis guard, citation-first `tasks`/`analyze` field constraints, and `checklist --require-spec`), each upgraded for **cross-OS PowerShell (`.ps1`), macOS/Linux/Git Bash (`.sh`), and Python (`.py`)** auto-bootstrap, `.specify/scripts/` runtime detection, and bridge handoff alignment.
+> **Tip:** If you prefer `specify-cli` (`v1.5.1+`) to manage the 9 unmodified upstream core skills per project/version, install with `-AddonOnly` / `--addon-only` so **SpecKit Plus** leaves core skills untouched and installs only the 4 Plus skills + Bridge Rule (which bridges all workflows automatically)!
 
 ---
 
 ## Prerequisites
 
 ```bash
-# Install or upgrade Specify CLI to v1.5.0+
-uv tool install specify-cli --force --from git+https://github.com/github/spec-kit.git@v1.5.0
+# Install Specify CLI v1.5.1+ (add --force if upgrading an existing install)
+uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.5.1
 
 # Optional (only for offline /speckit-graph AST mode alongside Hosted Graphify MCP):
 # Note: PyPI package name is `graphifyy` (two 'y's); CLI binary is `graphify`
 uv tool install graphifyy
 ```
 
-> **Windows PowerShell Support Notice (Spec Kit `v1.5.0`):** Windows PowerShell 5.1 (`powershell.exe`) remains supported in `v1.5.0` but is **deprecated** — starting with the next minor release of Spec Kit, **PowerShell 7 or later (`pwsh`)** will be required to run Spec Kit's `.ps1` scripts (alternatively, initialize projects with `--script py`). To install PowerShell 7 on Windows alongside 5.1:
+> **Windows PowerShell Support Notice (Spec Kit `v1.5.1`):** Windows PowerShell 5.1 (`powershell.exe`) remains supported in `v1.5.1` but is **deprecated** — starting with the next minor release of Spec Kit, **PowerShell 7 or later (`pwsh`)** will be required to run Spec Kit's `.ps1` scripts (alternatively, initialize projects with `--script py`). To install PowerShell 7 on Windows alongside 5.1:
 > ```powershell
 > winget install --id Microsoft.PowerShell --source winget
 > ```
@@ -121,6 +127,8 @@ uv tool install graphifyy
 ---
 
 ## Multi-Provider Installation
+
+> **Auto-Upgrade Hygiene for `speckit-graph`:** Fresh installations without `-WithGraphify` / `--with-graphify` leave `speckit-graph` absent. If a target already has `speckit-graph` installed, re-running `install.ps1` / `install.sh` automatically upgrades it in place (even without `-WithGraphify` / `--with-graphify`) so it never drifts behind `rules/AGENTS.md` or `/speckit-autoloop`.
 
 ### Windows (PowerShell)
 

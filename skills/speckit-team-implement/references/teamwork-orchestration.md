@@ -1,4 +1,4 @@
-# Multi-Provider Teamwork Orchestration Protocol (`v1.6.1`)
+# Multi-Provider Teamwork Orchestration Protocol (`v1.6.2`)
 
 This reference defines specialist prompts, cross-OS SHA-256 non-mutation guards, cross-provider AI agent mappings (`Antigravity`, `Claude Code`, `Codex CLI`, `Cursor`, `Copilot`), workspace isolation semantics (`inherit` vs `branch` vs `share` / `git worktree`), mandatory merge-before-review rules, and resumable wave state persistence.
 
@@ -38,7 +38,7 @@ STRICT RULES:
   1. `FEATURE_DIR/tasks.md` and `FEATURE_DIR/checklists/*.md` (if present),
   2. `HEAD` SHA (`git rev-parse --verify HEAD`, or `UNBORN` / `GIT|NONE`),
   3. Serialized diff streams (`git diff --no-color <WAVE_BASE_SHA> HEAD` when committed, plus working-tree `git diff --no-color` and staged `git diff --cached --no-color`), and
-  4. Raw file bytes of every wave-touched, committed (`<WAVE_BASE_SHA>..HEAD`), staged, untracked (`git -c core.quotepath=false ls-files --others --exclude-standard -z`), or wave-scoped file (using a literal `MISSING` sentinel for absent/deleted files so deletions are detected). In non-Git folders (`GIT|NONE`), `Get-WaveReviewSnapshot` and `wave_review_snapshot` emit BOTH a sorted `DIR|<relpath>` listing AND `FILE|<relpath>|<sha256>` for every non-excluded project file (pruning `.git/`, `__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `node_modules/`, `.venv/`, `venv/`, `.specify/.team-implement-state.json`, and `.specify/.worktrees/`), so edits to existing un-scoped files or newly created unignored files fail verification immediately.
+  4. Raw file bytes of every wave-touched, committed (`<WAVE_BASE_SHA>..HEAD`), staged, untracked (`git -c core.quotepath=false ls-files --others --exclude-standard -z`), or wave-scoped file (using a literal `MISSING` sentinel for absent/deleted files so deletions are detected). In non-Git folders (`GIT|NONE`), `Get-WaveReviewSnapshot` and `wave_review_snapshot` emit BOTH a sorted `DIR|<relpath>` listing AND `FILE|<relpath>|<sha256>` for every non-excluded project file (pruning `.git/`, `__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `node_modules/`, `.venv/`, `venv/`, `graphify-out/`, canonicalized repo-relative `$GRAPHIFY_OUT/`, `.specify/.team-implement-state.json`, `.specify/.autoloop-state.json`, and `.specify/.worktrees/`), so edits to existing un-scoped files or newly created unignored files fail verification immediately.
   - Any hash mismatch (including same-length in-place edits, edits to already-dirty files, deletions, or new unignored files) **fails non-mutation verification immediately**.
 - **Reviewer Temp Cache & No-Bytecode Environment (Mandatory)**: Always instruct `speckit-reviewer` to disable bytecode writes and redirect test/linter caches to OS temp directories (`PYTHONDONTWRITEBYTECODE=1`, `PYTHONPYCACHEPREFIX`, `PYTEST_ADDOPTS`, `RUFF_CACHE_DIR`, `MYPY_CACHE_DIR`) so running checks never pollutes the workspace with `__pycache__/`, `*.pyc`, or `.pytest_cache/`.
 ```text
@@ -89,20 +89,54 @@ function Get-WaveReviewSnapshot {
         [string[]]$WaveFiles = @(),
         [switch]$ExcludeTasks
     )
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $repoRoot = (git rev-parse --show-toplevel 2>$null)
-        $isGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
-    } finally { $ErrorActionPreference = $prevEap }
-    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).ProviderPath }
+    $isWin = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.Platform -eq 'Win32NT')
+    $pathCmp = if ($isWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    function Invoke-GitProcRaw {
+        param([string]$WorkDir, [string[]]$GitArgs)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'git'
+        $psi.Arguments = ($GitArgs | ForEach-Object {
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
+        }) -join ' '
+        $psi.WorkingDirectory = $WorkDir
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $p = $null
+        $ms = $null
+        try {
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+            $stderrTask = $p.StandardError.ReadToEndAsync()
+            $stdoutTask.Wait()
+            $stderr = $stderrTask.GetAwaiter().GetResult()
+            $p.WaitForExit()
+            return [PSCustomObject]@{ ExitCode = $p.ExitCode; Bytes = $ms.ToArray(); Stderr = $stderr }
+        } catch {
+            return [PSCustomObject]@{ ExitCode = 1; Bytes = [byte[]]@(); Stderr = $_.Exception.Message }
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($p) { $p.Dispose() }
+        }
+    }
+
+    $cwdPath = (Get-Location).ProviderPath
+    $topRes = Invoke-GitProcRaw -WorkDir $cwdPath -GitArgs @('rev-parse', '--show-toplevel')
+    $topTxt = [System.Text.Encoding]::UTF8.GetString($topRes.Bytes).Trim()
+    $isGit = ($topRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topTxt))
+    if ($isGit) { $repoRoot = [System.IO.Path]::GetFullPath($topTxt) } else { $repoRoot = $cwdPath }
 
     $rootNorm = $repoRoot.Replace('\', '/').TrimEnd('/')
     $tasksRel = ''
     if (-not [string]::IsNullOrWhiteSpace($TasksPath)) {
         $tpNorm = $TasksPath.Replace('\', '/')
         if ([System.IO.Path]::IsPathRooted($TasksPath)) {
-            if ($tpNorm.StartsWith($rootNorm + '/', [System.StringComparison]::OrdinalIgnoreCase)) {
+            if ($tpNorm.StartsWith($rootNorm + '/', $pathCmp)) {
                 $tasksRel = $tpNorm.Substring($rootNorm.Length + 1)
             } else {
                 $tasksRel = $tpNorm
@@ -121,23 +155,9 @@ function Get-WaveReviewSnapshot {
         finally { $sha.Dispose() }
     }
     function Get-GitRawBytes([string[]]$GitArgs) {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = 'git'
-        $psi.Arguments = ($GitArgs | ForEach-Object { if ($_ -match '\s|"') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-        $psi.WorkingDirectory = $repoRoot
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.UseShellExecute = $false
-        $p = [System.Diagnostics.Process]::Start($psi)
-        $ms = New-Object System.IO.MemoryStream
-        try {
-            $p.StandardOutput.BaseStream.CopyTo($ms)
-            $stderr = $p.StandardError.ReadToEnd()
-            $p.WaitForExit()
-            if ($p.ExitCode -ne 0) { throw "git $($GitArgs -join ' ') failed with exit code $($p.ExitCode): $stderr" }
-            return ,$ms.ToArray()
-        }
-        finally { $ms.Dispose(); $p.Dispose() }
+        $res = Invoke-GitProcRaw -WorkDir $repoRoot -GitArgs $GitArgs
+        if ($res.ExitCode -ne 0) { throw "git $($GitArgs -join ' ') failed with exit code $($res.ExitCode): $($res.Stderr)" }
+        return ,$res.Bytes
     }
     function Get-PathHash([string]$PathArg) {
         if ([string]::IsNullOrWhiteSpace($PathArg)) { return 'MISSING' }
@@ -156,7 +176,7 @@ function Get-WaveReviewSnapshot {
         if ([string]::IsNullOrWhiteSpace($RelPath)) { return }
         $norm = $RelPath.Replace('\', '/')
         while ($norm.StartsWith('./', [System.StringComparison]::Ordinal)) { $norm = $norm.Substring(2) }
-        if ($tasksCanExclude -and ($norm -eq $tasksRel)) { return }
+        if ($tasksCanExclude -and $norm.Equals($tasksRel, $pathCmp)) { return }
         [void]$Set.Add($norm)
     }
 
@@ -181,18 +201,13 @@ function Get-WaveReviewSnapshot {
 
     if ($isGit) {
         $diffFilterArgs = if ($tasksCanExclude) { @('--', '.', ":(exclude)$tasksRel") } else { @() }
-        $headSha = (git -C $repoRoot rev-parse --verify --quiet HEAD)
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($headSha)) {
-            $headSha = $headSha.Trim()
+        $headRes = Invoke-GitProcRaw -WorkDir $repoRoot -GitArgs @('rev-parse', '--verify', '--quiet', 'HEAD')
+        $headSha = [System.Text.Encoding]::UTF8.GetString($headRes.Bytes).Trim()
+        if ($headRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($headSha)) {
             $lines.Add("HEAD|$headSha")
             if ($BaseSha) {
-                $prevEap = $ErrorActionPreference
-                $ErrorActionPreference = 'Continue'
-                try {
-                    git -C $repoRoot rev-parse --verify --quiet ($BaseSha + '^{commit}') 2>$null | Out-Null
-                    $baseOk = ($LASTEXITCODE -eq 0)
-                } finally { $ErrorActionPreference = $prevEap }
-                if (-not $baseOk) { throw "Invalid BaseSha commit: $BaseSha" }
+                $baseRes = Invoke-GitProcRaw -WorkDir $repoRoot -GitArgs @('rev-parse', '--verify', '--quiet', ($BaseSha + '^{commit}'))
+                if ($baseRes.ExitCode -ne 0) { throw "Invalid BaseSha commit: $BaseSha" }
                 $lines.Add("DIFF_HEAD|" + (Get-BytesSha256 (Get-GitRawBytes (@('diff', '--no-color', $BaseSha, 'HEAD') + $diffFilterArgs))))
                 foreach ($f in (Get-GitNulPaths @('diff', '--name-only', '-z', $BaseSha, 'HEAD'))) { Add-SnapshotFile $fileSet $f }
             } else {
@@ -210,7 +225,25 @@ function Get-WaveReviewSnapshot {
     } else {
         $lines.Add("GIT|NONE")
         $rootItem = (Get-Item -LiteralPath $repoRoot).FullName.TrimEnd('\', '/')
+        $rootItemNorm = $rootItem.Replace('\', '/').TrimEnd('/')
         $rootPrefix = $rootItem + [System.IO.Path]::DirectorySeparatorChar
+        $graphOutRel = ''
+        $rawGraphOut = $env:GRAPHIFY_OUT
+        if (-not [string]::IsNullOrWhiteSpace($rawGraphOut)) {
+            $trimGo = $rawGraphOut.Trim()
+            if ($trimGo -ne '.' -and $trimGo -ne '..') {
+                $goFull = if ([System.IO.Path]::IsPathRooted($trimGo)) {
+                    [System.IO.Path]::GetFullPath($trimGo)
+                } else {
+                    [System.IO.Path]::GetFullPath((Join-Path $rootItem $trimGo))
+                }
+                $goNorm = $goFull.Replace('\', '/').TrimEnd('/')
+                if ($goNorm.Length -gt $rootItemNorm.Length -and $goNorm.StartsWith($rootItemNorm + '/', $pathCmp)) {
+                    $graphOutRel = $goNorm.Substring($rootItemNorm.Length + 1).TrimEnd('/')
+                    while ($graphOutRel.StartsWith('./', [System.StringComparison]::Ordinal)) { $graphOutRel = $graphOutRel.Substring(2) }
+                }
+            }
+        }
         $excludedDirNames = @('.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', 'node_modules', '.venv', 'venv')
         $dirList = New-Object System.Collections.Generic.List[string]
         $stack = New-Object System.Collections.Generic.Stack[string]
@@ -219,15 +252,21 @@ function Get-WaveReviewSnapshot {
             $currDir = $stack.Pop()
             foreach ($subDir in (Get-ChildItem -LiteralPath $currDir -Directory -Force -ErrorAction SilentlyContinue)) {
                 $relDir = $subDir.FullName.Substring($rootPrefix.Length).Replace('\', '/')
-                if ($excludedDirNames -contains $subDir.Name) { continue }
-                if ($relDir -eq '.specify/.worktrees' -or $relDir.StartsWith('.specify/.worktrees/', [System.StringComparison]::Ordinal)) { continue }
+                if ($isWin) {
+                    if ($excludedDirNames -contains $subDir.Name) { continue }
+                } else {
+                    if ($excludedDirNames -ccontains $subDir.Name) { continue }
+                }
+                if ($relDir.Equals('.specify/.worktrees', $pathCmp) -or $relDir.StartsWith('.specify/.worktrees/', $pathCmp)) { continue }
+                if ($relDir.Equals('graphify-out', $pathCmp) -or $relDir.StartsWith('graphify-out/', $pathCmp)) { continue }
+                if ($graphOutRel -and ($relDir.Equals($graphOutRel, $pathCmp) -or $relDir.StartsWith($graphOutRel + '/', $pathCmp))) { continue }
                 $stack.Push($subDir.FullName)
             }
             foreach ($item in (Get-ChildItem -LiteralPath $currDir -File -Force -ErrorAction SilentlyContinue)) {
                 $rel = $item.FullName.Substring($rootPrefix.Length).Replace('\', '/')
-                if ($rel -eq '.specify/.team-implement-state.json' -or $rel -eq '.specify/.autoloop-state.json') { continue }
+                if ($rel.Equals('.specify/.team-implement-state.json', $pathCmp) -or $rel.Equals('.specify/.autoloop-state.json', $pathCmp)) { continue }
                 if ($item.Name -ilike '*.pyc') { continue }
-                if ($tasksCanExclude -and ($rel -eq $tasksRel)) { continue }
+                if ($tasksCanExclude -and $rel.Equals($tasksRel, $pathCmp)) { continue }
                 $dirList.Add($rel)
                 [void]$fileSet.Add($rel)
             }
@@ -304,14 +343,63 @@ wave_review_snapshot() {
     *) resolved_tasks="$root/$tasks_path" ;;
   esac
 
-  local root_norm="${root%/}"
-  local tp_norm
+  local is_msys=0
+  if command -v cygpath >/dev/null 2>&1; then
+    is_msys=1
+  fi
+  _norm_mpath() {
+    local p="$1" out=""
+    if out="$(cygpath -m "$p" 2>/dev/null)" && [ -n "$out" ]; then
+      printf '%s' "$out"
+    else
+      local d b dm=""
+      d="$(dirname "$p")"
+      b="$(basename "$p")"
+      if dm="$(cygpath -m "$d" 2>/dev/null)" && [ -n "$dm" ]; then
+        printf '%s/%s' "${dm%/}" "$b"
+      else
+        printf '%s' "$p"
+      fi
+    fi
+  }
+
+  local root_norm tp_norm
   tp_norm="$(printf '%s' "$tasks_path" | sed 's|\\|/|g')"
-  case "$tp_norm" in
-    "$root_norm"/*) tasks_rel="${tp_norm#"$root_norm"/}" ;;
-    /*|[A-Za-z]:/*) tasks_rel="$tp_norm" ;;
-    *) tasks_rel="$(printf '%s' "$tp_norm" | sed 's|^\./||')" ;;
-  esac
+  if [ "$is_msys" -eq 1 ]; then
+    root_norm="$(_norm_mpath "$root")"
+    root_norm="${root_norm%/}"
+    case "$tp_norm" in
+      /*|[A-Za-z]:/*)
+        local tp_cmp root_low tp_low
+        tp_cmp="$(_norm_mpath "$tp_norm")"
+        tp_cmp="${tp_cmp%/}"
+        root_low="$(printf '%s' "$root_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+        tp_low="$(printf '%s' "$tp_cmp" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+        case "$tp_low" in
+          "$root_low"/*) tasks_rel="${tp_cmp:${#root_norm}+1}" ;;
+          *) tasks_rel="$tp_cmp" ;;
+        esac
+        ;;
+      *)
+        tasks_rel="$tp_norm"
+        while [ "${tasks_rel#./}" != "$tasks_rel" ]; do
+          tasks_rel="${tasks_rel#./}"
+        done
+        ;;
+    esac
+  else
+    root_norm="${root%/}"
+    case "$tp_norm" in
+      "$root_norm"/*) tasks_rel="${tp_norm#"$root_norm"/}" ;;
+      /*|[A-Za-z]:/*) tasks_rel="$tp_norm" ;;
+      *)
+        tasks_rel="$tp_norm"
+        while [ "${tasks_rel#./}" != "$tasks_rel" ]; do
+          tasks_rel="${tasks_rel#./}"
+        done
+        ;;
+    esac
+  fi
 
   local tasks_can_exclude=0
   if [ "$exclude_tasks" -eq 1 ] && [ -n "$tasks_rel" ]; then
@@ -373,27 +461,53 @@ wave_review_snapshot() {
             printf '%s\0' "$extra"
           fi
         done
-      } | tr '\0' '\n' | sed 's|\\|/|g; s|^\./||' | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" 'NF && !(ex == 1 && tr != "" && $0 == tr) && !seen[$0]++' | LC_ALL=C sort | while IFS= read -r f; do
+      } | tr '\0' '\n' | sed 's|\\|/|g; s|^\./||' | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" -v ci="$is_msys" 'BEGIN{tl=tolower(tr)} NF && !(ex == 1 && tr != "" && (ci == 1 ? tolower($0) == tl : $0 == tr)) && !seen[$0]++' | LC_ALL=C sort | while IFS= read -r f; do
         printf 'FILE|%s|%s\n' "$f" "$(sha256_file "$f")"
       done
     )
   else
     printf 'GIT|NONE\n'
+    local graph_out_rel="" raw_go="${GRAPHIFY_OUT:-}"
+    if [ -n "$raw_go" ]; then
+      raw_go="$(printf '%s' "$raw_go" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s|\\|/|g')"
+      if [ -n "$raw_go" ] && [ "$raw_go" != "." ] && [ "$raw_go" != ".." ]; then
+        local go_abs=""
+        if go_abs="$(cd "$root" && cd "$raw_go" 2>/dev/null && pwd)"; then
+          if [ "$is_msys" -eq 1 ]; then
+            local go_cmp go_low root_low_g
+            go_cmp="$(_norm_mpath "$go_abs")"
+            go_cmp="${go_cmp%/}"
+            root_low_g="$(printf '%s' "$root_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+            go_low="$(printf '%s' "$go_cmp" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+            case "$go_low" in
+              "$root_low_g"/*) graph_out_rel="${go_cmp:${#root_norm}+1}" ;;
+            esac
+          else
+            go_abs="${go_abs%/}"
+            case "$go_abs" in
+              "$root_norm"/*) graph_out_rel="${go_abs#"$root_norm"/}" ;;
+            esac
+          fi
+        fi
+      fi
+    fi
+    local find_name_opt="-name"
+    local find_path_opt="-path"
+    if [ "$is_msys" -eq 1 ]; then
+      find_name_opt="-iname"
+      find_path_opt="-ipath"
+    fi
     local tmp_found
     tmp_found="$(
-      find . \
-        \( -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' -o -path './.specify/.worktrees' \) -prune \
-        -o -type f ! -iname '*.pyc' ! -path './.specify/.team-implement-state.json' ! -path './.specify/.autoloop-state.json' -print \
-        | sed 's|^\./||' | LC_ALL=C sort
+      cd "$root" && find . \
+        \( "$find_name_opt" '.git' -o "$find_name_opt" '__pycache__' -o "$find_name_opt" '.pytest_cache' -o "$find_name_opt" '.mypy_cache' -o "$find_name_opt" '.ruff_cache' -o "$find_name_opt" 'node_modules' -o "$find_name_opt" '.venv' -o "$find_name_opt" 'venv' -o "$find_path_opt" './.specify/.worktrees' -o "$find_path_opt" './graphify-out' \) -prune \
+        -o -type f ! -iname '*.pyc' ! "$find_path_opt" './.specify/.team-implement-state.json' ! "$find_path_opt" './.specify/.autoloop-state.json' -print \
+        | sed 's|^\./||' \
+        | awk -v go="$graph_out_rel" -v ci="$is_msys" 'BEGIN{gl=tolower(go); gp=gl "/"} NF { if (go != "") { x=(ci==1?tolower($0):$0); g=(ci==1?gl:go); p=(ci==1?gp:go "/"); if (x==g || substr(x,1,length(p))==p) next } print }' \
+        | LC_ALL=C sort
     )"
     if [ -n "$tmp_found" ]; then
-      printf '%s\n' "$tmp_found" | while IFS= read -r rel; do
-        [ -n "$rel" ] || continue
-        if [ "$tasks_can_exclude" -eq 1 ] && [ "$rel" = "$tasks_rel" ]; then
-          continue
-        fi
-        printf 'DIR|%s\n' "$rel"
-      done
+      printf '%s\n' "$tmp_found" | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" -v ci="$is_msys" 'BEGIN{tl=tolower(tr)} NF && !(ex == 1 && tr != "" && (ci == 1 ? tolower($0) == tl : $0 == tr)) { print "DIR|" $0 }'
     fi
     {
       if [ -n "$tmp_found" ]; then
@@ -404,7 +518,7 @@ wave_review_snapshot() {
           printf '%s\n' "$extra" | sed 's|\\|/|g; s|^\./||'
         fi
       done
-    } | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" 'NF && !(ex == 1 && tr != "" && $0 == tr) && !seen[$0]++' | LC_ALL=C sort | while IFS= read -r f; do
+    } | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" -v ci="$is_msys" 'BEGIN{tl=tolower(tr)} NF && !(ex == 1 && tr != "" && (ci == 1 ? tolower($0) == tl : $0 == tr)) && !seen[$0]++' | LC_ALL=C sort | while IFS= read -r f; do
       printf 'FILE|%s|%s\n' "$f" "$(sha256_file "$f")"
     done
   fi
@@ -424,22 +538,57 @@ function Get-WaveVerifiedTrace {
     param(
         [string]$BaseSha,
         [string]$TasksPath,
-        [string[]]$WaveFiles = @()
+        [string[]]$WaveFiles = @(),
+        [switch]$ExcludeTasks
     )
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $repoRoot = (git rev-parse --show-toplevel 2>$null)
-        $isGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
-    } finally { $ErrorActionPreference = $prevEap }
-    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).ProviderPath }
+    $isWin = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.Platform -eq 'Win32NT')
+    $pathCmp = if ($isWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    function Invoke-LocalGitRaw {
+        param([string]$WorkDir, [string[]]$GitArgs)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'git'
+        $psi.Arguments = ($GitArgs | ForEach-Object {
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
+        }) -join ' '
+        $psi.WorkingDirectory = $WorkDir
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $p = $null
+        $ms = $null
+        try {
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+            $stderrTask = $p.StandardError.ReadToEndAsync()
+            $stdoutTask.Wait()
+            $stderr = $stderrTask.GetAwaiter().GetResult()
+            $p.WaitForExit()
+            return [PSCustomObject]@{ ExitCode = $p.ExitCode; Bytes = $ms.ToArray(); Stderr = $stderr }
+        } catch {
+            return [PSCustomObject]@{ ExitCode = 1; Bytes = [byte[]]@(); Stderr = $_.Exception.Message }
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($p) { $p.Dispose() }
+        }
+    }
+
+    $cwdPath = (Get-Location).ProviderPath
+    $topRes = Invoke-LocalGitRaw -WorkDir $cwdPath -GitArgs @('rev-parse', '--show-toplevel')
+    $topTxt = [System.Text.Encoding]::UTF8.GetString($topRes.Bytes).Trim()
+    $isGit = ($topRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topTxt))
+    if ($isGit) { $repoRoot = [System.IO.Path]::GetFullPath($topTxt) } else { $repoRoot = $cwdPath }
 
     $rootNorm = $repoRoot.Replace('\', '/').TrimEnd('/')
     $tasksRel = ''
     if (-not [string]::IsNullOrWhiteSpace($TasksPath)) {
         $tpNorm = $TasksPath.Replace('\', '/')
         if ([System.IO.Path]::IsPathRooted($TasksPath)) {
-            if ($tpNorm.StartsWith($rootNorm + '/', [System.StringComparison]::OrdinalIgnoreCase)) {
+            if ($tpNorm.StartsWith($rootNorm + '/', $pathCmp)) {
                 $tasksRel = $tpNorm.Substring($rootNorm.Length + 1)
             } else { $tasksRel = $tpNorm }
         } else {
@@ -456,22 +605,9 @@ function Get-WaveVerifiedTrace {
         finally { $sha.Dispose() }
     }
     function Get-LocalGitBytes([string[]]$GitArgs) {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = 'git'
-        $psi.Arguments = ($GitArgs | ForEach-Object { if ($_ -match '\s|"') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-        $psi.WorkingDirectory = $repoRoot
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.UseShellExecute = $false
-        $p = [System.Diagnostics.Process]::Start($psi)
-        $ms = New-Object System.IO.MemoryStream
-        try {
-            $p.StandardOutput.BaseStream.CopyTo($ms)
-            $stderr = $p.StandardError.ReadToEnd()
-            $p.WaitForExit()
-            if ($p.ExitCode -ne 0) { throw "git $($GitArgs -join ' ') failed with exit code $($p.ExitCode): $stderr" }
-            return ,$ms.ToArray()
-        } finally { $ms.Dispose(); $p.Dispose() }
+        $res = Invoke-LocalGitRaw -WorkDir $repoRoot -GitArgs $GitArgs
+        if ($res.ExitCode -ne 0) { throw "git $($GitArgs -join ' ') failed with exit code $($res.ExitCode): $($res.Stderr)" }
+        return ,$res.Bytes
     }
     function Get-LocalGitNulPaths([string[]]$GitArgs) {
         $raw = Get-LocalGitBytes (@('-c', 'core.quotepath=false') + $GitArgs)
@@ -492,7 +628,7 @@ function Get-WaveVerifiedTrace {
         if ([string]::IsNullOrWhiteSpace($wf)) { continue }
         $n = $wf.Replace('\', '/')
         while ($n.StartsWith('./', [System.StringComparison]::Ordinal)) { $n = $n.Substring(2) }
-        if ($tasksCanExclude -and $n -eq $tasksRel) { continue }
+        if ($tasksCanExclude -and $n.Equals($tasksRel, $pathCmp)) { continue }
         if ($normWaveSeen.Add($n)) { $normWaveList.Add($n) }
     }
     [string[]]$normWaveArr = $normWaveList.ToArray()
@@ -505,13 +641,9 @@ function Get-WaveVerifiedTrace {
     foreach ($wf in $normWaveArr) { [void]$fileSet.Add($wf) }
 
     if ($isGit) {
-        $prevEap2 = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            $headOut = (git -C $repoRoot rev-parse --verify --quiet HEAD 2>$null)
-            $headOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($headOut))
-        } finally { $ErrorActionPreference = $prevEap2 }
-        $headSha = if ($headOk) { $headOut.Trim() } else { 'UNBORN' }
+        $headRes = Invoke-LocalGitRaw -WorkDir $repoRoot -GitArgs @('rev-parse', '--verify', '--quiet', 'HEAD')
+        $headOut = [System.Text.Encoding]::UTF8.GetString($headRes.Bytes).Trim()
+        $headSha = if ($headRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($headOut)) { $headOut } else { 'UNBORN' }
 
         $diffFilterArgs = if ($tasksCanExclude) { @('--', '.', ":(exclude)$tasksRel") } else { @() }
         $diffWtSha = Get-LocalBytesSha256 (Get-LocalGitBytes (@('diff', '--no-color') + $diffFilterArgs))
@@ -519,15 +651,15 @@ function Get-WaveVerifiedTrace {
 
         foreach ($f in (Get-LocalGitNulPaths @('diff', '--name-only', '-z'))) {
             $nf = $f.Replace('\', '/')
-            if (-not ($tasksCanExclude -and $nf -eq $tasksRel)) { [void]$fileSet.Add($nf) }
+            if (-not ($tasksCanExclude -and $nf.Equals($tasksRel, $pathCmp))) { [void]$fileSet.Add($nf) }
         }
         foreach ($f in (Get-LocalGitNulPaths @('diff', '--cached', '--name-only', '-z'))) {
             $nf = $f.Replace('\', '/')
-            if (-not ($tasksCanExclude -and $nf -eq $tasksRel)) { [void]$fileSet.Add($nf) }
+            if (-not ($tasksCanExclude -and $nf.Equals($tasksRel, $pathCmp))) { [void]$fileSet.Add($nf) }
         }
         foreach ($f in (Get-LocalGitNulPaths @('ls-files', '--others', '--exclude-standard', '-z'))) {
             $nf = $f.Replace('\', '/')
-            if (-not ($tasksCanExclude -and $nf -eq $tasksRel)) { [void]$fileSet.Add($nf) }
+            if (-not ($tasksCanExclude -and $nf.Equals($tasksRel, $pathCmp))) { [void]$fileSet.Add($nf) }
         }
     } else {
         $headSha = $null
@@ -567,25 +699,51 @@ function Test-WaveVerifiedTrace {
         [Parameter(Mandatory = $true)][string]$TasksPath,
         [string]$IsolationMode = 'branch'
     )
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $repoRoot = (git rev-parse --show-toplevel 2>$null)
-        $isGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
-    } finally { $ErrorActionPreference = $prevEap }
-    if ($isGit) { $repoRoot = $repoRoot.Trim() } else { $repoRoot = (Get-Location).ProviderPath }
+    function Invoke-TestGitRaw {
+        param([string]$WorkDir, [string[]]$GitArgs)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'git'
+        $psi.Arguments = ($GitArgs | ForEach-Object {
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
+        }) -join ' '
+        $psi.WorkingDirectory = $WorkDir
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $p = $null
+        $ms = $null
+        try {
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+            $stderrTask = $p.StandardError.ReadToEndAsync()
+            $stdoutTask.Wait()
+            $stderr = $stderrTask.GetAwaiter().GetResult()
+            $p.WaitForExit()
+            return [PSCustomObject]@{ ExitCode = $p.ExitCode; Bytes = $ms.ToArray(); Stderr = $stderr }
+        } catch {
+            return [PSCustomObject]@{ ExitCode = 1; Bytes = [byte[]]@(); Stderr = $_.Exception.Message }
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($p) { $p.Dispose() }
+        }
+    }
+
+    $cwdPath = (Get-Location).ProviderPath
+    $topRes = Invoke-TestGitRaw -WorkDir $cwdPath -GitArgs @('rev-parse', '--show-toplevel')
+    $topTxt = [System.Text.Encoding]::UTF8.GetString($topRes.Bytes).Trim()
+    $isGit = ($topRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topTxt))
+    if ($isGit) { $repoRoot = [System.IO.Path]::GetFullPath($topTxt) } else { $repoRoot = $cwdPath }
 
     function Get-DowngradeTarget {
         if ($isGit -and $IsolationMode -eq 'branch') {
             $intSha = $Wave.integrated_sha
             if ([string]::IsNullOrWhiteSpace($intSha)) { return 'dispatched' }
-            $pEap = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try {
-                git -C $repoRoot merge-base --is-ancestor $intSha HEAD 2>$null | Out-Null
-                $isAnc = ($LASTEXITCODE -eq 0)
-            } finally { $ErrorActionPreference = $pEap }
-            if (-not $isAnc) { return 'dispatched' }
+            $ancRes = Invoke-TestGitRaw -WorkDir $repoRoot -GitArgs @('merge-base', '--is-ancestor', $intSha, 'HEAD')
+            if ($ancRes.ExitCode -ne 0) { return 'dispatched' }
         }
         return 'integrated'
     }
@@ -659,10 +817,14 @@ function Resolve-WaveVerifiedResume {
         [Parameter(Mandatory = $true)][string]$WaveId,
         [Parameter(Mandatory = $true)][string]$TasksPath
     )
+    function Set-WaveJsonProp {
+        param($Obj, [string]$Name, $Value)
+        Add-Member -InputObject $Obj -MemberType NoteProperty -Name $Name -Value $Value -Force
+    }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $stateFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
     if (-not (Test-Path -LiteralPath $stateFull -PathType Leaf)) { throw "State file not found: $StatePath" }
-    $state = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
+    $state = ([System.IO.File]::ReadAllText($stateFull, $utf8NoBom)).TrimStart([char]0xFEFF) | ConvertFrom-Json
     $wave = @($state.waves | Where-Object { $_.wave_id -eq $WaveId }) | Select-Object -First 1
     if ($null -eq $wave) { throw "Wave '$WaveId' not found in $StatePath" }
 
@@ -681,15 +843,22 @@ function Resolve-WaveVerifiedResume {
         )
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $FileName
-        $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '\s|"') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+        $psi.Arguments = ($ArgList | ForEach-Object {
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
+        }) -join ' '
         $psi.WorkingDirectory = $WorkDir
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $psi.RedirectStandardInput = ($null -ne $StdinBytes)
         $psi.UseShellExecute = $false
-        $p = [System.Diagnostics.Process]::Start($psi)
-        $ms = New-Object System.IO.MemoryStream
+        $psi.CreateNoWindow = $true
+        $p = $null
+        $ms = $null
         try {
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
             $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
             $stderrTask = $p.StandardError.ReadToEndAsync()
             if ($null -ne $StdinBytes) {
@@ -706,9 +875,15 @@ function Resolve-WaveVerifiedResume {
                 StdoutBytes = $ms.ToArray()
                 Stderr = $stderrText
             }
+        } catch {
+            return [PSCustomObject]@{
+                ExitCode = 1
+                StdoutBytes = [byte[]]@()
+                Stderr = $_.Exception.Message
+            }
         } finally {
-            $ms.Dispose()
-            $p.Dispose()
+            if ($ms) { $ms.Dispose() }
+            if ($p) { $p.Dispose() }
         }
     }
 
@@ -748,28 +923,25 @@ function Resolve-WaveVerifiedResume {
         return [PSCustomObject]@{ Ok = $true; Set = $set }
     }
 
-    $wave.verified_head_sha = $null
-    $wave.verified_fingerprint = $null
-    $wave.verified_uncommitted = $null
-    $wave.status = $check.downgrade_status
+    Set-WaveJsonProp -Obj $wave -Name 'verified_head_sha' -Value $null
+    Set-WaveJsonProp -Obj $wave -Name 'verified_fingerprint' -Value $null
+    Set-WaveJsonProp -Obj $wave -Name 'verified_uncommitted' -Value $null
+    Set-WaveJsonProp -Obj $wave -Name 'status' -Value $check.downgrade_status
     if ($check.downgrade_status -eq 'dispatched') {
-        $wave.integrated_sha = $null
+        Set-WaveJsonProp -Obj $wave -Name 'integrated_sha' -Value $null
         $keptWorkers = New-Object System.Collections.Generic.List[string]
         $keptCommits = [ordered]@{}
 
-        $prevRecEap = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            $recRoot = (git rev-parse --show-toplevel 2>$null)
-            $recIsGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($recRoot))
-            if ($recIsGit) {
-                $recRoot = $recRoot.Trim()
-                $recHead = (git -C $recRoot rev-parse --verify --quiet HEAD 2>$null)
-                $recHeadOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($recHead))
-            } else {
-                $recHeadOk = $false
-            }
-        } finally { $ErrorActionPreference = $prevRecEap }
+        $recTopRes = Invoke-ResProcessBytes -WorkDir (Get-Location).ProviderPath -FileName 'git' -ArgList @('rev-parse', '--show-toplevel')
+        $recRootTxt = [System.Text.Encoding]::UTF8.GetString($recTopRes.StdoutBytes).Trim()
+        $recIsGit = ($recTopRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($recRootTxt))
+        $recHeadOk = $false
+        if ($recIsGit) {
+            $recRoot = [System.IO.Path]::GetFullPath($recRootTxt)
+            $recHeadRes = Invoke-ResProcessBytes -WorkDir $recRoot -FileName 'git' -ArgList @('rev-parse', '--verify', '--quiet', 'HEAD')
+            $recHead = [System.Text.Encoding]::UTF8.GetString($recHeadRes.StdoutBytes).Trim()
+            $recHeadOk = ($recHeadRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($recHead))
+        }
 
         if ($recIsGit -and $recHeadOk) {
             $prevIntSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
@@ -874,12 +1046,12 @@ function Resolve-WaveVerifiedResume {
                 }
             }
         }
-        Add-Member -InputObject $wave -MemberType NoteProperty -Name integrated_workers -Value @($keptWorkers.ToArray()) -Force
-        Add-Member -InputObject $wave -MemberType NoteProperty -Name worker_commits -Value ([PSCustomObject]$keptCommits) -Force
+        Set-WaveJsonProp -Obj $wave -Name 'integrated_workers' -Value @($keptWorkers.ToArray())
+        Set-WaveJsonProp -Obj $wave -Name 'worker_commits' -Value ([PSCustomObject]$keptCommits)
     }
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $wave.updated_at = $nowUtc
-    $state.updated_at = $nowUtc
+    Set-WaveJsonProp -Obj $wave -Name 'updated_at' -Value $nowUtc
+    Set-WaveJsonProp -Obj $state -Name 'updated_at' -Value $nowUtc
     $json = ($state | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
     [System.IO.File]::WriteAllText($stateFull, $json + "`n", $utf8NoBom)
     return [PSCustomObject]@{ valid = $false; reason = $check.reason; action = 'downgraded'; status = $wave.status }
@@ -902,10 +1074,20 @@ _speckit_json_runtime() {
 }
 
 capture_verified_trace() {
-  local base_sha="${1:-}"
-  local tasks_path="${2:-tasks.md}"
-  shift 2 || true
-  local wave_files=("$@")
+  local pos_args=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --exclude-tasks) shift ;;
+      --) shift; while [ "$#" -gt 0 ]; do pos_args+=("$1"); shift; done ;;
+      *) pos_args+=("$1"); shift ;;
+    esac
+  done
+  local base_sha="${pos_args[0]:-}"
+  local tasks_path="${pos_args[1]:-tasks.md}"
+  local wave_files=()
+  if [ "${#pos_args[@]}" -gt 2 ]; then
+    wave_files=("${pos_args[@]:2}")
+  fi
 
   local in_git=0 root=""
   if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
@@ -918,14 +1100,63 @@ capture_verified_trace() {
     root="$(pwd)"
   fi
 
-  local root_norm="${root%/}"
-  local tp_norm tasks_rel="" tasks_can_exclude=0
+  local is_msys=0
+  if command -v cygpath >/dev/null 2>&1; then
+    is_msys=1
+  fi
+  _norm_mpath() {
+    local p="$1" out=""
+    if out="$(cygpath -m "$p" 2>/dev/null)" && [ -n "$out" ]; then
+      printf '%s' "$out"
+    else
+      local d b dm=""
+      d="$(dirname "$p")"
+      b="$(basename "$p")"
+      if dm="$(cygpath -m "$d" 2>/dev/null)" && [ -n "$dm" ]; then
+        printf '%s/%s' "${dm%/}" "$b"
+      else
+        printf '%s' "$p"
+      fi
+    fi
+  }
+
+  local root_norm tp_norm tasks_rel="" tasks_can_exclude=0
   tp_norm="$(printf '%s' "$tasks_path" | sed 's|\\|/|g')"
-  case "$tp_norm" in
-    "$root_norm"/*) tasks_rel="${tp_norm#"$root_norm"/}" ;;
-    /*|[A-Za-z]:/*) tasks_rel="$tp_norm" ;;
-    *) tasks_rel="$(printf '%s' "$tp_norm" | sed 's|^\./||')" ;;
-  esac
+  if [ "$is_msys" -eq 1 ]; then
+    root_norm="$(_norm_mpath "$root")"
+    root_norm="${root_norm%/}"
+    case "$tp_norm" in
+      /*|[A-Za-z]:/*)
+        local tp_cmp root_low tp_low
+        tp_cmp="$(_norm_mpath "$tp_norm")"
+        tp_cmp="${tp_cmp%/}"
+        root_low="$(printf '%s' "$root_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+        tp_low="$(printf '%s' "$tp_cmp" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+        case "$tp_low" in
+          "$root_low"/*) tasks_rel="${tp_cmp:${#root_norm}+1}" ;;
+          *) tasks_rel="$tp_cmp" ;;
+        esac
+        ;;
+      *)
+        tasks_rel="$tp_norm"
+        while [ "${tasks_rel#./}" != "$tasks_rel" ]; do
+          tasks_rel="${tasks_rel#./}"
+        done
+        ;;
+    esac
+  else
+    root_norm="${root%/}"
+    case "$tp_norm" in
+      "$root_norm"/*) tasks_rel="${tp_norm#"$root_norm"/}" ;;
+      /*|[A-Za-z]:/*) tasks_rel="$tp_norm" ;;
+      *)
+        tasks_rel="$tp_norm"
+        while [ "${tasks_rel#./}" != "$tasks_rel" ]; do
+          tasks_rel="${tasks_rel#./}"
+        done
+        ;;
+    esac
+  fi
   if [ -n "$tasks_rel" ]; then
     case "$tasks_rel" in
       /*|[A-Za-z]:/*|..|../*) tasks_can_exclude=0 ;;
@@ -996,7 +1227,7 @@ capture_verified_trace() {
         for wf in ${wave_files[@]+"${wave_files[@]}"}; do
           [ -n "$wf" ] && printf '%s\0' "$wf"
         done
-      } | tr '\0' '\n' | sed 's|\\|/|g; s|^\./||' | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" 'NF && !(ex == 1 && tr != "" && $0 == tr) && !seen[$0]++' | LC_ALL=C sort
+      } | tr '\0' '\n' | sed 's|\\|/|g; s|^\./||' | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" -v ci="$is_msys" 'BEGIN{tl=tolower(tr)} NF && !(ex == 1 && tr != "" && (ci == 1 ? tolower($0) == tl : $0 == tr)) && !seen[$0]++' | LC_ALL=C sort
     )"; then
       echo "Error: failed to enumerate files in git repo." >&2
       return 1
@@ -1008,7 +1239,7 @@ capture_verified_trace() {
         for wf in ${wave_files[@]+"${wave_files[@]}"}; do
           [ -n "$wf" ] && printf '%s\n' "$wf" | sed 's|\\|/|g; s|^\./||'
         done
-      } | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" 'NF && !(ex == 1 && tr != "" && $0 == tr) && !seen[$0]++' | LC_ALL=C sort
+      } | awk -v ex="$tasks_can_exclude" -v tr="$tasks_rel" -v ci="$is_msys" 'BEGIN{tl=tolower(tr)} NF && !(ex == 1 && tr != "" && (ci == 1 ? tolower($0) == tl : $0 == tr)) && !seen[$0]++' | LC_ALL=C sort
     )"
   fi
 
@@ -1026,12 +1257,14 @@ const crypto = require("crypto");
 const [root, inGitStr, headSha, fp, dWt, dIdx, exStr, tasksRel, filesBlob, ...rawWaveFiles] = process.argv.slice(2);
 const inGit = inGitStr === "1";
 const ex = exStr === "1";
+const isWin = process.platform === "win32";
 const norm = (p) => p.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
+const eqPath = (a, b) => (isWin ? a.toLowerCase() === b.toLowerCase() : a === b);
 const waveSet = new Set();
 for (const wf of rawWaveFiles) {
   if (!wf) continue;
   const n = norm(wf);
-  if (ex && n === tasksRel) continue;
+  if (ex && eqPath(n, tasksRel)) continue;
   waveSet.add(n);
 }
 const waveFiles = Array.from(waveSet).sort();
@@ -1070,12 +1303,15 @@ import hashlib, json, os, sys
 root, in_git_s, head_sha, fp, d_wt, d_idx, ex_s, tasks_rel, files_blob, *raw_wf = sys.argv[1:]
 in_git = (in_git_s == "1")
 ex = (ex_s == "1")
+is_win = (sys.platform == "win32")
 def norm(p):
     p = p.replace("\\", "/")
     while p.startswith("./"):
         p = p[2:]
     return p
-wave_files = sorted({norm(w) for w in raw_wf if w and not (ex and norm(w) == tasks_rel)})
+def eq_path(a, b):
+    return a.lower() == b.lower() if is_win else a == b
+wave_files = sorted({norm(w) for w in raw_wf if w and not (ex and eq_path(norm(w), tasks_rel))})
 file_hashes = {}
 for line in files_blob.splitlines():
     if not line:
@@ -1691,12 +1927,31 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
 
 - **PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 compatible)**:
   ```powershell
-  $prevEap = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try { $repoRoot = (git rev-parse --show-toplevel 2>$null); $inGit = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot)) }
-  finally { $ErrorActionPreference = $prevEap }
+  $psiTop = New-Object System.Diagnostics.ProcessStartInfo
+  $psiTop.FileName = 'git'
+  $psiTop.Arguments = 'rev-parse --show-toplevel'
+  $psiTop.WorkingDirectory = (Get-Location).ProviderPath
+  $psiTop.RedirectStandardOutput = $true
+  $psiTop.RedirectStandardError = $true
+  $psiTop.UseShellExecute = $false
+  $psiTop.CreateNoWindow = $true
+  $inGit = $false
+  $repoRoot = ''
+  $pTop = $null; $msTop = $null
+  try {
+      $pTop = [System.Diagnostics.Process]::Start($psiTop)
+      $msTop = New-Object System.IO.MemoryStream
+      $outTop = $pTop.StandardOutput.BaseStream.CopyToAsync($msTop)
+      $errTop = $pTop.StandardError.ReadToEndAsync()
+      $outTop.Wait(); [void]$errTop.GetAwaiter().GetResult(); $pTop.WaitForExit()
+      $topStr = [System.Text.Encoding]::UTF8.GetString($msTop.ToArray()).Trim()
+      if ($pTop.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topStr)) {
+          $repoRoot = [System.IO.Path]::GetFullPath($topStr)
+          $inGit = $true
+      }
+  } catch { $inGit = $false }
+  finally { if ($msTop) { $msTop.Dispose() }; if ($pTop) { $pTop.Dispose() } }
   if ($inGit) {
-      $repoRoot = $repoRoot.Trim()
       $entries = @('.specify/.team-implement-state.json', '.specify/.worktrees/')
       $prevEap2 = $ErrorActionPreference
       $ErrorActionPreference = 'Continue'
@@ -1757,7 +2012,7 @@ Run **before** writing `.specify/.team-implement-state.json` or creating `.speci
 ### 4.2 Wave State Schema (`.specify/.team-implement-state.json`)
 ```json
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "isolation_mode": "branch",
@@ -1818,6 +2073,10 @@ function Invoke-WaveWorkerIntegration {
         [Parameter(Mandatory = $true)][string]$StatePath,
         [Parameter(Mandatory = $true)][string]$WaveId
     )
+    function Set-WaveJsonProp {
+        param($Obj, [string]$Name, $Value)
+        Add-Member -InputObject $Obj -MemberType NoteProperty -Name $Name -Value $Value -Force
+    }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     if ([string]::IsNullOrWhiteSpace($StatePath)) {
         throw "State file not found: $StatePath"
@@ -1829,26 +2088,76 @@ function Invoke-WaveWorkerIntegration {
     if ([string]::IsNullOrWhiteSpace($WaveId)) {
         throw "WaveId is required"
     }
-    $state = [System.IO.File]::ReadAllText($stateFull, $utf8NoBom) | ConvertFrom-Json
+    $state = ([System.IO.File]::ReadAllText($stateFull, $utf8NoBom)).TrimStart([char]0xFEFF) | ConvertFrom-Json
     $wave = @($state.waves | Where-Object { $_.wave_id -eq $WaveId }) | Select-Object -First 1
     if ($null -eq $wave) { throw "Wave '$WaveId' not found in $StatePath" }
 
-    $prevGitEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $repoRoot = (git rev-parse --show-toplevel 2>$null)
-        $rootOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRoot))
-        if ($rootOk) {
-            $repoRoot = $repoRoot.Trim()
-            $gitDirRaw = (git -C $repoRoot rev-parse --git-dir 2>$null)
-            $dirOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitDirRaw))
-        } else {
-            $dirOk = $false
+    function Invoke-IntProcessBytes {
+        param(
+            [string]$FileName,
+            [string[]]$ArgList,
+            [byte[]]$StdinBytes = $null,
+            [string]$WorkDir = $repoRoot
+        )
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $FileName
+        $psi.Arguments = ($ArgList | ForEach-Object {
+            if ($_ -eq '') { '""' }
+            elseif ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+            else { $_ }
+        }) -join ' '
+        $psi.WorkingDirectory = $WorkDir
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardInput = ($null -ne $StdinBytes)
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $p = $null
+        $ms = $null
+        try {
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $ms = New-Object System.IO.MemoryStream
+            $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
+            $stderrTask = $p.StandardError.ReadToEndAsync()
+            if ($null -ne $StdinBytes) {
+                if ($StdinBytes.Length -gt 0) {
+                    $p.StandardInput.BaseStream.Write($StdinBytes, 0, $StdinBytes.Length)
+                }
+                $p.StandardInput.BaseStream.Close()
+            }
+            $stdoutTask.Wait()
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
+            $p.WaitForExit()
+            return [PSCustomObject]@{
+                ExitCode = $p.ExitCode
+                StdoutBytes = $ms.ToArray()
+                Stderr = $stderrText
+            }
+        } catch {
+            return [PSCustomObject]@{
+                ExitCode = 1
+                StdoutBytes = [byte[]]@()
+                Stderr = $_.Exception.Message
+            }
+        } finally {
+            if ($ms) { $ms.Dispose() }
+            if ($p) { $p.Dispose() }
         }
-    } finally { $ErrorActionPreference = $prevGitEap }
+    }
+
+    $topRes = Invoke-IntProcessBytes -FileName 'git' -ArgList @('rev-parse', '--show-toplevel') -WorkDir (Get-Location).ProviderPath
+    $repoRootTxt = [System.Text.Encoding]::UTF8.GetString($topRes.StdoutBytes).Trim()
+    $rootOk = ($topRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoRootTxt))
+    $dirOk = $false
+    $gitDirRaw = ''
+    if ($rootOk) {
+        $repoRoot = [System.IO.Path]::GetFullPath($repoRootTxt)
+        $gdRes = Invoke-IntProcessBytes -FileName 'git' -ArgList @('rev-parse', '--git-dir') -WorkDir $repoRoot
+        $gitDirRaw = [System.Text.Encoding]::UTF8.GetString($gdRes.StdoutBytes).Trim()
+        $dirOk = ($gdRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitDirRaw))
+    }
     if (-not $rootOk -or -not $dirOk) { throw "Unable to resolve Git repository root or .git directory" }
 
-    $gitDirRaw = $gitDirRaw.Trim()
     $gitDir = if ([System.IO.Path]::IsPathRooted($gitDirRaw)) { $gitDirRaw } else { Join-Path $repoRoot $gitDirRaw }
 
     $baseSha = $wave.base_sha
@@ -1941,45 +2250,6 @@ function Invoke-WaveWorkerIntegration {
         } finally { $ErrorActionPreference = $prevAbortEap }
     }
 
-    function Invoke-IntProcessBytes {
-        param(
-            [string]$FileName,
-            [string[]]$ArgList,
-            [byte[]]$StdinBytes = $null
-        )
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $FileName
-        $psi.Arguments = ($ArgList | ForEach-Object { if ($_ -match '\s|"') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-        $psi.WorkingDirectory = $repoRoot
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.RedirectStandardInput = ($null -ne $StdinBytes)
-        $psi.UseShellExecute = $false
-        $p = [System.Diagnostics.Process]::Start($psi)
-        $ms = New-Object System.IO.MemoryStream
-        try {
-            $stdoutTask = $p.StandardOutput.BaseStream.CopyToAsync($ms)
-            $stderrTask = $p.StandardError.ReadToEndAsync()
-            if ($null -ne $StdinBytes) {
-                if ($StdinBytes.Length -gt 0) {
-                    $p.StandardInput.BaseStream.Write($StdinBytes, 0, $StdinBytes.Length)
-                }
-                $p.StandardInput.BaseStream.Close()
-            }
-            $stdoutTask.Wait()
-            $stderrText = $stderrTask.GetAwaiter().GetResult()
-            $p.WaitForExit()
-            return [PSCustomObject]@{
-                ExitCode = $p.ExitCode
-                StdoutBytes = $ms.ToArray()
-                Stderr = $stderrText
-            }
-        } finally {
-            $ms.Dispose()
-            $p.Dispose()
-        }
-    }
-
     function Get-IntHeadVerbatimPatchIds {
         param([string]$Branch)
         $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -2033,7 +2303,7 @@ function Invoke-WaveWorkerIntegration {
         }
     }
     if ($null -eq $wave.worker_commits) {
-        Add-Member -InputObject $wave -MemberType NoteProperty -Name worker_commits -Value ([PSCustomObject]@{}) -Force
+        Set-WaveJsonProp -Obj $wave -Name 'worker_commits' -Value ([PSCustomObject]@{})
     }
 
     $activeBranches = New-Object System.Collections.Generic.List[string]
@@ -2127,8 +2397,8 @@ function Invoke-WaveWorkerIntegration {
         if (-not $integratedList.Contains($branch)) {
             $integratedList.Add($branch)
         }
-        Add-Member -InputObject $wave -MemberType NoteProperty -Name integrated_workers -Value @($integratedList.ToArray()) -Force
-        Add-Member -InputObject $wave.worker_commits -MemberType NoteProperty -Name $branch -Value @($branchCommits) -Force
+        Set-WaveJsonProp -Obj $wave -Name 'integrated_workers' -Value @($integratedList.ToArray())
+        Set-WaveJsonProp -Obj $wave.worker_commits -Name $branch -Value @($branchCommits)
         $prevH2Eap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
@@ -2136,10 +2406,10 @@ function Invoke-WaveWorkerIntegration {
             $h2Ok = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($currentHead))
         } finally { $ErrorActionPreference = $prevH2Eap }
         if (-not $h2Ok) { throw "Failed to resolve HEAD after integrating $branch" }
-        $wave.integrated_sha = $currentHead
+        Set-WaveJsonProp -Obj $wave -Name 'integrated_sha' -Value $currentHead
         $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        $wave.updated_at = $nowUtc
-        $state.updated_at = $nowUtc
+        Set-WaveJsonProp -Obj $wave -Name 'updated_at' -Value $nowUtc
+        Set-WaveJsonProp -Obj $state -Name 'updated_at' -Value $nowUtc
         $json = ($state | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
         [System.IO.File]::WriteAllText($stateFull, $json + "`n", $utf8NoBom)
     }
@@ -2150,10 +2420,10 @@ function Invoke-WaveWorkerIntegration {
             $reconciledCommits[$ab] = @($wave.worker_commits.$ab)
         }
     }
-    Add-Member -InputObject $wave -MemberType NoteProperty -Name integrated_workers -Value @($activeBranches.ToArray()) -Force
-    Add-Member -InputObject $wave -MemberType NoteProperty -Name worker_commits -Value ([PSCustomObject]$reconciledCommits) -Force
+    Set-WaveJsonProp -Obj $wave -Name 'integrated_workers' -Value @($activeBranches.ToArray())
+    Set-WaveJsonProp -Obj $wave -Name 'worker_commits' -Value ([PSCustomObject]$reconciledCommits)
 
-    $wave.status = 'integrated'
+    Set-WaveJsonProp -Obj $wave -Name 'status' -Value 'integrated'
     $prevH3Eap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -2161,10 +2431,10 @@ function Invoke-WaveWorkerIntegration {
         $h3Ok = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($finalHead))
     } finally { $ErrorActionPreference = $prevH3Eap }
     if (-not $h3Ok) { throw "Failed to resolve final HEAD" }
-    $wave.integrated_sha = $finalHead
+    Set-WaveJsonProp -Obj $wave -Name 'integrated_sha' -Value $finalHead
     $nowFinal = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    $wave.updated_at = $nowFinal
-    $state.updated_at = $nowFinal
+    Set-WaveJsonProp -Obj $wave -Name 'updated_at' -Value $nowFinal
+    Set-WaveJsonProp -Obj $state -Name 'updated_at' -Value $nowFinal
     $jsonFinal = ($state | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
     [System.IO.File]::WriteAllText($stateFull, $jsonFinal + "`n", $utf8NoBom)
     return $wave

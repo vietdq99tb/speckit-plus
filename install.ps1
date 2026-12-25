@@ -5,6 +5,7 @@ param(
     [ValidateSet("antigravity", "agy", "codex", "claude", "cursor", "workspace")]
     [string]$Target = "antigravity",
     [string]$ConfigRoot = "",
+    [AllowEmptyString()]
     [string]$WorkspacePath = (Get-Location).ProviderPath
 )
 
@@ -25,11 +26,40 @@ function Ensure-DirectoryLiteral {
     [void][System.IO.Directory]::CreateDirectory($resolved)
 }
 
-if (-not [string]::IsNullOrWhiteSpace($ConfigRoot)) {
-    $ConfigRoot = Resolve-LiteralProviderPath $ConfigRoot
+function ConvertTo-Utf8LfString {
+    param([AllowEmptyString()][string]$Text)
+    if ($null -eq $Text) { return "" }
+    return $Text.TrimStart([char]0xFEFF).Replace("`r`n", "`n").Replace("`r", "`n")
 }
-if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+
+function Convert-DirectoryTextFilesToUtf8Lf {
+    param([Parameter(Mandatory = $true)][string]$DirPath)
+    $textExts = @(".md", ".mdc", ".json", ".svg", ".yml", ".yaml", ".ps1", ".sh", ".py")
+    $files = Get-ChildItem -LiteralPath $DirPath -Recurse -File
+    foreach ($f in $files) {
+        if ($textExts -contains $f.Extension.ToLowerInvariant()) {
+            $raw = [System.IO.File]::ReadAllText($f.FullName, $Utf8NoBom)
+            $norm = ConvertTo-Utf8LfString $raw
+            [System.IO.File]::WriteAllText($f.FullName, $norm, $Utf8NoBom)
+        }
+    }
+}
+
+if ($Target -eq "workspace") {
+    if ([string]::IsNullOrWhiteSpace($WorkspacePath)) {
+        throw "WorkspacePath cannot be empty or whitespace when -Target is 'workspace'."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ConfigRoot)) {
+        Write-Host "[WARN] -ConfigRoot is ignored when -Target is 'workspace' (using -WorkspacePath)."
+    }
     $WorkspacePath = Resolve-LiteralProviderPath $WorkspacePath
+} else {
+    if (-not [string]::IsNullOrWhiteSpace($ConfigRoot)) {
+        $ConfigRoot = Resolve-LiteralProviderPath $ConfigRoot
+    }
+    if (-not [string]::IsNullOrWhiteSpace($WorkspacePath)) {
+        $WorkspacePath = Resolve-LiteralProviderPath $WorkspacePath
+    }
 }
 
 if ($IsWindows -or ($env:OS -eq 'Windows_NT')) {
@@ -67,6 +97,13 @@ switch ($Target) {
     }
 }
 
+if ($Target -in @("antigravity", "agy")) {
+    $GraphDestDir = Join-Path $BaseDir "plugins\speckit-graph"
+} else {
+    $GraphDestDir = Join-Path $SkillsDir "speckit-graph"
+}
+$HadExistingGraph = Test-Path -LiteralPath $GraphDestDir
+
 Ensure-DirectoryLiteral $SkillsDir
 
 $SourceSkills = Get-ChildItem -LiteralPath (Join-Path $RepoRoot "skills") -Directory
@@ -81,21 +118,30 @@ foreach ($skill in $SourceSkills) {
         Remove-Item -LiteralPath $destSkillDir -Recurse -Force
     }
     Copy-Item -LiteralPath $skill.FullName -Destination $destSkillDir -Recurse -Force
+    Convert-DirectoryTextFilesToUtf8Lf -DirPath $destSkillDir
     Write-Host "[OK] Installed skill: $($skill.Name) -> $destSkillDir"
 }
 
-$BridgeSource = [System.IO.File]::ReadAllText((Join-Path $RepoRoot "rules\AGENTS.md"), $Utf8NoBom)
+$BridgeSource = ConvertTo-Utf8LfString ([System.IO.File]::ReadAllText((Join-Path $RepoRoot "rules\AGENTS.md"), $Utf8NoBom))
 
 if ($Target -in @("antigravity", "agy")) {
     $BridgePluginDir = Join-Path $BaseDir "plugins\speckit-bridge"
     Ensure-DirectoryLiteral (Join-Path $BridgePluginDir "rules")
-    $BridgeManifest = @'
+    Ensure-DirectoryLiteral (Join-Path $BridgePluginDir "assets")
+    $LogoSrc = Join-Path $RepoRoot "assets\logo.svg"
+    if (-not (Test-Path -LiteralPath $LogoSrc -PathType Leaf)) {
+        throw "Bridge logo file not found: $LogoSrc"
+    }
+    $LogoContent = ConvertTo-Utf8LfString ([System.IO.File]::ReadAllText($LogoSrc, $Utf8NoBom))
+    [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "assets\logo.svg"), $LogoContent, $Utf8NoBom)
+    $BridgeManifest = ConvertTo-Utf8LfString @'
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
+  "logo": "assets/logo.svg",
   "author": {
     "name": "vietdq99tb",
     "url": "https://github.com/vietdq99tb"
@@ -106,6 +152,7 @@ if ($Target -in @("antigravity", "agy")) {
 '@
     [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "plugin.json"), $BridgeManifest, $Utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "rules\AGENTS.md"), $BridgeSource, $Utf8NoBom)
+    Convert-DirectoryTextFilesToUtf8Lf -DirPath $BridgePluginDir
     Write-Host "[OK] Installed Antigravity bridge plugin -> $BridgePluginDir"
 }
 elseif ($Target -eq "claude") {
@@ -117,7 +164,7 @@ elseif ($Target -eq "claude") {
 elseif ($Target -eq "cursor") {
     $RulesDir = Join-Path $BaseDir "rules"
     Ensure-DirectoryLiteral $RulesDir
-    $MdcContent = "---`ndescription: SpecKit Plus Workflow Bridge Rules`nalwaysApply: true`n---`n`n" + $BridgeSource
+    $MdcContent = ConvertTo-Utf8LfString ("---`ndescription: SpecKit Plus Workflow Bridge Rules`nalwaysApply: true`n---`n`n" + $BridgeSource)
     [System.IO.File]::WriteAllText((Join-Path $RulesDir "speckit-bridge.mdc"), $MdcContent, $Utf8NoBom)
     Write-Host "[OK] Installed Cursor bridge rule -> $(Join-Path $RulesDir 'speckit-bridge.mdc')"
 }
@@ -129,7 +176,7 @@ else {
     $EndTag = "<!-- SPECKIT-PLUS-BRIDGE:END -->"
     $ManagedBlock = "$StartTag`n$($BridgeSource.Trim())`n$EndTag`n"
     if (Test-Path -LiteralPath $AgentsFile) {
-        $Existing = [System.IO.File]::ReadAllText($AgentsFile, $Utf8NoBom)
+        $Existing = ConvertTo-Utf8LfString ([System.IO.File]::ReadAllText($AgentsFile, $Utf8NoBom))
         $Pattern = "(?s)" + [regex]::Escape($StartTag) + ".*?" + [regex]::Escape($EndTag) + "\r?\n?"
         if ($Existing -match $Pattern) {
             $Updated = [regex]::Replace($Existing, $Pattern, { param($m) $ManagedBlock })
@@ -138,6 +185,7 @@ else {
         } else {
             $Updated = $Existing.TrimEnd() + "`n`n" + $ManagedBlock
         }
+        $Updated = ConvertTo-Utf8LfString $Updated
         [System.IO.File]::WriteAllText($AgentsFile, $Updated, $Utf8NoBom)
     } else {
         [System.IO.File]::WriteAllText($AgentsFile, $ManagedBlock, $Utf8NoBom)
@@ -145,31 +193,32 @@ else {
     Write-Host "[OK] Installed bridge rules block -> $AgentsFile"
 }
 
-if ($WithGraphify) {
+if ($WithGraphify -or $HadExistingGraph) {
     $GraphAddonDir = Join-Path $RepoRoot "addons\speckit-graph"
     if (-not (Test-Path -LiteralPath $GraphAddonDir -PathType Container)) {
         throw "Optional Graphify addon directory not found: $GraphAddonDir"
     }
+    $GraphVerb = if ($WithGraphify) { "Installed" } else { "Upgraded existing" }
     if ($Target -in @("antigravity", "agy")) {
-        $GraphPluginDir = Join-Path $BaseDir "plugins\speckit-graph"
         Ensure-DirectoryLiteral (Join-Path $BaseDir "plugins")
-        if (Test-Path -LiteralPath $GraphPluginDir) {
-            Remove-Item -LiteralPath $GraphPluginDir -Recurse -Force
+        if (Test-Path -LiteralPath $GraphDestDir) {
+            Remove-Item -LiteralPath $GraphDestDir -Recurse -Force
         }
-        Copy-Item -LiteralPath $GraphAddonDir -Destination $GraphPluginDir -Recurse -Force
-        Write-Host "[OK] Installed Antigravity Graphify addon plugin -> $GraphPluginDir"
+        Copy-Item -LiteralPath $GraphAddonDir -Destination $GraphDestDir -Recurse -Force
+        Convert-DirectoryTextFilesToUtf8Lf -DirPath $GraphDestDir
+        Write-Host "[OK] $GraphVerb Antigravity Graphify addon plugin -> $GraphDestDir"
     } else {
         $GraphSkillSrc = Join-Path $GraphAddonDir "skills\speckit-graph"
         if (-not (Test-Path -LiteralPath $GraphSkillSrc -PathType Container)) {
             throw "Optional Graphify skill directory not found: $GraphSkillSrc"
         }
-        $DestGraphSkillDir = Join-Path $SkillsDir "speckit-graph"
-        if (Test-Path -LiteralPath $DestGraphSkillDir) {
-            Remove-Item -LiteralPath $DestGraphSkillDir -Recurse -Force
+        if (Test-Path -LiteralPath $GraphDestDir) {
+            Remove-Item -LiteralPath $GraphDestDir -Recurse -Force
         }
-        Copy-Item -LiteralPath $GraphSkillSrc -Destination $DestGraphSkillDir -Recurse -Force
-        Write-Host "[OK] Installed optional Graphify skill: speckit-graph -> $DestGraphSkillDir"
+        Copy-Item -LiteralPath $GraphSkillSrc -Destination $GraphDestDir -Recurse -Force
+        Convert-DirectoryTextFilesToUtf8Lf -DirPath $GraphDestDir
+        Write-Host "[OK] $GraphVerb optional Graphify skill: speckit-graph -> $GraphDestDir"
     }
 }
 
-Write-Host "`nSpecKit Plus v1.6.1 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.6.2 installation complete for target '$Target'!"

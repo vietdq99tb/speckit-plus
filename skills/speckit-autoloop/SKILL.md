@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.1"
+  version: "1.6.2"
 ---
 
 ## User Input
@@ -22,9 +22,9 @@ You **MUST** consider the user input before proceeding (if not empty). Always co
 | :--- | :--- | :--- |
 | *(none)* | `single`, 2-pass | Phase A delegates open `- [ ]` tasks to fresh `speckit-implementer` (`/speckit-implement`); Phase B runs brand-new blind `speckit-converge-auditor` + 2-pass confirmation gate (`required_confirmations = 2`). |
 | `--team` *(or teamwork)* | Off | Phase A executes `/speckit-team-implement` (collision-free waves + parallel workers + `speckit-reviewer` SHA-256 guard). |
-| `--max-iterations <N>` *(or `--max-rounds <N>`)* | `5` | Max `Implement <-> Converge` iterations (`1 <= N <= 20`). Reject non-integer/`< 1`. Confirmation passes do **not** consume a slot. |
+| `--max-iterations <N>` *(or `--max-rounds <N>`)* | `5` | Max `Implement <-> Converge` iterations (`1 <= N <= 20`). Reject non-int or outside `1..20`. Confirmation passes do **not** consume a slot. |
 | `--fast` | Off | Sets `required_confirmations = 1` (exits on 1st clean blind audit). |
-| `--graph` | Auto if `graph.json` exists | Sets `graph_enabled`: runs `/speckit-graph impact` (read-only `tasks.md`) pre-Phase A via zero-token `code + tasks.md` SHA-256 cache; loop `2+` re-runs only with `--team` + `>= 2` `[P]` tasks; single `sync` prompt only after `✅ Converged`. |
+| `--graph` | Auto if `graph.json` or enabled `speckit-graph` hook | Sets `graph_enabled`: runs `/speckit-graph impact` (read-only `tasks.md`) pre-Phase A via zero-token `code + tasks.md` SHA-256 cache; loop `2+` re-runs only with `--team` + `>= 2` `[P]` tasks; single `sync` prompt only after `✅ Converged`. |
 | `--reset` | Off | Ignores prior `.specify/.autoloop-state.json` and starts at Iteration `1`. |
 
 ---
@@ -56,18 +56,9 @@ Eliminate author confirmation bias, shallow self-audits, and context-window fati
 ## Pre-Execution Checks
 
 1. **Bootstrap `.specify/` if missing** (`--integration` matching agent, default `agy`):
-   - **Windows (`pwsh` 7+ recommended; PS 5.1 deprecated)**:
-     ```powershell
-     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
-     ```
-   - **macOS / Linux (Bash / zsh)**:
-     ```bash
-     export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh
-     ```
-   - **Cross-Platform Python**:
-     ```sh
-     specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py
-     ```
+   - **PowerShell (`pwsh` 7+ recommended; Windows PowerShell 5.1 deprecated)**: `$env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps`
+   - **Bash / zsh**: `export PATH="$HOME/.local/bin:$PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script sh`
+   - **Python (`--script py`)**: `specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script py`
 
 2. **Extension pre-hooks (`hooks.before_autoloop`)**: Check `.specify/extensions.yml` using standard Spec Kit rules (report invalid YAML without silent skip; ignore `enabled: false`; skip non-empty `condition`; map `.` -> `-`; invoke `optional: false` via `EXECUTE_COMMAND: {command}` and wait; display `optional: true`; skip if absent).
 
@@ -102,9 +93,9 @@ If `FEATURE_DIR/checklists/` exists: scan all `.md` files **read-only** (NEVER m
 
 1. Verify/create technology stack ignore files matching `plan.md` once upfront.
 2. Run the cross-OS `.gitignore` preflight in [autoloop-protocol.md § 2](./references/autoloop-protocol.md) when inside a Git repo so `.specify/.autoloop-state.json` (plus `.specify/.team-implement-state.json` and `.specify/.worktrees/` when `--team` is enabled) is untracked if previously tracked and passes `git check-ignore -q`.
-3. Read [autoloop-protocol.md](./references/autoloop-protocol.md), resolve `graph_enabled = true` if `--graph` is in `$ARGUMENTS` OR `<GRAPH_PATH>` (`$GRAPHIFY_OUT/graph.json` when `GRAPHIFY_OUT` is non-empty and not `.`/`..`, else `<REPO_ROOT>/graphify-out/graph.json`) exists on disk, and initialize/reconcile `.specify/.autoloop-state.json` via `Initialize-AutoloopState` (`-Fast` / `-Graph`) or `autoloop_init_state` (`--fast` / `--graph`):
-   - Stop and warn if an active (`running` or `awaiting_confirmation`) state belongs to a **different** `feature_dir` and `--reset` was not passed.
-   - If resuming an existing `"awaiting_confirmation"` state for the active `FEATURE_DIR` and current `code_fingerprint` still equals `confirmed_code_fingerprint`, jump straight to **Phase B (Confirmation Pass)** without re-running Phase A.
+3. Read [autoloop-protocol.md](./references/autoloop-protocol.md) and capture initial `ws = Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`. Resolve `graph_enabled = true` if `--graph` is passed, OR `<GRAPH_PATH>` (`$GRAPHIFY_OUT/graph.json` when non-empty & not `.`/`..`, else `<REPO_ROOT>/graphify-out/graph.json`) exists on disk, OR `.specify/extensions.yml` has `speckit-graph` (`command: speckit.graph`) enabled. Initialize/reconcile `.specify/.autoloop-state.json` via `Initialize-AutoloopState` (`-CurrentCodeFingerprint $ws.code_fingerprint -OpenCount $ws.open_count`) or `autoloop_init_state` (`--code-fingerprint` / `--open-count`) with `-Fast`/`--fast` & `-Graph`/`--graph`:
+   - Stop/warn if active (`running`/`awaiting_confirmation`) state belongs to a **different** `feature_dir` without `--reset`.
+   - When resuming `"awaiting_confirmation"` for active `FEATURE_DIR`, init keeps `"awaiting_confirmation"` (jumping to **Phase B**) **ONLY** if `ws.code_fingerprint == confirmed_code_fingerprint` AND `ws.open_count == 0`; otherwise init resets to `status: "running"`, `consecutive_clean_audits: 0`, `confirmed_code_fingerprint: null` to run Phase A.
 4. Register specialist subagents once (Antigravity: `define_subagent` for `speckit-implementer` with `EnableWriteTools=true` when `impl_mode == "single"`, and `speckit-converge-auditor` with `EnableWriteTools=false`, using prompts in [autoloop-protocol.md § 5](./references/autoloop-protocol.md)). Update progress UI if available.
 
 ---
@@ -115,7 +106,7 @@ While loop status is `"running"` or `"awaiting_confirmation"` (at iteration `k =
 
 ### Phase A — Isolated Implement Pass (Skipped During Confirmation Passes)
 
-- **If `status == "awaiting_confirmation"`**: Skip Phase A completely (zero code edits!). Capture current `Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status` and set `OpenBefore = OpenAfterImplement = ws.open_task_ids`, `CodeFingerprintBefore = CodeFingerprintAfter = ws.code_fingerprint`, then jump straight to **Phase B (Cold-Start Confirmation Audit)**.
+- **If `status == "awaiting_confirmation"`**: Capture `ws = Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`. Skip Phase A **ONLY** when `ws.code_fingerprint == confirmed_code_fingerprint` AND `ws.open_count == 0` (set `OpenBefore = OpenAfterImplement = ws.open_task_ids`, `CodeFingerprintBefore = CodeFingerprintAfter = ws.code_fingerprint`, then jump to **Phase B**); otherwise reset state to `status: "running"`, `consecutive_clean_audits: 0`, `confirmed_code_fingerprint: null` and run Phase A below.
 - **Otherwise (`status == "running"`)**:
   1. **Capture Pre-Implement Snapshot**: Run `Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status` on `TASKS` -> record `OpenBefore` and `CodeFingerprintBefore`.
   2. **Pre-Phase-A Graph Impact Cache (`graph_enabled == true`, [autoloop-protocol.md § 4.1](./references/autoloop-protocol.md))**:
@@ -124,8 +115,8 @@ While loop status is `"running"` or `"awaiting_confirmation"` (at iteration `k =
   3. **Iteration-1 Zero-Open-Task Fast-Forward**: If `k == 1` and `OpenBefore` is empty (`0` open `- [ ]` tasks), log that Phase A is skipped on Iteration 1, set `OpenAfterImplement = []`, `CodeFingerprintAfter = CodeFingerprintBefore`, and jump to Step 5 (**Controller Verification Gate**) -> **Phase B**.
   4. **Delegate Open `- [ ]` Tasks**:
      - Dispatch `hooks.before_implement` (+ `hooks.before_team_implement` when `impl_mode == "team"`).
-     - **If `impl_mode == "single"` (Default)**: Spawn a **fresh `speckit-implementer` subagent** (Prompt Template A in [autoloop-protocol.md § 5](./references/autoloop-protocol.md)) with absolute artifact paths and `REPO_ROOT`. On blocking failure, persist `status: "halted"`, `halt_reason: "implement_blocked"` and **STOP**.
-     - **If `impl_mode == "team"` (`--team`)**: Execute open `- [ ]` tasks via `/speckit-team-implement` (collision-free waves, `.specify/.team-implement-state.json`, `WAVE_BASE_SHA`, merge-before-review, SHA-256 reviewer guard, Orchestrator-only `[X]`). On failure after 3 fix rounds, persist `status: "halted"`, `halt_reason: "team_wave_blocked"` and **STOP**.
+     - **If `impl_mode == "single"` (Default)**: Spawn a **fresh `speckit-implementer` subagent** (Prompt Template A in [autoloop-protocol.md § 5](./references/autoloop-protocol.md)) with absolute artifact paths and `REPO_ROOT`. On blocking failure, persist `status: "halted"`, `halt_reason: "implement_blocked"`, dispatch `hooks.after_autoloop`, emit the Completion Report, and **STOP**.
+     - **If `impl_mode == "team"` (`--team`)**: Execute open `- [ ]` tasks via `/speckit-team-implement` (collision-free waves, `.specify/.team-implement-state.json`, `WAVE_BASE_SHA`, merge-before-review, SHA-256 reviewer guard, Orchestrator-only `[X]`). On failure after 3 fix rounds, persist `status: "halted"`, `halt_reason: "team_wave_blocked"`, dispatch `hooks.after_autoloop`, emit the Completion Report, and **STOP**.
      - Dispatch `hooks.after_implement` (+ `hooks.after_team_implement` when `impl_mode == "team"`).
   5. **Controller Objective Build / Lint / Typecheck / Test Gate**: Execute configured build, typecheck, lint, and test commands (`PYTHONDONTWRITEBYTECODE=1` + temp cache dirs). Record `CONTROLLER_VERIFICATION_GATE` (`"PASS (<commands>)"` or failing command + output).
   6. **Capture Post-Implement Snapshot**: Re-run `Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status` -> record `OpenAfterImplement` and `CodeFingerprintAfter`.
@@ -140,7 +131,7 @@ While loop status is `"running"` or `"awaiting_confirmation"` (at iteration `k =
    - Auditor MUST build the complete Intent Inventory (`FR-###`, buildable `SC-###`, `US#/AC#`, **`Edge Cases`**, `plan.md` decisions/touch-points, `data-model.md` canonical `Entity.field` constraints, `contracts/`, `constitution.md` MUST/SHOULD, and every `T###` task regardless of `[X]`), produce the item-by-item **`file:line` Traceability Evidence Matrix**, and emit structured `Convergence Findings` with 4-field canonical keys (`<gap-type>|<severity>|<source-ref>|<gap-key>`).
 3. **Post-Audit SHA-256 Non-Mutation Verification**:
    - Re-run `PostAudit = Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`.
-   - If any of `(code_fingerprint, tasks_sha256, checklists_sha256, impact_report_sha256)` differs from `PreAudit`: persist `status: "halted"`, `halt_reason: "audit_mutation_violation"`, and **HALT** immediately!
+   - If any of `(code_fingerprint, tasks_sha256, checklists_sha256, impact_report_sha256)` differs from `PreAudit`: persist `status: "halted"`, `halt_reason: "audit_mutation_violation"`, dispatch `hooks.after_autoloop`, emit the Completion Report, and **HALT** immediately!
 4. **Controller Non-Dismissal Check, Rule 3 Deduplication & Append-Only `tasks.md` Update**:
    - Output the Auditor's findings table under `### [Iteration k/M — Primary|Confirmation Audit] Convergence Findings` (including summary metrics and any objective-proof drop log).
    - If `CONTROLLER_VERIFICATION_GATE` failed, ensure at least one actionable `Finding` covers every failing build/lint/test check — `ConvergeOutcome` **CANNOT** be `converged` while build/tests fail.
@@ -164,7 +155,7 @@ Run `Step-AutoloopState` (PowerShell) or `autoloop_step_state` (Bash) from [auto
 | **`converged`** | Verified by `required_confirmations` consecutive independent blind audits on the exact same `code_fingerprint` with green build/tests and `0` open tasks. Exit loop, run `hooks.after_autoloop`, emit **`✅ Converged — the implementation satisfies the spec, plan, and tasks.`**, and (at most once) if `graph_enabled == true` or `hooks.after_converge` deferred `speckit-graph`, trigger the single `/speckit-graph sync` suggestion/confirmation step (requiring explicit user approval before calling `remember` or updating `graphify-out/`). |
 | **`halt:human_decision_required`** | Exit loop, run `hooks.after_autoloop`, list every `unrequested` finding and evidence, and ask the user whether to amend `spec.md`/`plan.md` or authorize removal. |
 | **`halt:stalled_no_progress`** | Exit loop, run `hooks.after_autoloop`, report stuck open `- [ ]` task IDs (`0` completed and `0` code change in Phase A) and root blocker. |
-| **`halt:repeated_findings_oscillation`** | Exit loop, run `hooks.after_autoloop`, report the exact stubborn `<gap-type>|<severity>|<source-ref>|<gap-key>` signatures repeated across consecutive iterations. |
+| **`halt:repeated_findings_oscillation`** | Exit loop, run `hooks.after_autoloop`, report the exact stubborn `<gap-type>|<severity>|<source-ref>|<gap-key>` signatures repeated across prior iterations. |
 | **`halt:max_iterations_reached`** | Exit loop, run `hooks.after_autoloop`, list remaining open `- [ ]` tasks, and show how to resume (`/speckit-autoloop --max-iterations <higher-N>` or `/speckit-autoloop --team`). |
 | **`continue`** | Advance immediately to **Iteration `k + 1` -> Phase A** with a fresh Implementer agent to complete the open / newly appended `## Phase N: Convergence` tasks. |
 
@@ -186,11 +177,11 @@ Summarize in the user's language:
 3. **Per-Pass Summary Table**:
 
    ```text
-   | Iter | Pass Type    | Open Before | Completed (A) | Build/Test | Code Changed | Converge Outcome | Appended (B)   | Decision         |
-   |------|--------------|-------------|---------------|------------|--------------|------------------|----------------|------------------|
-   | 1    | primary      | 6           | 6             | PASS       | Yes          | tasks_appended   | 2 (T007, T008) | continue         |
-   | 2    | primary      | 2           | 2             | PASS       | Yes          | converged        | 0              | confirm_required |
-   | 2    | confirmation | 0           | 0 (skipped)   | PASS       | No           | converged        | 0              | converged        |
+   | Iter | Pass | Open Before | Done (A) | Build/Test | Changed | Outcome | Added (B) | Decision |
+   |------|------|-------------|----------|------------|---------|---------|-----------|----------|
+   | 1 | primary | 6 | 6 | PASS | Yes | tasks_appended | 2 (T007, T008) | continue |
+   | 2 | primary | 2 | 2 | PASS | Yes | converged | 0 | confirm_required |
+   | 2 | confirmation | 0 | 0 (skipped) | PASS | No | converged | 0 | converged |
    ```
 
 4. **Next Steps**: remaining open tasks (if halted) or PR/review readiness + single `/speckit-graph sync` confirmation status (if converged).

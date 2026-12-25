@@ -1,12 +1,12 @@
-# SpecKit Plus (`v1.6.1`)
+# SpecKit Plus (`v1.6.2`)
 
 > 🌐 **Ngôn ngữ / Language:** [English](./README.md) | **Tiếng Việt**
 
-**Bộ công cụ Phát triển Hướng Đặc tả (Spec-Driven Development — SDD) kết hợp Đa Agent (Multi-Agent Teamwork)** mở rộng từ [github/spec-kit](https://github.com/github/spec-kit) — chạy đa nền tảng (**Windows, macOS, Linux**) và tương thích nhiều nhà cung cấp AI (**Google Antigravity (`agy`)**, **OpenAI Codex CLI**, **Claude Code**, **Cursor**, **GitHub Copilot**).
+**Bộ công cụ Phát triển Hướng Đặc tả (Spec-Driven Development — SDD) kết hợp Đa Agent (Multi-Agent Teamwork)** mở rộng từ [github/spec-kit](https://github.com/github/spec-kit) — chạy đa nền tảng (**Windows, macOS, Linux**) và tương thích nhiều nhà cung cấp AI (**Google Antigravity (`agy`)**, **OpenAI Codex CLI**, **Claude Code**, **Cursor**, **GitHub Copilot**, và các **AI coding agent hỗ trợ chuẩn SKILL.md**).
 
 ---
 
-## Điểm nhấn cốt lõi ở bản `v1.6.1`
+## Điểm nhấn cốt lõi ở bản `v1.6.2`
 
 1. **Thảo luận Socratic & Hội đồng Phản biện Đa Agent ở đầu phễu (`/speckit-discuss` & `/speckit-council`):**
    - Khảo sát mã nguồn thực tế, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `spec.md` hay `plan.md`.
@@ -26,17 +26,17 @@
    - Lưu trạng thái khôi phục tại `.specify/.autoloop-state.json` (kèm preflight `.gitignore`), theo dõi `tasks_sha256`, `checklists_sha256` và `impact_report_sha256` chống sửa ngầm ở Pha B, dùng chữ ký lỗi 4 trường `<gap-type>|<severity>|<source-ref>|<gap-key>` tránh dừng sớm giả khi thu hẹp dần yêu cầu `partial`, cùng 4 cầu chì an toàn (`human_decision_required`, `stalled_no_progress`, `repeated_findings_oscillation`, `max_iterations_reached`).
    - **Hỗ trợ `--graph` & Tự động nhận diện `graphify-out/graph.json`:** Tự động bật khi truyền `--graph` hoặc có sẵn `graphify-out/graph.json` (hoặc `$GRAPHIFY_OUT/graph.json`). Tính mã băm SHA-256 `code + tasks.md` không tốn token (`code_tasks_sha256`) và gắn lên `<FEATURE_DIR>/impact-report.md`: khớp 100% thì tái sử dụng ngay, lệch byte mới chạy lại `impact` (`tasks.md` chỉ đọc); từ vòng lặp `2+`, chỉ chạy lại `impact` khi bật `--team` và còn `>= 2` task `[P]` mở. Loại trừ `impact-report.md` khỏi `code_fingerprint`, hoãn ghi đè khi `.specify/.team-implement-state.json` còn wave dở dang (bảo toàn `Get-WaveReviewSnapshot` / Pha B), hoãn hook `after_converge` của `speckit-graph` trong Pha B và chỉ gợi ý/xác nhận `/speckit-graph sync` đúng 1 lần sau khi đạt `✅ Converged`.
 5. **Gói Addon Đồ thị Mã nguồn Kép Tùy chọn (`addons/speckit-graph/` — `/speckit-graph` + Cầu nối Quy tắc 4):**
-   - **Đóng gói Tách biệt Không Xung đột:** Đặt tại `addons/speckit-graph/` (ngoài thư mục `skills/` gốc) và **tuyệt đối không kèm `mcp_config.json`**, giúp không bao giờ gây lỗi trùng MCP server với plugin `graphify` chính thức (`https://api.graphify.com/mcp`) và giữ nguyên hành vi cài đặt mặc định trừ khi bật `-WithGraphify` / `--with-graphify`.
+   - **Đóng gói Tách biệt Không Xung đột & Tự động Nâng cấp An toàn:** Đặt tại `addons/speckit-graph/` (ngoài thư mục `skills/` gốc) và **tuyệt đối không kèm `mcp_config.json`**, giúp không bao giờ gây lỗi trùng MCP server với plugin `graphify` chính thức (`https://api.graphify.com/mcp`). Cài mới không có `-WithGraphify` / `--with-graphify` sẽ giữ `speckit-graph` vắng mặt, còn khi cài lại trên máy đã có sẵn `speckit-graph`, `install.ps1` / `install.sh` sẽ tự động nâng cấp gói hiện hữu (ngay cả khi không truyền `-WithGraphify` / `--with-graphify`) để tránh lệch phiên bản.
    - **Kiến trúc Dual-Backend 3 Tầng:** Ưu tiên **Hosted Graphify MCP** (`graphify_graphify` / `graphify` kèm kiểm tra độ lệch `commitSha` so với `HEAD`, xác minh gợi ý `[semantic suggestion]` trên đĩa và xin phép người dùng tường minh trước khi gọi `set_workspace` hoặc `remember`), tự động chuyển sang **Open-Source Graphify CLI & `graphify-out/graph.json` cục bộ** (hỗ trợ cả khóa `links` lẫn `edges` qua helper PowerShell 5.1/7+ và Bash Python/Node tất định), hoặc thoát êm 1 dòng thông báo khi chưa cấu hình cả hai.
    - **3 Chế độ + Smart Auto-Select:** `scout` sinh `<FEATURE_DIR>/graph-context.md` (điểm chạm xếp hạng, Reuse Map, bộ nhớ workspace); `impact` sinh `<FEATURE_DIR>/impact-report.md` (phân tích bán kính ảnh hưởng 2 bước file->symbol, caller chưa xử lý, thiếu test liên kết và bảng xung đột phụ thuộc trực tiếp `Parallel [P] Task Dependency Collisions`, giữ `tasks.md` mặc định **Read-Only** và hỗ trợ `--apply` chỉ nối thêm + khử trùng task `- [ ]` đang mở theo Quy tắc 3); `sync` lưu quyết định kiến trúc có xác nhận của người dùng (Graphify Memory v2 `Memory > Needs review`) hoặc làm mới đồ thị AST cục bộ.
-   - **Quản lý Hook cấp Dự án (`/speckit-graph hooks on | off | status`):** Quản lý `<REPO_ROOT>/.specify/extensions.yml` độc lập với `<FEATURE_DIR>`, không cần Hosted MCP hay `graphify` CLI. `hooks on` đăng ký lũy đẳng 3 hook chuẩn Spec Kit `v1.5.0` (`command: speckit.graph`, `condition: null`, `optional: false`, `enabled: true`, `priority: 10`) gồm `after_clarify` → `scout`, `before_analyze` → `impact` (`tasks.md` chỉ đọc) và `after_converge` → `sync` **chỉ khi `✅ Converged`** (`0` task `- [ ]` mở và `>= 1` task `[x]`/`[X]`, không kích hoạt ở `tasks_appended` / `open_tasks_pending` hay giữa vòng `/speckit-autoloop`); `hooks off` gỡ chọn lọc chỉ các hook `speckit-graph` mà giữ nguyên các hook và khóa khác; `hooks status` kiểm tra chỉ đọc (`on` / `partial` / `off`, `active` / `disabled` / `skipped_by_condition` / `missing`).
+   - **Quản lý 3 Hook Xương sống cấp Dự án (`/speckit-graph hooks on | off | status`):** Quản lý `<REPO_ROOT>/.specify/extensions.yml` độc lập với `<FEATURE_DIR>`, không cần Hosted MCP hay `graphify` CLI. `hooks on` đăng ký lũy đẳng 3 hook xương sống chuẩn Spec Kit `v1.5.1` (`command: speckit.graph`, `condition: null`, `optional: false`, `enabled: true`, `priority: 10`) gồm **`before_plan` → `scout`**, **`after_tasks` → `impact`** (`tasks.md` chỉ đọc) và **`after_converge` → `sync`** — bao phủ trọn vẹn cả luồng rút gọn (`specify -> plan -> tasks -> implement/autoloop -> converge`) lẫn luồng đầy đủ (`specify -> clarify -> plan -> tasks -> analyze -> implement/autoloop -> converge`) mà không chạy trùng, đồng thời tự động chuyển đổi (auto-migrate) các hook cũ `after_clarify` / `before_analyze`. Do cơ chế hook cấp skill của Spec Kit bỏ qua các mục có `condition` khác rỗng, `after_converge` được **tự kiểm soát (self-gated) bên trong chính `/speckit-graph`** (chỉ chạy `sync` khi đạt `✅ Converged` với `0` task `- [ ]` mở, `>= 1` task `[x]`/`[X]` và không đang nằm trong phiên `/speckit-autoloop`, tự bỏ qua êm ái khi `tasks_appended` hoặc `open_tasks_pending`); `hooks off` gỡ chọn lọc chỉ các hook `speckit-graph` mà giữ nguyên các hook, khóa và chú thích YAML khác; `hooks status` kiểm tra chỉ đọc (`on` / `partial` / `off`, `active` / `disabled` / `skipped_by_condition` / `missing`).
    - **Cầu nối Trung lập Công cụ (Rule 4):** `/speckit-specify` giữ `spec.md` thuần nghiệp vụ độc lập công nghệ; `/speckit-plan` đọc Reuse Map từ `graph-context.md` (nếu có); `/speckit-team-implement` tách các cặp task `[P]` phụ thuộc trực tiếp trong `impact-report.md` sang các wave kế tiếp; đồng thời cấm tuyệt đối các agent kiểm định chỉ đọc (`speckit-reviewer`, `speckit-converge-auditor`) gọi `/speckit-graph` hay `graphify` CLI trong phiên khóa SHA-256.
-6. **Đồng bộ đầy đủ GitHub Spec Kit `v1.5.0` (Upstream `v1.4.1`–`v1.5.0`):**
-   - **Trích dẫn ràng buộc trường chuẩn từ `data-model.md` & Phân tích sai lệch:** `/speckit-tasks` trích dẫn trực tiếp `data-model.md` cùng `Entity.field` (bao gồm ràng buộc gắn trong kiểu dữ liệu) thay vì sao chép nguyên văn ràng buộc chưa đổi; `/speckit-analyze` kiểm tra bảng bao phủ `Constrained-Field Coverage` và gắn mức `HIGH` cho trích dẫn thiếu/không phân giải được hoặc ràng buộc mâu thuẫn (upstream `#5458`); `/speckit-team-implement` và `/speckit-autoloop` truyền & đối chiếu đầy đủ ràng buộc `Entity.field` giữa Worker và Reviewer.
+6. **Đồng bộ đầy đủ GitHub Spec Kit `v1.5.1`:**
+   - **Trích dẫn ràng buộc trường chuẩn từ `data-model.md` & Phân tích sai lệch:** `/speckit-tasks` trích dẫn trực tiếp `data-model.md` cùng `Entity.field` (bao gồm ràng buộc gắn trong kiểu dữ liệu) thay vì sao chép nguyên văn ràng buộc chưa đổi; `/speckit-analyze` thiết lập `SPECIFY_FEATURE_NO_PERSIST=1` (upstream `#5851`) để ghi đè `SPECIFY_FEATURE_DIRECTORY` một lần không bao giờ sửa `.specify/feature.json`, kiểm tra bảng bao phủ `Constrained-Field Coverage` và gắn mức `HIGH` cho trích dẫn thiếu/không phân giải được hoặc ràng buộc mâu thuẫn (upstream `#5458`); `/speckit-team-implement` và `/speckit-autoloop` truyền & đối chiếu đầy đủ ràng buộc `Entity.field` giữa Worker và Reviewer.
    - **Bắt buộc có `spec.md` trước khi tạo checklist:** `/speckit-checklist` bật cờ `-RequireSpec` / `--require-spec` trên cả PowerShell, Bash và Python, đồng thời nạp `plan.md` như tài liệu ngữ cảnh bắt buộc (upstream `#5785`).
-   - **Nguồn gốc phiên bản cho Skill (`metadata.version`):** Toàn bộ 9 skill cốt lõi được gắn `metadata.version: "1.5.0"` song hành cùng `metadata.author` và `metadata.source` (upstream `#5456`).
+   - **Nguồn gốc phiên bản rõ ràng cho Skill (`metadata.version` & `speckit_plus_version`):** Toàn bộ 9 skill cốt lõi được gắn `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.2"` song hành cùng `metadata.author` và `metadata.source` (upstream `#5456`), phân tách minh bạch bản nâng cấp đóng gói sẵn với 9 skill gốc không chỉnh sửa khi dùng `-AddonOnly` / `--addon-only`.
    - **Hỗ trợ đủ 3 môi trường script (`ps` / `sh` / `py`) & Sẵn sàng PowerShell 7+ (`pwsh`):** Mọi skill tự động nhận diện `.specify/scripts/powershell/`, `.specify/scripts/bash/` và `.specify/scripts/python/` (`--script py`), đồng thời cập nhật cảnh báo ngừng hỗ trợ Windows PowerShell 5.1 ở bản minor kế tiếp của Spec Kit (upstream `#5662`, `#5788`, `#5789`).
-   - **Chống lỗi UTF-8 BOM, SHA-256 trực tiếp trên PS 5.1 & Đường dẫn chứa dấu ngoặc vuông `[...]`:** Các bộ cài đặt (`install.ps1` / `install.sh`) cùng các hàm helper Bash/PowerShell trong orchestration, autoloop và graph đọc an toàn tệp có UTF-8 BOM, tính SHA-256 trực tiếp qua `[System.Security.Cryptography.SHA256]::Create()` (không phụ thuộc tự động nạp module tiện ích khi kế thừa `PSModulePath` từ PowerShell 7), và xử lý chính xác đường dẫn chứa `[...]` (như `proj[v1.6]`) trên Windows mà vẫn xuất UTF-8 không BOM chuẩn LF.
+   - **Chống lỗi UTF-8 BOM, Chuẩn hóa LF Tuyệt đối, SHA-256 trực tiếp trên PS 5.1 & Đường dẫn `[...]`:** Các bộ cài đặt (`install.ps1` / `install.sh`) chuẩn hóa toàn bộ file text cài đặt về UTF-8 không BOM thuần LF (kèm `assets/logo.svg` cho `speckit-bridge`), kiểm tra hợp lệ `-WorkspacePath` / `--workspace-path`, đọc an toàn tệp có UTF-8 BOM và đường dẫn chứa `[...]` (như `proj[v1.6]`), đồng thời tính SHA-256 trực tiếp qua `[System.Security.Cryptography.SHA256]::Create()` mà không phụ thuộc tự động nạp module dưới `PSModulePath` của PowerShell 7.
 
 ---
 
@@ -49,44 +49,50 @@ flowchart TD
     Discuss --> Brief[".specify/discussions/index.json + latest.md"]
     Council --> Brief
     Brief -->|"Mục 1–5 + Gắn vào specs/NNN/discussion.md"| Specify["/speckit-specify (spec.md)"]
-    Specify --> Clarify["/speckit-clarify"]
-    Clarify --> Plan["/speckit-plan (plan.md)"]
+    Specify --> Clarify["/speckit-clarify (Tùy chọn)"]
+    Specify -.->|"Luồng rút gọn"| Plan["/speckit-plan (plan.md)"]
+    Clarify --> Plan
     Specify -.->|"specs/NNN/discussion.md<br/>(Mục 6 Kỹ thuật + Council)"| Plan
-    GraphScout["/speckit-graph scout (Tùy chọn)<br/>(graph-context.md Reuse Map)"] -.-> Plan
-    Plan --> Checklist["/speckit-checklist"]
+    GraphScout["/speckit-graph scout (Tùy chọn / before_plan)<br/>(graph-context.md Reuse Map)"] -.-> Plan
+    Plan --> Checklist["/speckit-checklist (Tùy chọn)"]
     Plan --> Tasks["/speckit-tasks (tasks.md)"]
-    Tasks -.-> GraphImpact["/speckit-graph impact (Tùy chọn)<br/>(impact-report.md Blast Radius & [P] Waves)"]
-    Tasks --> Analyze["/speckit-analyze"]
+    Tasks -.->|"after_tasks"| GraphImpact["/speckit-graph impact (Tùy chọn)<br/>(impact-report.md Blast Radius & [P] Waves)"]
+    Tasks --> Analyze["/speckit-analyze (Tùy chọn)"]
     GraphImpact -.-> Analyze
     GraphImpact -.-> TeamImpl
-    Analyze --> Impl["/speckit-implement<br/>(1 Agent — Ít task / Sửa nhỏ)"]
-    Analyze --> TeamImpl["/speckit-team-implement<br/>(Workers song song -> Merge -> Reviewer độc lập)"]
-    Analyze --> AutoLoop["/speckit-autoloop [--team] [--graph]<br/>(Vòng lặp tự động Implement ↔ Converge đến ✅ Converged)"]
+    Tasks -.->|"Luồng rút gọn"| Impl["/speckit-implement<br/>(1 Agent — Ít task / Sửa nhỏ)"]
+    Tasks -.->|"Luồng rút gọn"| TeamImpl["/speckit-team-implement<br/>(Workers song song -> Merge -> Reviewer độc lập)"]
+    Tasks -.->|"Luồng rút gọn"| AutoLoop["/speckit-autoloop [--team] [--graph]<br/>(Vòng lặp tự động Implement ↔ Converge đến ✅ Converged)"]
+    Analyze --> Impl
+    Analyze --> TeamImpl
+    Analyze --> AutoLoop
     Impl --> Converge["/speckit-converge"]
     TeamImpl --> Converge
     Converge -->|"Nếu còn task phát sinh / đang mở"| AutoLoop
     AutoLoop -->|"✅ Converged"| Done["Sẵn sàng Review / Tạo PR"]
-    Done -.-> GraphSync["/speckit-graph sync (Tùy chọn)<br/>(Đồng bộ Memory / AST Cục bộ có xác nhận)"]
+    Done -.->|"after_converge (✅ Converged)"| GraphSync["/speckit-graph sync (Tùy chọn)<br/>(Đồng bộ Memory / AST Cục bộ có xác nhận)"]
 ```
 
 ---
 
 ## Danh sách Thành phần
 
-### 1. Bộ mở rộng SpecKit Plus (`v1.6.1`)
-| Thành phần | Vai trò & Nâng cấp trong `v1.6.1` |
+### 1. Bộ mở rộng SpecKit Plus (`v1.6.2`)
+| Thành phần | Vai trò & Nâng cấp trong `v1.6.2` |
 | :--- | :--- |
 | **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo, `constitution.md` và Reuse Map từ `graph-context.md` (nếu có); lưu chỉ mục `index.json`, ghi đường dẫn lưu cụ thể ở Mục 7 và gắn `<FEATURE_DIR>/discussion.md`. |
-| **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor, có nạp bằng chứng chỉ đọc `graph-context.md` / `impact-report.md` nếu có), ghi đường dẫn cụ thể ở Mục 7. |
+| **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` (+ tùy chọn `council-product`) khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor, có nạp bằng chứng chỉ đọc `graph-context.md` / `impact-report.md` nếu có), ghi đường dẫn cụ thể ở Mục 7. |
 | **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`/`.py`, truyền & kiểm định ràng buộc chuẩn `data-model.md` `Entity.field`, tách wave an toàn cho các cặp task `[P]` va chạm phụ thuộc trong `impact-report.md`, chụp `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD`, kiểm tra toàn vẹn bằng **SHA-256 `.NET`**, lưu/khôi phục `.specify/.team-implement-state.json` và kiểm định độc lập bởi `speckit-reviewer`. |
 | **`/speckit-autoloop`** | Bộ điều khiển vòng lặp khép kín **3-Agent** (`Pure Loop Controller` + `speckit-implementer` mới / `/speckit-team-implement` với `--team` + `speckit-converge-auditor` mù mới tinh) kèm **Cổng Xác nhận 2 lớp** mặc định (`--fast` để tắt), `--graph` & tự động phát hiện `graphify-out/graph.json` (cache SHA-256 `code_tasks_sha256`, cổng vòng `2+` `--team` + `>= 2` `[P]`, `sync` 1 lần sau hội tụ), cổng Build/Test, khóa SHA-256 chống sửa ngầm, chữ ký lỗi 4 trường và 4 cầu chì an toàn. |
-| **`rules/AGENTS.md`** | Cầu nối tự động (Quy tắc 1–4): phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge`, gợi ý song song `/speckit-implement`, `/speckit-team-implement`, `/speckit-autoloop`, và tiêu thụ tùy chọn trung lập `graph-context.md` & `impact-report.md`. |
-| **`addons/speckit-graph`** *(Tùy chọn)* | Gói addon đồ thị mã nguồn Dual-Backend (`/speckit-graph` `scout`, `impact`, `sync`, Smart Auto-Select và quản lý hook cấp dự án `hooks on \| off \| status` cho `.specify/extensions.yml`) hỗ trợ Hosted Graphify MCP và `graphify-out/graph.json` cục bộ mà không kèm `mcp_config.json`; cài đặt qua `-WithGraphify` / `--with-graphify`. |
+| **`rules/AGENTS.md`** | Cầu nối tự động (Quy tắc 1–4): phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge`, gợi ý song song `/speckit-implement`, `/speckit-team-implement`, `/speckit-autoloop`, và tiêu thụ tùy chọn trung lập `graph-context.md` & `impact-report.md` — hoạt động mượt ngay cả khi giữ nguyên 9 skill gốc qua `-AddonOnly` / `--addon-only`. |
+| **`addons/speckit-graph`** *(Tùy chọn)* | Gói addon đồ thị mã nguồn Dual-Backend (`/speckit-graph` `scout`, `impact`, `sync`, Smart Auto-Select và quản lý 3 hook xương sống cấp dự án `hooks on \| off \| status` cho `.specify/extensions.yml`: `before_plan`, `after_tasks`, `after_converge`) hỗ trợ Hosted Graphify MCP và `graphify-out/graph.json` cục bộ mà không kèm `mcp_config.json`; cài đặt qua `-WithGraphify` / `--with-graphify` và tự động nâng cấp khi chạy lại bộ cài nếu đã cài sẵn. |
 
 #### Sử dụng nhanh: Graph Hooks & Autoloop `--graph`
 
 ```text
-# 1. Quản lý hook Spec Kit v1.5.0 trong .specify/extensions.yml (after_clarify -> scout, before_analyze -> impact, after_converge -> sync chỉ khi ✅ Converged)
+# 1. Quản lý 3 hook xương sống Spec Kit v1.5.1 trong .specify/extensions.yml
+#    (before_plan -> scout, after_tasks -> impact, after_converge -> tự kiểm soát sync chỉ khi ✅ Converged;
+#     phủ cả luồng rút gọn & đầy đủ không chạy trùng và tự chuyển đổi hook cũ after_clarify/before_analyze)
 /speckit-graph hooks on
 /speckit-graph hooks status
 /speckit-graph hooks off
@@ -97,23 +103,23 @@ flowchart TD
 ```
 
 ### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh` / `.py`)
-Đóng gói kèm bản chuẩn UTF-8 **không BOM** của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — đồng bộ chuẩn **`specify-cli v1.5.0`** với `metadata.version: "1.5.0"`, trích dẫn ràng buộc `data-model.md` ở `tasks`/`analyze` và `checklist --require-spec`), hỗ trợ **đồng thời `.ps1` (PowerShell), `.sh` (macOS/Linux/Git Bash) và `.py` (Python)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
-> **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.5.0+`) và muốn `specify init` tự quản lý 9 skill lõi theo bản mới nhất của GitHub, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 4 skill Plus + Cầu nối!
+Đóng gói kèm bản chuẩn UTF-8 **không BOM** nâng cấp cho SpecKit Plus của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — đồng bộ chuẩn **`specify-cli v1.5.1`** với `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.2"`, bảo vệ chỉ đọc `SPECIFY_FEATURE_NO_PERSIST=1` ở `analyze`, trích dẫn ràng buộc `data-model.md` ở `tasks`/`analyze` và `checklist --require-spec`), hỗ trợ **đồng thời `.ps1` (PowerShell), `.sh` (macOS/Linux/Git Bash) và `.py` (Python)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
+> **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.5.1+`) và muốn giữ nguyên 9 skill lõi gốc của GitHub không chỉnh sửa, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 4 skill Plus + Cầu nối (`rules/AGENTS.md` vẫn kết nối toàn bộ quy trình tự động)!
 
 ---
 
 ## Yêu cầu Tiên quyết
 
 ```bash
-# Cài mới hoặc nâng cấp Specify CLI lên bản v1.5.0+
-uv tool install specify-cli --force --from git+https://github.com/github/spec-kit.git@v1.5.0
+# Cài đặt Specify CLI v1.5.1+ (thêm --force nếu nâng cấp từ bản cũ)
+uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.5.1
 
 # Tùy chọn (chỉ cần nếu dùng /speckit-graph chế độ AST cục bộ offline ngoài Hosted Graphify MCP):
 # Lưu ý: Tên gói trên PyPI là `graphifyy` (2 chữ 'y'); lệnh CLI là `graphify`
 uv tool install graphifyy
 ```
 
-> **Lưu ý PowerShell trên Windows (Spec Kit `v1.5.0`):** Windows PowerShell 5.1 (`powershell.exe`) vẫn chạy được ở bản `v1.5.0` nhưng đã được đánh dấu **deprecated** — kể từ bản minor kế tiếp của Spec Kit, **PowerShell 7 trở lên (`pwsh`)** sẽ là yêu cầu bắt buộc cho các script `.ps1` (hoặc bạn có thể dùng `--script py` độc lập shell). Để cài song song PowerShell 7 trên Windows:
+> **Lưu ý PowerShell trên Windows (Spec Kit `v1.5.1`):** Windows PowerShell 5.1 (`powershell.exe`) vẫn chạy được ở bản `v1.5.1` nhưng đã được đánh dấu **deprecated** — kể từ bản minor kế tiếp của Spec Kit, **PowerShell 7 trở lên (`pwsh`)** sẽ là yêu cầu bắt buộc cho các script `.ps1` (hoặc bạn có thể dùng `--script py` độc lập shell). Để cài song song PowerShell 7 trên Windows:
 > ```powershell
 > winget install --id Microsoft.PowerShell --source winget
 > ```
@@ -121,6 +127,8 @@ uv tool install graphifyy
 ---
 
 ## Hướng dẫn Cài đặt cho Nhiều Nhà Cung Cấp AI
+
+> **Cơ chế Tự động Nâng cấp `speckit-graph`:** Khi cài mới mà không truyền `-WithGraphify` / `--with-graphify`, `speckit-graph` sẽ không được cài. Tuy nhiên, nếu thư mục đích đã cài sẵn `speckit-graph`, các lần chạy lại `install.ps1` / `install.sh` sẽ tự động nâng cấp gói hiện hữu (ngay cả khi không truyền `-WithGraphify` / `--with-graphify`) để tránh lệch phiên bản với `rules/AGENTS.md` và `/speckit-autoloop`.
 
 ### Trên Windows (PowerShell)
 

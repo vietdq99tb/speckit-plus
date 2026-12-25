@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.1`)
+# SpecKit Graph Protocol Reference (`v1.6.2`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -36,7 +36,7 @@ When Hosted Graphify MCP is active in the session (`graphify_graphify` under Ant
 
 ## B. Local `graphify-out/graph.json` Schema & Normalization Rules
 
-Open-source `graphify` (`uv tool install graphifyy` / `pip install graphifyy`) writes NetworkX `node_link_data` JSON to `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json` when `GRAPHIFY_OUT` is non-empty and not `.` or `..`):
+Open-source `graphify` (`uv tool install graphifyy` / `pip install graphifyy`) writes NetworkX `node_link_data` JSON to `graphify-out/graph.json` (or `$GRAPHIFY_OUT/graph.json` when `$GRAPHIFY_OUT` resolves canonically strictly inside `<REPO_ROOT>` via `Resolve-SpecKitGraphPath` / `speckit_graph_resolve_path`, rejecting `.`, `..`, `./`, `./.`, `sub/..`, and outside paths; explicit `--graph-path` rejects directories and `<REPO_ROOT>` with `INVALID_GRAPH_PATH`):
 
 1. **Dual Edge Key Support**:
    - Clustered exports serialize edges under `"links"` (NetworkX 2.x convention), whereas `--no-cluster` / raw `extract` exports serialize edges under `"edges"` (NetworkX 3.x convention).
@@ -47,7 +47,7 @@ Open-source `graphify` (`uv tool install graphifyy` / `pip install graphifyy`) w
    - Check `git -C <RepoRoot> rev-parse --is-inside-work-tree`; outside Git, set `head_sha = null`, `graph_commit_reachable = false`, `stale_files = []`.
    - Inside Git, resolve `head_sha` via `git -C <RepoRoot> rev-parse --verify --quiet HEAD` (`null` on unborn 0-commit `HEAD`).
    - Set `graph_commit_reachable = true` **iff** `graph_commit` is non-empty, `head_sha` is non-null, AND `git -C <RepoRoot> cat-file -e "<graph_commit>^{commit}"` exits `0`. Run `git -C <RepoRoot> -c core.quotepath=false diff --name-only <graph_commit> HEAD` **only** when `graph_commit_reachable` is `true`.
-   - Union with working-tree (`diff --name-only HEAD` when `head_sha` non-null), staged (`diff --cached --name-only`), and untracked (`ls-files --others --exclude-standard`) files, excluding `graphify-out/**` (plus the repo-relative parent directory of `GraphPath` if inside `RepoRoot`), `.specify/**`, and `specs/*/{graph-context,impact-report}.md`.
+   - Union with working-tree (`diff --name-only HEAD` when `head_sha` non-null), staged (`diff --cached --name-only`), and untracked (`ls-files --others --exclude-standard`) files, excluding `graphify-out/**`, canonical `$GRAPHIFY_OUT/**` (when strictly inside `RepoRoot`), the exact repo-relative `GraphPath` file (never excluding its entire parent source directory such as `src/`), `.specify/**`, and `specs/*/{graph-context,impact-report}.md`. Path prefix comparisons are case-insensitive on Windows (`$IsWindows -or $env:OS -eq 'Windows_NT'` / `os.name == "nt"` / `process.platform === "win32"`) and case-sensitive on POSIX.
 
 3. **Node Fields, Code-Node Predicate & File-Container Exclusion**:
    - Doc/config extensions (`DOC_CONFIG_EXTS`): `{.md, .mdx, .txt, .rst, .json, .yaml, .yml, .toml, .svg, .png}`.
@@ -183,20 +183,138 @@ function Invoke-SpecKitGraphGitSafe {
     }
 }
 
+function Test-SpecKitGraphIsWindows {
+    return [bool]($IsWindows -or $env:OS -eq 'Windows_NT')
+}
+
+function ConvertTo-SpecKitGraphCleanFullPosix {
+    param([Parameter(Mandatory = $true)][string]$FullPath)
+    $p = $FullPath.Replace('\', '/')
+    if ($p -eq '/') { return '/' }
+    if ($p -match '^[A-Za-z]:/$') { return $p }
+    return $p.TrimEnd('/')
+}
+
+function Test-SpecKitGraphPathsEqual {
+    param(
+        [Parameter(Mandatory = $true)][string]$PathA,
+        [Parameter(Mandatory = $true)][string]$PathB,
+        [bool]$IsWin = (Test-SpecKitGraphIsWindows)
+    )
+    $a = ConvertTo-SpecKitGraphCleanFullPosix $PathA
+    $b = ConvertTo-SpecKitGraphCleanFullPosix $PathB
+    if ($IsWin) { return [string]::Equals($a, $b, [System.StringComparison]::OrdinalIgnoreCase) }
+    return [string]::Equals($a, $b, [System.StringComparison]::Ordinal)
+}
+
+function Test-SpecKitGraphStrictlyInside {
+    param(
+        [Parameter(Mandatory = $true)][string]$ChildPath,
+        [Parameter(Mandatory = $true)][string]$ParentPath,
+        [bool]$IsWin = (Test-SpecKitGraphIsWindows)
+    )
+    $c = ConvertTo-SpecKitGraphCleanFullPosix $ChildPath
+    $p = ConvertTo-SpecKitGraphCleanFullPosix $ParentPath
+    if (Test-SpecKitGraphPathsEqual -PathA $c -PathB $p -IsWin $IsWin) { return $false }
+    $pref = if ($p.EndsWith('/')) { $p } else { $p + '/' }
+    $cmp = if ($IsWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    return ($c.Length -gt $pref.Length -and $c.StartsWith($pref, $cmp))
+}
+
+function Get-SpecKitGraphRelPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$ChildFull,
+        [Parameter(Mandatory = $true)][string]$RepoFull,
+        [bool]$IsWin = (Test-SpecKitGraphIsWindows)
+    )
+    $c = ConvertTo-SpecKitGraphCleanFullPosix $ChildFull
+    $r = ConvertTo-SpecKitGraphCleanFullPosix $RepoFull
+    if (-not (Test-SpecKitGraphStrictlyInside -ChildPath $c -ParentPath $r -IsWin $IsWin)) { return '' }
+    $pref = if ($r.EndsWith('/')) { $r } else { $r + '/' }
+    return ConvertTo-SpecKitGraphPosixPath ($c.Substring($pref.Length))
+}
+
+function Resolve-SpecKitGraphPath {
+    param(
+        [AllowEmptyString()][string]$RepoRoot = '.',
+        [AllowEmptyString()][string]$GraphPath = '',
+        [AllowEmptyString()][string]$GraphifyOut = $env:GRAPHIFY_OUT
+    )
+    $isWin = Test-SpecKitGraphIsWindows
+    $rArg = if ([string]::IsNullOrWhiteSpace($RepoRoot)) { '.' } else { $RepoRoot.Trim() }
+    $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $rArg))
+    $repoNorm = ConvertTo-SpecKitGraphCleanFullPosix $repoFull
+
+    if (-not [string]::IsNullOrWhiteSpace($GraphPath)) {
+        $gpTrim = $GraphPath.Trim()
+        $candFull = ''
+        if ([System.IO.Path]::IsPathRooted($gpTrim)) {
+            $candFull = [System.IO.Path]::GetFullPath($gpTrim)
+        } else {
+            $repoCand = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($repoFull, $gpTrim))
+            $cwdCand = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $gpTrim))
+            if ([System.IO.File]::Exists($repoCand) -or [System.IO.Directory]::Exists($repoCand)) {
+                $candFull = $repoCand
+            } elseif ([System.IO.File]::Exists($cwdCand) -or [System.IO.Directory]::Exists($cwdCand)) {
+                $candFull = $cwdCand
+            } else {
+                $candFull = $repoCand
+            }
+        }
+        $candNorm = ConvertTo-SpecKitGraphCleanFullPosix $candFull
+        if (Test-SpecKitGraphPathsEqual -PathA $candNorm -PathB $repoNorm -IsWin $isWin) {
+            throw "INVALID_GRAPH_PATH: '--graph-path' cannot resolve to repository root ($candNorm)"
+        }
+        if ($gpTrim.EndsWith('/') -or $gpTrim.EndsWith('\') -or $gpTrim -eq '.' -or $gpTrim -eq '..' -or [System.IO.Directory]::Exists($candFull)) {
+            throw "INVALID_GRAPH_PATH: '--graph-path' must resolve to a file path, not a directory ($candNorm)"
+        }
+        return $candNorm
+    }
+
+    $defaultFull = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine([System.IO.Path]::Combine($repoFull, 'graphify-out'), 'graph.json'))
+    if (-not [string]::IsNullOrWhiteSpace($GraphifyOut)) {
+        $goTrim = $GraphifyOut.Trim()
+        $goRaw = if ([System.IO.Path]::IsPathRooted($goTrim)) {
+            $goTrim
+        } else {
+            [System.IO.Path]::Combine($repoFull, $goTrim)
+        }
+        $goFull = [System.IO.Path]::GetFullPath($goRaw)
+        $goNorm = ConvertTo-SpecKitGraphCleanFullPosix $goFull
+        if ((Test-SpecKitGraphStrictlyInside -ChildPath $goNorm -ParentPath $repoNorm -IsWin $isWin) -and (-not [System.IO.File]::Exists($goFull))) {
+            return ConvertTo-SpecKitGraphCleanFullPosix ([System.IO.Path]::GetFullPath([System.IO.Path]::Combine($goFull, 'graph.json')))
+        }
+    }
+    return ConvertTo-SpecKitGraphCleanFullPosix $defaultFull
+}
+
 function Get-SpecKitGraphGitDrift {
     param(
-        [AllowEmptyString()][string]$RepoRoot,
-        [Parameter(Mandatory = $true)][string]$GraphFullPath,
-        [AllowEmptyString()][string]$GraphCommit
+        [AllowEmptyString()][string]$RepoRoot = '',
+        [AllowEmptyString()][string]$GraphFullPath = '',
+        [AllowEmptyString()][string]$GraphCommit = ''
     )
     $emptyResult = [pscustomobject]@{
         head_sha               = $null
         graph_commit_reachable = $false
         stale_files            = @()
     }
+    $isWin = Test-SpecKitGraphIsWindows
+    $cmp = if ($isWin) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    $resolvedGraph = ''
+    if (-not [string]::IsNullOrWhiteSpace($GraphFullPath)) {
+        $rHint = if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) { $RepoRoot } else { '.' }
+        $resolvedGraph = Resolve-SpecKitGraphPath -RepoRoot $rHint -GraphPath $GraphFullPath
+    } elseif (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
+        $resolvedGraph = Resolve-SpecKitGraphPath -RepoRoot $RepoRoot
+    } else {
+        $resolvedGraph = Resolve-SpecKitGraphPath -RepoRoot '.'
+    }
+
     $resolvedRoot = $RepoRoot
     if ([string]::IsNullOrWhiteSpace($resolvedRoot)) {
-        $gParent = [System.IO.Path]::GetDirectoryName($GraphFullPath)
+        $gParent = [System.IO.Path]::GetDirectoryName($resolvedGraph)
         if (-not [string]::IsNullOrEmpty($gParent) -and ([System.IO.Path]::GetFileName($gParent).ToLowerInvariant() -eq 'graphify-out')) {
             $resolvedRoot = [System.IO.Path]::GetDirectoryName($gParent)
         } else {
@@ -204,7 +322,7 @@ function Get-SpecKitGraphGitDrift {
         }
     }
     if ([string]::IsNullOrWhiteSpace($resolvedRoot)) { return $emptyResult }
-    $repoFull = Resolve-SpecKitGraphLiteralPath $resolvedRoot
+    $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $resolvedRoot))
     if (-not [System.IO.Directory]::Exists($repoFull)) { return $emptyResult }
     if ($null -eq (Get-Command git -ErrorAction SilentlyContinue)) { return $emptyResult }
 
@@ -215,7 +333,7 @@ function Get-SpecKitGraphGitDrift {
 
     $topRes = Invoke-SpecKitGraphGitSafe -RepoDir $repoFull -GitArgs @('rev-parse', '--show-toplevel')
     if ($topRes.ExitCode -eq 0 -and $topRes.Lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($topRes.Lines[0])) {
-        $repoFull = Resolve-SpecKitGraphLiteralPath ($topRes.Lines[0].Trim())
+        $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath ($topRes.Lines[0].Trim())))
     }
 
     $headSha = $null
@@ -230,11 +348,17 @@ function Get-SpecKitGraphGitDrift {
         if ($catRes.ExitCode -eq 0) { $reachable = $true }
     }
 
-    $graphRelParent = ''
-    $repoPrefix = $repoFull.Replace('\', '/').TrimEnd('/') + '/'
-    $graphParentPosix = ([System.IO.Path]::GetDirectoryName($GraphFullPath)).Replace('\', '/').TrimEnd('/')
-    if ($graphParentPosix.Length -ge $repoPrefix.Length -and $graphParentPosix.Substring(0, $repoPrefix.Length).ToLowerInvariant() -eq $repoPrefix.ToLowerInvariant()) {
-        $graphRelParent = ConvertTo-SpecKitGraphPosixPath ($graphParentPosix.Substring($repoPrefix.Length))
+    $graphRelFile = Get-SpecKitGraphRelPath -ChildFull $resolvedGraph -RepoFull $repoFull -IsWin $isWin
+    $graphOutRelDir = ''
+    if (-not [string]::IsNullOrWhiteSpace($env:GRAPHIFY_OUT)) {
+        $envGraphPath = Resolve-SpecKitGraphPath -RepoRoot $repoFull -GraphifyOut $env:GRAPHIFY_OUT
+        $envGraphParent = [System.IO.Path]::GetDirectoryName($envGraphPath)
+        if (-not [string]::IsNullOrEmpty($envGraphParent)) {
+            $candOutRel = Get-SpecKitGraphRelPath -ChildFull $envGraphParent -RepoFull $repoFull -IsWin $isWin
+            if (-not [string]::IsNullOrEmpty($candOutRel) -and -not [string]::Equals($candOutRel, 'graphify-out', $cmp)) {
+                $graphOutRelDir = $candOutRel
+            }
+        }
     }
 
     $rawPaths = New-Object System.Collections.Generic.List[string]
@@ -255,9 +379,10 @@ function Get-SpecKitGraphGitDrift {
     foreach ($rp in $rawPaths) {
         $rel = ConvertTo-SpecKitGraphPosixPath $rp
         if ([string]::IsNullOrEmpty($rel)) { continue }
-        if ($rel -eq 'graphify-out' -or $rel.StartsWith('graphify-out/')) { continue }
-        if (-not [string]::IsNullOrEmpty($graphRelParent) -and $graphRelParent -ne '.' -and ($rel -eq $graphRelParent -or $rel.StartsWith($graphRelParent + '/'))) { continue }
-        if ($rel -eq '.specify' -or $rel.StartsWith('.specify/')) { continue }
+        if ([string]::Equals($rel, 'graphify-out', $cmp) -or $rel.StartsWith('graphify-out/', $cmp)) { continue }
+        if (-not [string]::IsNullOrEmpty($graphOutRelDir) -and ([string]::Equals($rel, $graphOutRelDir, $cmp) -or $rel.StartsWith($graphOutRelDir + '/', $cmp))) { continue }
+        if (-not [string]::IsNullOrEmpty($graphRelFile) -and [string]::Equals($rel, $graphRelFile, $cmp)) { continue }
+        if ([string]::Equals($rel, '.specify', $cmp) -or $rel.StartsWith('.specify/', $cmp)) { continue }
         if ($rel -match '^specs/[^/]+/(graph-context|impact-report)\.md$') { continue }
         [void]$seen.Add($rel)
     }
@@ -430,7 +555,8 @@ function Invoke-SpecKitGraphLocalScout {
         [AllowEmptyString()][string]$OutputMarkdownPath = '',
         [int]$TopLimit = 15
     )
-    $graphFull = Resolve-SpecKitGraphLiteralPath $GraphPath
+    $rHint = if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) { $RepoRoot } else { '.' }
+    $graphFull = Resolve-SpecKitGraphPath -RepoRoot $rHint -GraphPath $GraphPath
     $parsed = Read-SpecKitGraphParsed -GraphFullPath $graphFull
     $drift = Get-SpecKitGraphGitDrift -RepoRoot $RepoRoot -GraphFullPath $graphFull -GraphCommit ([string]$parsed.graph_commit)
 
@@ -604,7 +730,7 @@ function Get-SpecKitGraphExtractedPaths {
         $gfLow = $gfStr.ToLowerInvariant()
         if (-not $graphCodeByLower.ContainsKey($gfLow)) { $graphCodeByLower[$gfLow] = $gfStr }
     }
-    $expandedText = [regex]::Replace($Text, '\[([^\]]+)\]\(([^)]+)\)', ' $1 $2 ')
+    $expandedText = [regex]::Replace($Text, '\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(([^)]+)\)', ' $1 $2 ')
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $rawTokens = New-Object System.Collections.Generic.List[string]
     foreach ($m in [regex]::Matches($expandedText, '`([^`]+)`')) {
@@ -617,7 +743,8 @@ function Get-SpecKitGraphExtractedPaths {
         $c = $tok.Trim()
         $c = $c.TrimStart('`', '''', '"', '(', '[', '<', '{')
         $c = $c.TrimEnd('`', '''', '"', '.', ',', ';', ':', ')', ']', '>', '}')
-        $c = [regex]::Replace($c, '(:L?\d+(-L?\d+)?|#[^\s#]+)$', '')
+        $c = [regex]::Replace($c, '#[^\s#]+$', '')
+        $c = [regex]::Replace($c, ':L?\d+(?::\d+)?(?:-L?\d+(?::\d+)?)?$', '')
         $c = $c.TrimEnd('`', '''', '"', '.', ',', ';', ':', ')', ']', '>', '}')
         if ([string]::IsNullOrWhiteSpace($c)) { continue }
         if ($c.Contains('://') -or $c.StartsWith('/') -or $c.StartsWith('-')) { continue }
@@ -652,6 +779,241 @@ function Get-SpecKitGraphExtractedPaths {
     return @($results.ToArray())
 }
 
+$script:SpecKitGraphRootWrappers = @('src', 'lib', 'pkg', 'packages', 'test', 'tests', '__tests__', 'spec')
+$script:SpecKitGraphTestLayerWrappers = @('unit', 'integration', 'e2e')
+$script:SpecKitGraphGenericStems = @('index', 'app', 'main', 'init', 'mod', 'util', 'utils')
+
+function Get-SpecKitGraphModuleSegs {
+    param([AllowEmptyString()][string]$NormPath)
+    $p = (ConvertTo-SpecKitGraphPosixPath $NormPath).ToLowerInvariant()
+    if ([string]::IsNullOrEmpty($p)) { return [pscustomobject]@{ segs = @() } }
+    $parts = @($p.Split('/'))
+    if ($parts.Count -le 1) { return [pscustomobject]@{ segs = @() } }
+    $dirs = New-Object System.Collections.Generic.List[string]
+    for ($i = 0; $i -lt ($parts.Count - 1); $i++) { $dirs.Add($parts[$i]) }
+    $hadTestRoot = $false
+    while ($dirs.Count -gt 0 -and ($script:SpecKitGraphRootWrappers -contains $dirs[0])) {
+        if ($dirs[0] -eq 'test' -or $dirs[0] -eq 'tests' -or $dirs[0] -eq '__tests__' -or $dirs[0] -eq 'spec') {
+            $hadTestRoot = $true
+        }
+        $dirs.RemoveAt(0)
+    }
+    if ($hadTestRoot) {
+        while ($dirs.Count -gt 0 -and ($script:SpecKitGraphTestLayerWrappers -contains $dirs[0])) {
+            $dirs.RemoveAt(0)
+        }
+    }
+    return [pscustomobject]@{ segs = @($dirs.ToArray()) }
+}
+
+function Test-SpecKitGraphModuleSegsConflict {
+    param(
+        [AllowEmptyCollection()][string[]]$TargetSegs = @(),
+        [AllowEmptyCollection()][string[]]$CandSegs = @()
+    )
+    if ($null -eq $TargetSegs -or $TargetSegs.Count -eq 0 -or $null -eq $CandSegs -or $CandSegs.Count -eq 0) {
+        return $false
+    }
+    if ($CandSegs.Count -le $TargetSegs.Count) {
+        $off = $TargetSegs.Count - $CandSegs.Count
+        $same = $true
+        for ($i = 0; $i -lt $CandSegs.Count; $i++) {
+            if ($TargetSegs[$off + $i] -ne $CandSegs[$i]) { $same = $false; break }
+        }
+        return (-not $same)
+    }
+    $off2 = $CandSegs.Count - $TargetSegs.Count
+    $same2 = $true
+    for ($i = 0; $i -lt $TargetSegs.Count; $i++) {
+        if ($CandSegs[$off2 + $i] -ne $TargetSegs[$i]) { $same2 = $false; break }
+    }
+    return (-not $same2)
+}
+
+function Get-SpecKitGraphLinePathTokens {
+    param([AllowEmptyString()][string]$NormText)
+    $out = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrWhiteSpace($NormText)) { return [pscustomobject]@{ items = @() } }
+    $expanded = [regex]::Replace($NormText, '\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(([^)]+)\)', ' $1 $2 ')
+    $rawTokens = New-Object System.Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($expanded, '`([^`]+)`')) { $rawTokens.Add($m.Groups[1].Value) }
+    foreach ($w in ($expanded -split '\s+')) {
+        if (-not [string]::IsNullOrWhiteSpace($w)) { $rawTokens.Add($w) }
+    }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($tok in $rawTokens) {
+        $c = $tok.Trim()
+        $c = $c.TrimStart('`', '''', '"', '(', '[', '<', '{')
+        $c = $c.TrimEnd('`', '''', '"', '.', ',', ';', ':', ')', ']', '>', '}')
+        $c = [regex]::Replace($c, '#[^\s#]+$', '')
+        $c = [regex]::Replace($c, ':L?\d+(?::\d+)?(?:-L?\d+(?::\d+)?)?$', '')
+        $c = $c.TrimEnd('`', '''', '"', '.', ',', ';', ':', ')', ']', '>', '}')
+        if ([string]::IsNullOrWhiteSpace($c)) { continue }
+        if ($c.Contains('://') -or $c.StartsWith('/') -or $c.StartsWith('-')) { continue }
+        if ($c -match '[*?"<>|\s]') { continue }
+        $norm = (ConvertTo-SpecKitGraphPosixPath $c).ToLowerInvariant()
+        if ([string]::IsNullOrEmpty($norm) -or $norm -eq '.' -or $norm -eq '..' -or $norm.StartsWith('../')) { continue }
+        if ($norm -eq '.specify' -or $norm.StartsWith('.specify/')) { continue }
+        if ($norm -eq 'specs' -or $norm.StartsWith('specs/')) { continue }
+        if ($norm -eq 'graphify-out' -or $norm.StartsWith('graphify-out/')) { continue }
+        if ($norm -match '^[vV]?\d+(\.\d+)+$') { continue }
+        if (Test-SpecKitGraphDocExt $norm) { continue }
+        $isPathLike = ($norm.Contains('/') -or (Test-SpecKitGraphCodeExt $norm) -or (Test-SpecKitGraphTestFile $norm))
+        if ($isPathLike -and $seen.Add($norm)) { $out.Add($norm) }
+    }
+    return [pscustomobject]@{ items = @($out.ToArray()) }
+}
+
+function Remove-SpecKitGraphNegatedTests {
+    param([AllowEmptyString()][string]$NormText)
+    if ([string]::IsNullOrWhiteSpace($NormText)) { return '' }
+    $s = [regex]::Replace($NormText, '\bspecs/[^\s`]+|\bspec\.md\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b', '')
+    return $s
+}
+
+function Test-SpecKitGraphTestFileMatchesTarget {
+    param(
+        [Parameter(Mandatory = $true)][string]$TestPath,
+        [Parameter(Mandatory = $true)][string]$TargetPath
+    )
+    $tLow = (ConvertTo-SpecKitGraphPosixPath $TargetPath).ToLowerInvariant()
+    $cLow = (ConvertTo-SpecKitGraphPosixPath $TestPath).ToLowerInvariant()
+    if ([string]::IsNullOrEmpty($tLow) -or [string]::IsNullOrEmpty($cLow)) { return $false }
+    if (Test-SpecKitGraphDocExt $cLow) { return $false }
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($tLow)
+    if ([string]::IsNullOrEmpty($stem)) { return $false }
+    $tSegs = (Get-SpecKitGraphModuleSegs $tLow).segs
+    $cSegs = (Get-SpecKitGraphModuleSegs $cLow).segs
+    if (Test-SpecKitGraphModuleSegsConflict -TargetSegs $tSegs -CandSegs $cSegs) { return $false }
+    $esc = [regex]::Escape($stem)
+    $cParts = @($cLow.Split('/'))
+    $cBase = $cParts[$cParts.Count - 1]
+    if ($cBase -match "^(?:test_${esc}|${esc}_test|${esc}\.test|${esc}\.spec|${esc}_spec|${esc}\.tests|verify[_-]${esc})(?:\.[a-z0-9_]+)?$") {
+        return $true
+    }
+    if ($cParts.Count -gt 1) {
+        $inTestDir = $false
+        for ($i = 0; $i -lt ($cParts.Count - 1); $i++) {
+            if ($cParts[$i] -eq 'test' -or $cParts[$i] -eq 'tests' -or $cParts[$i] -eq '__tests__' -or $cParts[$i] -eq 'spec') {
+                $inTestDir = $true; break
+            }
+        }
+        if ($inTestDir -and ($cBase -match "^${esc}\.[a-z0-9_]+$")) { return $true }
+    }
+    return $false
+}
+
+function Test-SpecKitGraphOpenTaskCoversMissingTest {
+    param(
+        [Parameter(Mandatory = $true)][string]$NormLine,
+        [AllowEmptyString()][string]$SourceRef = '',
+        [Parameter(Mandatory = $true)][string]$TargetFile
+    )
+    $tLow = (ConvertTo-SpecKitGraphPosixPath $TargetFile).ToLowerInvariant()
+    if ([string]::IsNullOrEmpty($tLow)) { return $false }
+    $sLow = if (-not [string]::IsNullOrWhiteSpace($SourceRef)) { $SourceRef.Replace('\', '/').ToLowerInvariant() } else { "impact:test:$tLow" }
+    if (-not [string]::IsNullOrEmpty($sLow) -and $NormLine.Contains($sLow)) { return $true }
+
+    $ntClean = Remove-SpecKitGraphNegatedTests -NormText $NormLine
+    $tEsc = [regex]::Escape($tLow)
+    $hasTestIntent = ($ntClean -match '(?i)\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b')
+    if ($hasTestIntent -and ($ntClean -match "(?<![a-z0-9_./-])$tEsc(?![a-z0-9_./-])")) {
+        return $true
+    }
+
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($tLow)
+    if ([string]::IsNullOrEmpty($stem)) { return $false }
+    $stemEsc = [regex]::Escape($stem)
+    $tSegs = (Get-SpecKitGraphModuleSegs $tLow).segs
+    $linePaths = (Get-SpecKitGraphLinePathTokens -NormText $ntClean).items
+
+    $matchedTestFile = $false
+    foreach ($lp in $linePaths) {
+        if (Test-SpecKitGraphTestFileMatchesTarget -TestPath $lp -TargetPath $tLow) {
+            $matchedTestFile = $true; break
+        }
+    }
+    if (-not $matchedTestFile) {
+        if ($ntClean -match "(?:^|[\s``'""(\[{/])(?:test_${stemEsc}|${stemEsc}_test|${stemEsc}\.test|${stemEsc}\.spec|${stemEsc}_spec|${stemEsc}\.tests)(?=$|[\s``'""\)\]},.;:])") {
+            $matchedTestFile = $true
+        }
+    }
+    if (-not $matchedTestFile) { return $false }
+
+    if ($tSegs.Count -gt 0) {
+        foreach ($lp in $linePaths) {
+            $lpBase = ($lp.Split('/'))[-1]
+            $lpStem = [System.IO.Path]::GetFileNameWithoutExtension($lpBase)
+            $relatesToStem = ($lpStem -eq $stem) -or ($lpBase -match "^(?:test_${stemEsc}|${stemEsc}_test|${stemEsc}\.test|${stemEsc}\.spec|${stemEsc}_spec|${stemEsc}\.tests|verify[_-]${stemEsc})(?:\.[a-z0-9_]+)?$")
+            if ($relatesToStem) {
+                $lpSegs = (Get-SpecKitGraphModuleSegs $lp).segs
+                if (Test-SpecKitGraphModuleSegsConflict -TargetSegs $tSegs -CandSegs $lpSegs) {
+                    return $false
+                }
+            }
+        }
+    }
+    return $true
+}
+
+function Test-SpecKitGraphOpenTaskCoversCaller {
+    param(
+        [Parameter(Mandatory = $true)][string]$NormLine,
+        [AllowEmptyString()][string]$SourceRef = '',
+        [AllowEmptyString()][string]$CallerFile = '',
+        [AllowEmptyString()][string]$TargetFile = ''
+    )
+    $sLow = if (-not [string]::IsNullOrWhiteSpace($SourceRef)) { $SourceRef.Replace('\', '/').ToLowerInvariant() } else { '' }
+    $cLow = (ConvertTo-SpecKitGraphPosixPath $CallerFile).ToLowerInvariant()
+    $tLow = (ConvertTo-SpecKitGraphPosixPath $TargetFile).ToLowerInvariant()
+
+    if (-not [string]::IsNullOrEmpty($sLow) -and $NormLine.Contains($sLow)) { return $true }
+    if ([string]::IsNullOrEmpty($cLow)) { return $false }
+    $cEsc = [regex]::Escape($cLow)
+    if ($NormLine -match "\bimpact:\s*${cEsc}(?![a-z0-9_./-])") { return $true }
+    if (-not ($NormLine -match "(?<![a-z0-9_./-])$cEsc(?![a-z0-9_./-])")) { return $false }
+
+    if (-not [string]::IsNullOrEmpty($tLow)) {
+        $tEsc = [regex]::Escape($tLow)
+        if ($NormLine -match "(?<![a-z0-9_./-])$tEsc(?![a-z0-9_./-])") { return $true }
+    }
+
+    $linePaths = (Get-SpecKitGraphLinePathTokens -NormText $NormLine).items
+    $otherTargetPaths = New-Object System.Collections.Generic.List[string]
+    foreach ($lp in $linePaths) {
+        if ($lp -eq $cLow) { continue }
+        if (Test-SpecKitGraphTestFile $lp) { continue }
+        $otherTargetPaths.Add($lp)
+    }
+
+    $stem = if (-not [string]::IsNullOrEmpty($tLow)) { [System.IO.Path]::GetFileNameWithoutExtension($tLow) } else { '' }
+    if ($stem.Length -ge 3 -and ($script:SpecKitGraphGenericStems -notcontains $stem)) {
+        $ntNoCaller = [regex]::Replace($NormLine, "(?<![a-z0-9_./-])$cEsc(?![a-z0-9_./-])", '')
+        $stemEsc = [regex]::Escape($stem)
+        if ($ntNoCaller -match "(?<![a-z0-9_])$stemEsc(?![a-z0-9_])") {
+            $tSegs = (Get-SpecKitGraphModuleSegs $tLow).segs
+            $hasConflict = $false
+            foreach ($op in $otherTargetPaths) {
+                $opStem = [System.IO.Path]::GetFileNameWithoutExtension(($op.Split('/'))[-1])
+                if ($opStem -eq $stem -and $op -ne $tLow) {
+                    $opSegs = (Get-SpecKitGraphModuleSegs $op).segs
+                    if (Test-SpecKitGraphModuleSegsConflict -TargetSegs $tSegs -CandSegs $opSegs) {
+                        $hasConflict = $true; break
+                    }
+                }
+            }
+            if (-not $hasConflict) { return $true }
+        }
+    }
+
+    if ($NormLine -match '(?i)\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|refactors?|refactoring|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b') {
+        if ($otherTargetPaths.Count -eq 0) { return $true }
+        if (-not [string]::IsNullOrEmpty($tLow) -and $otherTargetPaths.Contains($tLow)) { return $true }
+    }
+    return $false
+}
+
 function Invoke-SpecKitGraphLocalImpact {
     param(
         [Parameter(Mandatory = $true)][string]$GraphPath,
@@ -662,12 +1024,13 @@ function Invoke-SpecKitGraphLocalImpact {
         [AllowEmptyString()][string]$OutputMarkdownPath = ''
     )
     if ($null -eq $TargetPaths) { $TargetPaths = @() }
-    $graphFull = Resolve-SpecKitGraphLiteralPath $GraphPath
+    $rHint = if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) { $RepoRoot } else { '.' }
+    $graphFull = Resolve-SpecKitGraphPath -RepoRoot $rHint -GraphPath $GraphPath
     $parsed = Read-SpecKitGraphParsed -GraphFullPath $graphFull
 
     $repoFull = ''
     if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
-        $repoFull = Resolve-SpecKitGraphLiteralPath $RepoRoot
+        $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $RepoRoot))
     } else {
         $gp = [System.IO.Path]::GetDirectoryName($graphFull)
         if (-not [string]::IsNullOrEmpty($gp) -and ([System.IO.Path]::GetFileName($gp).ToLowerInvariant() -eq 'graphify-out')) {
@@ -689,6 +1052,7 @@ function Invoke-SpecKitGraphLocalImpact {
     $parsedTasks = New-Object System.Collections.Generic.List[object]
     $allTaskFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $openTaskFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $openTaskNormLines = New-Object System.Collections.Generic.List[string]
 
     if (-not [string]::IsNullOrWhiteSpace($TasksPath)) {
         $tasksFull = Resolve-SpecKitGraphLiteralPath $TasksPath
@@ -700,28 +1064,29 @@ function Invoke-SpecKitGraphLocalImpact {
                     $currentPhase = ($line -replace '^#+\s*', '').Trim()
                     continue
                 }
-                if ($line -match '^\s*-\s*\[(?<state>[ xX])\]\s+(?<id>T(?<num>\d+))\b(?<rest>.*)$') {
-                    $tid = $Matches['id']
-                    $tnum = [int]$Matches['num']
+                if ($line -match '^\s*-\s*\[(?<state>[ xX])\]\s+(?<body>.*)$') {
                     $isOpen = ($Matches['state'] -eq ' ')
-                    $rest = $Matches['rest']
-                    $isPar = ($rest -match '(^|\s)\[P\](\s|$)')
-                    $tFiles = @(Get-SpecKitGraphExtractedPaths -Text $rest -GraphCodeFiles $graphCodeFiles -RepoFull $repoFull)
+                    $body = $Matches['body']
+                    $tFiles = @(Get-SpecKitGraphExtractedPaths -Text $body -GraphCodeFiles $graphCodeFiles -RepoFull $repoFull)
                     foreach ($tf in $tFiles) {
                         [void]$allTaskFiles.Add($tf)
                         if ($isOpen) { [void]$openTaskFiles.Add($tf) }
                     }
-                    $parsedTasks.Add([pscustomobject]@{
-                        id          = $tid
-                        num         = $tnum
-                        is_open     = $isOpen
-                        is_parallel = $isPar
-                        phase       = $currentPhase
-                        files       = @($tFiles)
-                    })
-                } else {
-                    foreach ($lf in @(Get-SpecKitGraphExtractedPaths -Text $line -GraphCodeFiles $graphCodeFiles -RepoFull $repoFull)) {
-                        [void]$allTaskFiles.Add($lf)
+                    if ($isOpen) {
+                        $openTaskNormLines.Add($line.Replace('\', '/').ToLowerInvariant())
+                    }
+                    if ($body -match '^(?:\[[^\]]+\]\s*)*(?<id>T(?<num>\d+))\b') {
+                        $tid = $Matches['id']
+                        $tnum = [int]$Matches['num']
+                        $isPar = ($body -match '(?:^|[\s\]])\[P\](?=$|[\s\[])')
+                        $parsedTasks.Add([pscustomobject]@{
+                            id          = $tid
+                            num         = $tnum
+                            is_open     = $isOpen
+                            is_parallel = $isPar
+                            phase       = $currentPhase
+                            files       = @($tFiles)
+                        })
                     }
                 }
             }
@@ -831,35 +1196,24 @@ function Invoke-SpecKitGraphLocalImpact {
     $coveredTargets = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     foreach ($lr in $linkedArr) { [void]$coveredTargets.Add($lr.target_file) }
     $taskTestFiles = New-Object System.Collections.Generic.List[string]
-    foreach ($atf in $allTaskFiles) {
-        if (Test-SpecKitGraphTestFile $atf) { $taskTestFiles.Add($atf) }
+    foreach ($otf in $openTaskFiles) {
+        if (Test-SpecKitGraphTestFile $otf) { $taskTestFiles.Add($otf) }
     }
 
     $missingRows = New-Object System.Collections.Generic.List[object]
     foreach ($tf in $targetArr) {
         if (Test-SpecKitGraphTestFile $tf) { continue }
         if ($coveredTargets.Contains($tf)) { continue }
-        $baseName = [System.IO.Path]::GetFileNameWithoutExtension($tf).ToLowerInvariant()
         $pairedInTasks = $false
-        if (-not [string]::IsNullOrEmpty($baseName)) {
-            $esc = [regex]::Escape($baseName)
-            foreach ($ttf in $taskTestFiles) {
-                $ttfBase = [System.IO.Path]::GetFileName($ttf).ToLowerInvariant()
-                if ($baseName.Length -ge 2) {
-                    if ($ttfBase -match "(?<![a-z0-9])$esc(?![a-z0-9])") {
-                        $pairedInTasks = $true; break
-                    }
-                } else {
-                    if ($ttfBase -match "(?<![a-z0-9_])(test_${esc}|${esc}_test|${esc}\.test|${esc}\.tests|${esc}\.spec|${esc}_spec|verify_${esc}|verify-${esc})\.") {
-                        $pairedInTasks = $true; break
-                    }
-                }
+        foreach ($ol in $openTaskNormLines) {
+            if (Test-SpecKitGraphOpenTaskCoversMissingTest -NormLine $ol -SourceRef "impact:test:$tf" -TargetFile $tf) {
+                $pairedInTasks = $true; break
             }
         }
         if (-not $pairedInTasks) {
             $missingRows.Add([pscustomobject]@{
                 target_file = $tf
-                reason      = 'No linked automated test edge in graph.json or paired test task in tasks.md'
+                reason      = 'No linked automated test edge in graph.json or paired open test task in tasks.md'
             })
         }
     }
@@ -1079,7 +1433,7 @@ function Update-SpecKitGraphTasks {
         if ($line -match '^\s*-\s*\[\s*\]\s+(.*)$') {
             $body = $Matches[1]
             $tid = ''
-            if ($body -match '^(T\d+)\b') { $tid = $Matches[1] }
+            if ($body -match '^(?:\[[^\]]+\]\s*)*(T\d+)\b') { $tid = $Matches[1] }
             $openTasks.Add([pscustomobject]@{
                 id        = $tid
                 norm_text = $line.Replace('\', '/').ToLowerInvariant()
@@ -1148,35 +1502,16 @@ function Update-SpecKitGraphTasks {
         if (-not $seenFindingKeys.Add($fKey)) { continue }
 
         $srcLow = $sourceRef.Replace('\', '/').ToLowerInvariant()
-        $callerLow = $callerFile.ToLowerInvariant()
-        $targetLow = $targetFile.ToLowerInvariant()
-        $stemLow = if (-not [string]::IsNullOrEmpty($targetLow)) { [System.IO.Path]::GetFileNameWithoutExtension($targetLow) } else { '' }
-
         $isCovered = $false
         foreach ($ot in $openTasks) {
             $nt = $ot.norm_text
             $matched = $false
-            if (-not [string]::IsNullOrEmpty($srcLow) -and $nt.Contains($srcLow)) {
-                $matched = $true
-            } elseif ($category -eq 'unaddressed_caller' -and -not [string]::IsNullOrEmpty($callerLow) -and $nt.Contains($callerLow)) {
-                $matched = $true
+            if ($category -eq 'unaddressed_caller') {
+                $matched = Test-SpecKitGraphOpenTaskCoversCaller -NormLine $nt -SourceRef $sourceRef -CallerFile $callerFile -TargetFile $targetFile
             } elseif ($category -eq 'missing_test') {
-                $ntForIntent = [regex]::Replace($nt, '\bspecs/[^\s`]+|\bspec\.md\b', '')
-                if ($ntForIntent -match '\b(tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(test|spec)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(ps1|sh|py)\b') {
-                    if (-not [string]::IsNullOrEmpty($targetLow) -and $ntForIntent.Contains($targetLow)) {
-                        $matched = $true
-                    } elseif ($stemLow.Length -ge 2) {
-                        $esc = [regex]::Escape($stemLow)
-                        if ($ntForIntent -match "(?<![a-z0-9])$esc(?![a-z0-9])") {
-                            $matched = $true
-                        }
-                    } elseif ($stemLow.Length -eq 1) {
-                        $esc = [regex]::Escape($stemLow)
-                        if ($ntForIntent -match "(?<![a-z0-9_])(test_${esc}|${esc}_test|${esc}\.test|${esc}\.tests|${esc}\.spec|${esc}_spec|verify_${esc}|verify-${esc})\.") {
-                            $matched = $true
-                        }
-                    }
-                }
+                $matched = Test-SpecKitGraphOpenTaskCoversMissingTest -NormLine $nt -SourceRef $sourceRef -TargetFile $targetFile
+            } elseif (-not [string]::IsNullOrEmpty($srcLow) -and $nt.Contains($srcLow)) {
+                $matched = $true
             }
             if ($matched) {
                 $isCovered = $true
@@ -1274,13 +1609,13 @@ function Update-SpecKitGraphTasks {
 
 $script:SpecKitGraphManagedHooks = @(
     [ordered]@{
-        event       = 'after_clarify'
+        event       = 'before_plan'
         mode        = 'scout'
         prompt      = 'Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan'
         description = 'SpecKit Graph scout (graph-context.md)'
     },
     [ordered]@{
-        event       = 'before_analyze'
+        event       = 'after_tasks'
         mode        = 'impact'
         prompt      = 'Audit blast radius, missing tests, and [P] wave collisions into impact-report.md (tasks.md read-only)'
         description = 'SpecKit Graph impact (impact-report.md)'
@@ -1474,8 +1809,9 @@ function Split-SpecKitGraphYamlFlow {
         throw "INVALID_EXTENSIONS_YAML: Unclosed flow collection at line $LineNo"
     }
     $tail = $Inner.Substring($start).Trim()
-    if ([string]::IsNullOrEmpty($tail)) { throw "INVALID_EXTENSIONS_YAML: Trailing comma in flow collection at line $LineNo" }
-    $parts.Add($tail)
+    if (-not [string]::IsNullOrEmpty($tail)) {
+        $parts.Add($tail)
+    }
     return [pscustomobject]@{ items = @($parts.ToArray()) }
 }
 
@@ -1539,13 +1875,14 @@ function ConvertFrom-SpecKitGraphYamlInline {
     if ($s[0] -eq ']' -or $s[0] -eq '}' -or $s[0] -eq ',') {
         throw "INVALID_EXTENSIONS_YAML: Unexpected token '$s' at line $LineNo"
     }
-    if ($s -ceq 'null' -or $s -ceq 'Null' -or $s -ceq 'NULL' -or $s -ceq '~') {
+    $sLow = $s.ToLowerInvariant()
+    if ($sLow -eq 'null' -or $s -ceq '~') {
         return [pscustomobject]@{ value = $null }
     }
-    if ($s -ceq 'true' -or $s -ceq 'True' -or $s -ceq 'TRUE') {
+    if ($sLow -eq 'true' -or $sLow -eq 'yes' -or $sLow -eq 'on') {
         return [pscustomobject]@{ value = $true }
     }
-    if ($s -ceq 'false' -or $s -ceq 'False' -or $s -ceq 'FALSE') {
+    if ($sLow -eq 'false' -or $sLow -eq 'no' -or $sLow -eq 'off') {
         return [pscustomobject]@{ value = $false }
     }
     if ($s -match '^-?\d+$') {
@@ -1695,16 +2032,125 @@ function ConvertFrom-SpecKitGraphYamlSeq {
     return [pscustomobject]@{ value = $arr; next_idx = $Idx }
 }
 
-function ConvertFrom-SpecKitGraphYaml {
+function Remove-SpecKitGraphYamlInlineComment {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Raw,
+        [Parameter(Mandatory = $true)][int]$LineNo
+    )
+    $inSingle = $false
+    $inDouble = $false
+    $escaped = $false
+    $cut = $Raw.Length
+    for ($i = 0; $i -lt $Raw.Length; $i++) {
+        $c = $Raw[$i]
+        if ($inDouble) {
+            if ($escaped) { $escaped = $false }
+            elseif ($c -eq '\') { $escaped = $true }
+            elseif ($c -eq '"') { $inDouble = $false }
+            continue
+        }
+        if ($inSingle) {
+            if ($c -eq "'") {
+                if (($i + 1) -lt $Raw.Length -and $Raw[$i + 1] -eq "'") { $i++ }
+                else { $inSingle = $false }
+            }
+            continue
+        }
+        $atBoundary = ($i -eq 0) -or ($Raw[$i - 1] -in @(' ', "`t", ':', '[', '{', ','))
+        if ($c -eq '#' -and ($i -eq 0 -or $Raw[$i - 1] -eq ' ' -or $Raw[$i - 1] -eq "`t")) {
+            $cut = $i
+            break
+        }
+        if ($c -eq '"' -and $atBoundary) { $inDouble = $true; continue }
+        if ($c -eq "'" -and $atBoundary) { $inSingle = $true; continue }
+    }
+    if ($inSingle -or $inDouble -or $escaped) {
+        throw "INVALID_EXTENSIONS_YAML: Unclosed quoted string at line $LineNo"
+    }
+    $commentPart = if ($cut -lt $Raw.Length) { $Raw.Substring($cut) } else { '' }
+    return [pscustomobject]@{
+        content = $Raw.Substring(0, $cut).TrimEnd()
+        comment = $commentPart
+    }
+}
+
+function ConvertTo-SpecKitGraphYamlDoubleQuoted {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value)
+    $esc = $Value.Replace('\', '\\').Replace('"', '\"').Replace("`n", '\n').Replace("`r", '\r').Replace("`t", '\t')
+    return '"' + $esc + '"'
+}
+
+function Get-SpecKitGraphYamlBlockHeader {
+    param([AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $null }
+    if ($Text -match '^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$') {
+        $style = $Matches[1]
+        $chomp = if ($Matches[2]) { $Matches[2] } elseif ($Matches[5]) { $Matches[5] } else { '' }
+        $expStr = if ($Matches[3]) { $Matches[3] } elseif ($Matches[4]) { $Matches[4] } else { '' }
+        $expInd = if ($expStr) { [int]$expStr } else { 0 }
+        return [pscustomobject]@{ style = $style; chomp = $chomp; explicit_indent = $expInd }
+    }
+    return $null
+}
+
+function Get-SpecKitGraphYamlFlowDepth {
+    param(
+        [Parameter(Mandatory = $true)][string]$Text,
+        [Parameter(Mandatory = $true)][int]$LineNo,
+        [int]$StartDepth = 0
+    )
+    $inSingle = $false
+    $inDouble = $false
+    $escaped = $false
+    $depth = $StartDepth
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $c = $Text[$i]
+        if ($inDouble) {
+            if ($escaped) { $escaped = $false }
+            elseif ($c -eq '\') { $escaped = $true }
+            elseif ($c -eq '"') { $inDouble = $false }
+            continue
+        }
+        if ($inSingle) {
+            if ($c -eq "'") {
+                if (($i + 1) -lt $Text.Length -and $Text[$i + 1] -eq "'") { $i++ }
+                else { $inSingle = $false }
+            }
+            continue
+        }
+        $atBoundary = ($i -eq 0) -or ($Text[$i - 1] -in @(' ', "`t", ':', '[', '{', ','))
+        if ($c -eq '"' -and $atBoundary) { $inDouble = $true; continue }
+        if ($c -eq "'" -and $atBoundary) { $inSingle = $true; continue }
+        if ($c -eq '[' -or $c -eq '{') { $depth++; continue }
+        if ($c -eq ']' -or $c -eq '}') {
+            $depth--
+            if ($depth -lt 0) { throw "INVALID_EXTENSIONS_YAML: Unmatched closing bracket in flow collection at line $LineNo" }
+        }
+    }
+    return $depth
+}
+
+function Split-SpecKitGraphOrigLines {
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
     $clean = $Text
     if ($clean.Length -gt 0 -and [int]$clean[0] -eq 0xFEFF) { $clean = $clean.Substring(1) }
-    $lines = $clean -split "`r?`n"
+    $norm = $clean.Replace("`r`n", "`n").Replace("`r", "`n")
+    if ($norm.Length -eq 0) { return [pscustomobject]@{ lines = @() } }
+    if ($norm.EndsWith("`n")) { $norm = $norm.Substring(0, $norm.Length - 1) }
+    if ($norm.Length -eq 0) { return [pscustomobject]@{ lines = @('') } }
+    return [pscustomobject]@{ lines = @($norm -split "`n") }
+}
+
+function ConvertFrom-SpecKitGraphYamlTokenize {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $origLines = (Split-SpecKitGraphOrigLines -Text $Text).lines
     $tokens = New-Object System.Collections.Generic.List[object]
-    for ($lnIdx = 0; $lnIdx -lt $lines.Length; $lnIdx++) {
+    $docEndLineIdx = -1
+    $lnIdx = 0
+    while ($lnIdx -lt $origLines.Length) {
         $lineNo = $lnIdx + 1
-        $line = $lines[$lnIdx]
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $line = $origLines[$lnIdx]
+        if ([string]::IsNullOrWhiteSpace($line)) { $lnIdx++; continue }
         $indent = 0
         while ($indent -lt $line.Length) {
             $ch = $line[$indent]
@@ -1713,42 +2159,218 @@ function ConvertFrom-SpecKitGraphYaml {
             break
         }
         $raw = $line.Substring($indent)
-        if ([string]::IsNullOrWhiteSpace($raw) -or $raw.StartsWith('#')) { continue }
+        if ([string]::IsNullOrWhiteSpace($raw) -or $raw.StartsWith('#')) { $lnIdx++; continue }
 
-        $inSingle = $false
-        $inDouble = $false
-        $escaped = $false
-        $cut = $raw.Length
-        for ($i = 0; $i -lt $raw.Length; $i++) {
-            $c = $raw[$i]
-            if ($inDouble) {
-                if ($escaped) { $escaped = $false }
-                elseif ($c -eq '\') { $escaped = $true }
-                elseif ($c -eq '"') { $inDouble = $false }
-                continue
+        $stripped = Remove-SpecKitGraphYamlInlineComment -Raw $raw -LineNo $lineNo
+        $content = $stripped.content
+        if ([string]::IsNullOrEmpty($content)) { $lnIdx++; continue }
+
+        if ($indent -eq 0 -and $content -ceq '---') {
+            if ($tokens.Count -eq 0) { $lnIdx++; continue }
+            throw "INVALID_EXTENSIONS_YAML: Multi-document YAML streams are not supported at line $lineNo"
+        }
+        if ($indent -eq 0 -and $content -ceq '...') {
+            $docEndLineIdx = $lnIdx
+            for ($tIdx = $lnIdx + 1; $tIdx -lt $origLines.Length; $tIdx++) {
+                $tLine = $origLines[$tIdx]
+                if ([string]::IsNullOrWhiteSpace($tLine)) { continue }
+                $tTrim = $tLine.TrimStart(' ')
+                if ($tTrim.StartsWith('#')) { continue }
+                throw "INVALID_EXTENSIONS_YAML: Unexpected content after document end marker '...' at line $($tIdx + 1)"
             }
-            if ($inSingle) {
-                if ($c -eq "'") {
-                    if (($i + 1) -lt $raw.Length -and $raw[$i + 1] -eq "'") { $i++ }
-                    else { $inSingle = $false }
+            break
+        }
+
+        # Check block scalar ('|' / '>') header
+        $hdr = $null
+        $parentIndent = $indent
+        $blockPrefix = ''
+        if (Test-SpecKitGraphYamlSeqLine -Content $content) {
+            $afterD = $content.Substring(1)
+            $restD = $afterD.TrimStart(' ')
+            $itemInd = $indent + 1 + ($afterD.Length - $restD.Length)
+            $hdr = Get-SpecKitGraphYamlBlockHeader -Text $restD
+            if ($null -ne $hdr) {
+                $parentIndent = $indent
+                $blockPrefix = $content.Substring(0, $content.Length - $restD.Length)
+            } else {
+                $cposD = Find-SpecKitGraphYamlColon -Text $restD
+                if ($cposD -ge 0) {
+                    $vRestD = $restD.Substring($cposD + 1).Trim()
+                    $hdr = Get-SpecKitGraphYamlBlockHeader -Text $vRestD
+                    if ($null -ne $hdr) {
+                        $parentIndent = $itemInd
+                        $blockPrefix = $content.Substring(0, 1 + ($afterD.Length - $restD.Length) + $cposD + 1) + ' '
+                    }
                 }
+            }
+        } else {
+            $cposM = Find-SpecKitGraphYamlColon -Text $content
+            if ($cposM -ge 0) {
+                $vRestM = $content.Substring($cposM + 1).Trim()
+                $hdr = Get-SpecKitGraphYamlBlockHeader -Text $vRestM
+                if ($null -ne $hdr) {
+                    $parentIndent = $indent
+                    $blockPrefix = $content.Substring(0, $cposM + 1) + ' '
+                }
+            }
+        }
+
+        if ($null -ne $hdr) {
+            $blockIndent = if ($hdr.explicit_indent -gt 0) { $parentIndent + $hdr.explicit_indent } else { -1 }
+            $rawBlock = New-Object System.Collections.Generic.List[object]
+            $lastNonBlankLineNo = $lineNo
+            $j = $lnIdx + 1
+            while ($j -lt $origLines.Length) {
+                $bLine = $origLines[$j]
+                if ([string]::IsNullOrWhiteSpace($bLine)) {
+                    $rawBlock.Add([pscustomobject]@{ text = $bLine; blank = $true })
+                    $j++
+                    continue
+                }
+                $sp = 0
+                while ($sp -lt $bLine.Length -and $bLine[$sp] -eq ' ') { $sp++ }
+                if ($sp -lt $bLine.Length -and $bLine[$sp] -eq "`t") {
+                    if (($blockIndent -lt 0 -and $sp -le $parentIndent) -or ($blockIndent -gt 0 -and $sp -lt $blockIndent)) {
+                        throw "INVALID_EXTENSIONS_YAML: Tab indentation at line $($j + 1)"
+                    }
+                }
+                if ($sp -le $parentIndent) { break }
+                if ($blockIndent -lt 0) {
+                    $blockIndent = $sp
+                } elseif ($sp -lt $blockIndent) {
+                    throw "INVALID_EXTENSIONS_YAML: Invalid block scalar indentation at line $($j + 1)"
+                }
+                $rawBlock.Add([pscustomobject]@{ text = $bLine; blank = $false })
+                $lastNonBlankLineNo = $j + 1
+                $j++
+            }
+
+            $effIndent = if ($blockIndent -gt 0) { $blockIndent } else { $parentIndent + 1 }
+            $normBlock = New-Object System.Collections.Generic.List[string]
+            foreach ($rb in $rawBlock) {
+                if ($rb.blank) {
+                    if ($rb.text.Length -gt $effIndent) { $normBlock.Add($rb.text.Substring($effIndent)) }
+                    else { $normBlock.Add('') }
+                } else {
+                    $normBlock.Add($rb.text.Substring($effIndent))
+                }
+            }
+            $trailingEmpty = 0
+            while ($normBlock.Count -gt 0 -and $normBlock[$normBlock.Count - 1] -eq '') {
+                $normBlock.RemoveAt($normBlock.Count - 1)
+                $trailingEmpty++
+            }
+            $scalarVal = ''
+            if ($normBlock.Count -eq 0) {
+                if ($hdr.chomp -eq '+' -and $trailingEmpty -gt 0) { $scalarVal = ("`n" * $trailingEmpty) }
+            } else {
+                if ($hdr.style -eq '|') {
+                    $scalarVal = ($normBlock.ToArray() -join "`n")
+                } else {
+                    $sbF = New-Object System.Text.StringBuilder
+                    for ($fi = 0; $fi -lt $normBlock.Count; $fi++) {
+                        $cl = $normBlock[$fi]
+                        if ($fi -eq 0) { [void]$sbF.Append($cl); continue }
+                        $prev = $normBlock[$fi - 1]
+                        $prevMore = ($prev.Length -gt 0 -and ($prev[0] -eq ' ' -or $prev[0] -eq "`t"))
+                        $curMore = ($cl.Length -gt 0 -and ($cl[0] -eq ' ' -or $cl[0] -eq "`t"))
+                        if ($cl -eq '') {
+                            if ($prevMore) { [void]$sbF.Append("`n`n") }
+                            else { [void]$sbF.Append("`n") }
+                        } elseif ($prev -eq '') {
+                            if ($curMore) { [void]$sbF.Append("`n" + $cl) }
+                            else { [void]$sbF.Append($cl) }
+                        } elseif ($prevMore -or $curMore) {
+                            [void]$sbF.Append("`n" + $cl)
+                        } else {
+                            [void]$sbF.Append(' ' + $cl)
+                        }
+                    }
+                    $scalarVal = $sbF.ToString()
+                }
+                if ($hdr.chomp -eq '-') {
+                    # strip trailing newline
+                } elseif ($hdr.chomp -eq '+') {
+                    $scalarVal = $scalarVal + ("`n" * (1 + $trailingEmpty))
+                } else {
+                    $scalarVal = $scalarVal + "`n"
+                }
+            }
+            $newContent = $blockPrefix + (ConvertTo-SpecKitGraphYamlDoubleQuoted -Value $scalarVal)
+            $tokens.Add([pscustomobject]@{ line_no = $lineNo; end_line_no = $lastNonBlankLineNo; indent = $indent; content = $newContent })
+            $lnIdx = $j
+            continue
+        }
+
+        # Check multiline flow collection ([...] / {...})
+        $flowPart = ''
+        if ($content.StartsWith('[') -or $content.StartsWith('{')) {
+            $flowPart = $content
+        } elseif (Test-SpecKitGraphYamlSeqLine -Content $content) {
+            $afterF = $content.Substring(1).TrimStart(' ')
+            $cposF = Find-SpecKitGraphYamlColon -Text $afterF
+            if ($cposF -ge 0) {
+                $vf = $afterF.Substring($cposF + 1).Trim()
+                if ($vf.StartsWith('[') -or $vf.StartsWith('{')) { $flowPart = $vf }
+            } elseif ($afterF.StartsWith('[') -or $afterF.StartsWith('{')) {
+                $flowPart = $afterF
+            }
+        } else {
+            $cposF2 = Find-SpecKitGraphYamlColon -Text $content
+            if ($cposF2 -ge 0) {
+                $vf2 = $content.Substring($cposF2 + 1).Trim()
+                if ($vf2.StartsWith('[') -or $vf2.StartsWith('{')) { $flowPart = $vf2 }
+            }
+        }
+
+        $endLineNo = $lineNo
+        if (-not [string]::IsNullOrEmpty($flowPart)) {
+            $depth = Get-SpecKitGraphYamlFlowDepth -Text $flowPart -LineNo $lineNo -StartDepth 0
+            if ($depth -gt 0) {
+                $j = $lnIdx + 1
+                while ($depth -gt 0) {
+                    if ($j -ge $origLines.Length) {
+                        throw "INVALID_EXTENSIONS_YAML: Unclosed flow collection at line $lineNo"
+                    }
+                    $nLine = $origLines[$j]
+                    $nLineNo = $j + 1
+                    $nInd = 0
+                    while ($nInd -lt $nLine.Length) {
+                        if ($nLine[$nInd] -eq ' ') { $nInd++; continue }
+                        if ($nLine[$nInd] -eq "`t") { throw "INVALID_EXTENSIONS_YAML: Tab indentation at line $nLineNo" }
+                        break
+                    }
+                    $nRaw = $nLine.Substring($nInd)
+                    if ([string]::IsNullOrWhiteSpace($nRaw) -or $nRaw.StartsWith('#')) { $j++; continue }
+                    $nPiece = (Remove-SpecKitGraphYamlInlineComment -Raw $nRaw -LineNo $nLineNo).content.Trim()
+                    if (-not [string]::IsNullOrEmpty($nPiece)) {
+                        $content = $content + ' ' + $nPiece
+                        $depth = Get-SpecKitGraphYamlFlowDepth -Text $nPiece -LineNo $nLineNo -StartDepth $depth
+                        $endLineNo = $nLineNo
+                    }
+                    $j++
+                }
+                $tokens.Add([pscustomobject]@{ line_no = $lineNo; end_line_no = $endLineNo; indent = $indent; content = $content })
+                $lnIdx = $j
                 continue
             }
-            $atBoundary = ($i -eq 0) -or ($raw[$i - 1] -in @(' ', "`t", ':', '[', '{', ','))
-            if ($c -eq '#' -and ($i -eq 0 -or $raw[$i - 1] -eq ' ' -or $raw[$i - 1] -eq "`t")) {
-                $cut = $i
-                break
-            }
-            if ($c -eq '"' -and $atBoundary) { $inDouble = $true; continue }
-            if ($c -eq "'" -and $atBoundary) { $inSingle = $true; continue }
         }
-        if ($inSingle -or $inDouble -or $escaped) {
-            throw "INVALID_EXTENSIONS_YAML: Unclosed quoted string at line $lineNo"
-        }
-        $content = $raw.Substring(0, $cut).TrimEnd()
-        if ([string]::IsNullOrEmpty($content)) { continue }
-        $tokens.Add([pscustomobject]@{ line_no = $lineNo; indent = $indent; content = $content })
+
+        $tokens.Add([pscustomobject]@{ line_no = $lineNo; end_line_no = $lineNo; indent = $indent; content = $content })
+        $lnIdx++
     }
+    return [pscustomobject]@{
+        orig_lines       = @($origLines)
+        tokens           = $tokens
+        doc_end_line_idx = $docEndLineIdx
+    }
+}
+
+function ConvertFrom-SpecKitGraphYaml {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $tokRes = ConvertFrom-SpecKitGraphYamlTokenize -Text $Text
+    $tokens = $tokRes.tokens
 
     if ($tokens.Count -eq 0) {
         return (New-Object System.Collections.Specialized.OrderedDictionary)
@@ -1921,6 +2543,17 @@ function Get-SpecKitGraphCoercedHookList {
     throw "INVALID_EXTENSIONS_YAML: 'hooks.$EventName' must be a list or mapping"
 }
 
+function ConvertTo-SpecKitGraphHookBool {
+    param(
+        [AllowNull()]$Value,
+        [bool]$Default = $true
+    )
+    if ($null -eq $Value) { return $Default }
+    if ($Value -is [bool]) { return [bool]$Value }
+    $low = ([string]$Value).Trim().ToLowerInvariant()
+    return ($low -eq 'true' -or $low -eq 'yes' -or $low -eq 'on')
+}
+
 function Get-SpecKitGraphHooksSummary {
     param(
         [Parameter(Mandatory = $true)][string]$Action,
@@ -1981,16 +2614,8 @@ function Get-SpecKitGraphHooksSummary {
             $managedHooks[$ev] = $info
         } else {
             $e = $sgByEvent[$ev]
-            $enabledVal = $true
-            if ($e.Contains('enabled') -and $null -ne $e['enabled']) {
-                if ($e['enabled'] -is [bool]) { $enabledVal = [bool]$e['enabled'] }
-                else { $enabledVal = ([string]$e['enabled']).Trim().ToLowerInvariant() -ne 'false' }
-            }
-            $optionalVal = $true
-            if ($e.Contains('optional') -and $null -ne $e['optional']) {
-                if ($e['optional'] -is [bool]) { $optionalVal = [bool]$e['optional'] }
-                else { $optionalVal = ([string]$e['optional']).Trim().ToLowerInvariant() -ne 'false' }
-            }
+            $enabledVal = ConvertTo-SpecKitGraphHookBool -Value $(if ($e.Contains('enabled')) { $e['enabled'] } else { $null }) -Default $true
+            $optionalVal = ConvertTo-SpecKitGraphHookBool -Value $(if ($e.Contains('optional')) { $e['optional'] } else { $null }) -Default $true
             $condVal = $null
             if ($e.Contains('condition') -and $null -ne $e['condition']) {
                 $condVal = [string]$e['condition']
@@ -2015,7 +2640,7 @@ function Get-SpecKitGraphHooksSummary {
     }
 
     $overallState = 'partial'
-    if ($activeCount -eq $managedSpecs.Count) {
+    if ($activeCount -eq $managedSpecs.Count -and $otherSgCount -eq 0) {
         $overallState = 'on'
     } elseif ($missingCount -eq $managedSpecs.Count -and $otherSgCount -eq 0) {
         $overallState = 'off'
@@ -2031,6 +2656,185 @@ function Get-SpecKitGraphHooksSummary {
     $out['unrelated_hook_count'] = $unrelatedCount
     $out['managed_hooks'] = $managedHooks
     return $out
+}
+
+function Format-SpecKitGraphYamlEventBlock {
+    param(
+        [Parameter(Mandatory = $true)][string]$EventKey,
+        [Parameter(Mandatory = $true)]$Entries,
+        [Parameter(Mandatory = $true)][int]$EventIndent
+    )
+    $pad = ' ' * $EventIndent
+    $kStr = Format-SpecKitGraphYamlScalar -Value $EventKey
+    $lines = New-Object System.Collections.Generic.List[string]
+    if (Test-SpecKitGraphEmptyCollection -Collection $Entries) {
+        $lines.Add("${pad}${kStr}: []")
+    } else {
+        $lines.Add("${pad}${kStr}:")
+        $sub = ConvertTo-SpecKitGraphYamlLines -Value $Entries -Indent ($EventIndent + 2)
+        foreach ($sl in $sub.lines) { $lines.Add($sl) }
+    }
+    return [pscustomobject]@{ lines = @($lines.ToArray()) }
+}
+
+function Test-SpecKitGraphGapLineAtOrBeforeIndent {
+    param(
+        [AllowEmptyString()][string]$Line,
+        [Parameter(Mandatory = $true)][int]$MaxIndent
+    )
+    if ([string]::IsNullOrWhiteSpace($Line)) { return $true }
+    $sp = 0
+    while ($sp -lt $Line.Length -and $Line[$sp] -eq ' ') { $sp++ }
+    if ($sp -le $MaxIndent -and $sp -lt $Line.Length -and $Line[$sp] -eq '#') { return $true }
+    return $false
+}
+
+function Invoke-SpecKitGraphHooksSurgery {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$RawText,
+        [Parameter(Mandatory = $true)]$Doc,
+        [Parameter(Mandatory = $true)][string]$Mode,
+        [Parameter(Mandatory = $true)][hashtable]$EventOps,
+        [Parameter(Mandatory = $true)]$AppendEvents
+    )
+    $tokRes = ConvertFrom-SpecKitGraphYamlTokenize -Text $RawText
+    $origLines = $tokRes.orig_lines
+    $tokens = $tokRes.tokens
+    $docEndIdx = $tokRes.doc_end_line_idx
+
+    if ($tokens.Count -eq 1 -and $tokens[0].content.StartsWith('{')) {
+        return ConvertTo-SpecKitGraphYaml -Doc $Doc
+    }
+
+    $rootIndent = if ($tokens.Count -gt 0) { [int]$tokens[0].indent } else { 0 }
+    $rootPad = ' ' * $rootIndent
+
+    $htIdx = -1
+    for ($ti = 0; $ti -lt $tokens.Count; $ti++) {
+        if ($tokens[$ti].indent -ne $rootIndent) { continue }
+        if (Test-SpecKitGraphYamlSeqLine -Content $tokens[$ti].content) { continue }
+        $cp = Find-SpecKitGraphYamlColon -Text $tokens[$ti].content
+        if ($cp -ge 0) {
+            $tk = ConvertFrom-SpecKitGraphYamlKey -RawKey ($tokens[$ti].content.Substring(0, $cp)) -LineNo $tokens[$ti].line_no
+            if ($tk -ceq 'hooks') { $htIdx = $ti; break }
+        }
+    }
+
+    if ($htIdx -lt 0) {
+        if ($Mode -eq 'off') { return (($origLines -join "`n") + "`n") }
+        $insLines = New-Object System.Collections.Generic.List[string]
+        $insLines.Add("${rootPad}hooks:")
+        foreach ($ae in $AppendEvents) {
+            $blk = Format-SpecKitGraphYamlEventBlock -EventKey $ae.event -Entries $ae.entries -EventIndent ($rootIndent + 2)
+            foreach ($bl in $blk.lines) { $insLines.Add($bl) }
+        }
+        $outLines = New-Object System.Collections.Generic.List[string]
+        $insertAt = if ($docEndIdx -ge 0) { $docEndIdx } else { $origLines.Length }
+        for ($li = 0; $li -lt $insertAt; $li++) { $outLines.Add($origLines[$li]) }
+        foreach ($il in $insLines) { $outLines.Add($il) }
+        for ($li = $insertAt; $li -lt $origLines.Length; $li++) { $outLines.Add($origLines[$li]) }
+        return (($outLines.ToArray() -join "`n") + "`n")
+    }
+
+    $nextTopTokIdx = -1
+    for ($ti = $htIdx + 1; $ti -lt $tokens.Count; $ti++) {
+        if ($tokens[$ti].indent -le $rootIndent) { $nextTopTokIdx = $ti; break }
+    }
+    $lastHooksTokIdx = if ($nextTopTokIdx -ge 0) { $nextTopTokIdx - 1 } else { $tokens.Count - 1 }
+    $hooksLineIdx = $tokens[$htIdx].line_no - 1
+    $lastHooksContentEnd = $tokens[$lastHooksTokIdx].end_line_no
+    $hooksEndIdx = if ($nextTopTokIdx -ge 0) {
+        $tokens[$nextTopTokIdx].line_no - 1
+    } elseif ($docEndIdx -ge 0) {
+        $docEndIdx
+    } else {
+        $origLines.Length
+    }
+    while ($hooksEndIdx -gt $lastHooksContentEnd -and (Test-SpecKitGraphGapLineAtOrBeforeIndent -Line $origLines[$hooksEndIdx - 1] -MaxIndent $rootIndent)) {
+        $hooksEndIdx--
+    }
+
+    $hooksMap = $Doc['hooks']
+    $newHooksLines = New-Object System.Collections.Generic.List[string]
+
+    if ($htIdx -eq $lastHooksTokIdx) {
+        # Inline or empty hooks: (e.g., hooks: {}, hooks: null, hooks:, hooks: { ... })
+        $hdrComment = (Remove-SpecKitGraphYamlInlineComment -Raw ($origLines[$hooksLineIdx].Substring($rootIndent)) -LineNo ($hooksLineIdx + 1)).comment
+        $hdrSuffix = if (-not [string]::IsNullOrEmpty($hdrComment)) { ' ' + $hdrComment } else { '' }
+        if ($null -eq $hooksMap -or $hooksMap.Count -eq 0) {
+            $newHooksLines.Add("${rootPad}hooks: {}${hdrSuffix}")
+        } else {
+            $newHooksLines.Add("${rootPad}hooks:${hdrSuffix}")
+            $sub = ConvertTo-SpecKitGraphYamlLines -Value $hooksMap -Indent ($rootIndent + 2)
+            foreach ($sl in $sub.lines) { $newHooksLines.Add($sl) }
+        }
+    } elseif ($null -eq $hooksMap -or $hooksMap.Count -eq 0) {
+        $hdrComment2 = (Remove-SpecKitGraphYamlInlineComment -Raw ($origLines[$hooksLineIdx].Substring($rootIndent)) -LineNo ($hooksLineIdx + 1)).comment
+        $hdrSuffix2 = if (-not [string]::IsNullOrEmpty($hdrComment2)) { ' ' + $hdrComment2 } else { '' }
+        $newHooksLines.Add("${rootPad}hooks: {}${hdrSuffix2}")
+    } else {
+        $eventIndent = [int]$tokens[$htIdx + 1].indent
+        $evTokIndices = New-Object System.Collections.Generic.List[int]
+        for ($ti = $htIdx + 1; $ti -le $lastHooksTokIdx; $ti++) {
+            if ($tokens[$ti].indent -eq $eventIndent -and -not (Test-SpecKitGraphYamlSeqLine -Content $tokens[$ti].content)) {
+                $evTokIndices.Add($ti)
+            }
+        }
+
+        $cursor = $hooksLineIdx
+        $deletedAny = $false
+        $seenReplaced = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        for ($p = 0; $p -lt $evTokIndices.Count; $p++) {
+            $tIdx = $evTokIndices[$p]
+            $evTok = $tokens[$tIdx]
+            $cpEv = Find-SpecKitGraphYamlColon -Text $evTok.content
+            $evKey = ConvertFrom-SpecKitGraphYamlKey -RawKey ($evTok.content.Substring(0, $cpEv)) -LineNo $evTok.line_no
+            $evStart = $evTok.line_no - 1
+            $lastSubIdx = if (($p + 1) -lt $evTokIndices.Count) { $evTokIndices[$p + 1] - 1 } else { $lastHooksTokIdx }
+            $evContentEnd = $tokens[$lastSubIdx].end_line_no
+            $evEnd = if (($p + 1) -lt $evTokIndices.Count) { $tokens[$evTokIndices[$p + 1]].line_no - 1 } else { $hooksEndIdx }
+            while ($evEnd -gt $evContentEnd -and (Test-SpecKitGraphGapLineAtOrBeforeIndent -Line $origLines[$evEnd - 1] -MaxIndent $eventIndent)) {
+                $evEnd--
+            }
+
+            for ($li = $cursor; $li -lt $evStart; $li++) { $newHooksLines.Add($origLines[$li]) }
+
+            if ($EventOps.ContainsKey($evKey)) {
+                $op = $EventOps[$evKey]
+                if ($op.kind -eq 'delete') {
+                    $deletedAny = $true
+                } elseif ($op.kind -eq 'replace') {
+                    if ($seenReplaced.Add($evKey)) {
+                        $blk = Format-SpecKitGraphYamlEventBlock -EventKey $evKey -Entries $op.entries -EventIndent $eventIndent
+                        foreach ($bl in $blk.lines) { $newHooksLines.Add($bl) }
+                    } else {
+                        $deletedAny = $true
+                    }
+                } else {
+                    for ($li = $evStart; $li -lt $evEnd; $li++) { $newHooksLines.Add($origLines[$li]) }
+                }
+            } else {
+                for ($li = $evStart; $li -lt $evEnd; $li++) { $newHooksLines.Add($origLines[$li]) }
+            }
+            $cursor = $evEnd
+        }
+        for ($li = $cursor; $li -lt $hooksEndIdx; $li++) { $newHooksLines.Add($origLines[$li]) }
+        if ($deletedAny -and $AppendEvents.Count -eq 0) {
+            while ($newHooksLines.Count -gt 1 -and [string]::IsNullOrWhiteSpace($newHooksLines[$newHooksLines.Count - 1])) {
+                $newHooksLines.RemoveAt($newHooksLines.Count - 1)
+            }
+        }
+        foreach ($ae in $AppendEvents) {
+            $blk = Format-SpecKitGraphYamlEventBlock -EventKey $ae.event -Entries $ae.entries -EventIndent $eventIndent
+            foreach ($bl in $blk.lines) { $newHooksLines.Add($bl) }
+        }
+    }
+
+    $finalLines = New-Object System.Collections.Generic.List[string]
+    for ($li = 0; $li -lt $hooksLineIdx; $li++) { $finalLines.Add($origLines[$li]) }
+    foreach ($nl in $newHooksLines) { $finalLines.Add($nl) }
+    for ($li = $hooksEndIdx; $li -lt $origLines.Length; $li++) { $finalLines.Add($origLines[$li]) }
+    return (($finalLines.ToArray() -join "`n") + "`n")
 }
 
 function Invoke-SpecKitGraphHooks {
@@ -2071,6 +2875,7 @@ function Invoke-SpecKitGraphHooks {
         $raw = Read-SpecKitGraphTextUtf8 -LiteralPath $extFull
         $doc = ConvertFrom-SpecKitGraphYaml -Text $raw
         $removedCount = 0
+        $eventOps = @{}
         if ($doc.Contains('hooks') -and $null -ne $doc['hooks']) {
             if (-not ($doc['hooks'] -is [System.Collections.IDictionary])) {
                 throw "INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping"
@@ -2094,18 +2899,17 @@ function Invoke-SpecKitGraphHooks {
                     $removedCount += $evRemoved
                     if ($kept.Count -eq 0) {
                         $hooksMap.Remove($ev)
+                        $eventOps[$ev] = [pscustomobject]@{ kind = 'delete'; entries = $null }
                     } else {
                         $hooksMap[$ev] = $kept
+                        $eventOps[$ev] = [pscustomobject]@{ kind = 'replace'; entries = $kept }
                     }
                 }
             }
         }
         $modified = ($removedCount -gt 0)
         if ($modified) {
-            if ($doc.Count -eq 0) {
-                $doc['hooks'] = New-Object System.Collections.Specialized.OrderedDictionary
-            }
-            $yamlOut = ConvertTo-SpecKitGraphYaml -Doc $doc
+            $yamlOut = Invoke-SpecKitGraphHooksSurgery -RawText $raw -Doc $doc -Mode 'off' -EventOps $eventOps -AppendEvents @()
             Write-SpecKitGraphTextUtf8Lf -LiteralPath $extFull -Content $yamlOut
         }
         $res = Get-SpecKitGraphHooksSummary -Action 'off' -FileExists $true -Modified $modified -RemovedCount $removedCount -Doc $doc
@@ -2113,9 +2917,13 @@ function Invoke-SpecKitGraphHooks {
         return $res
     }
 
-    # Action: on
+    # Action: on (upsert 3 managed backbone events + auto-migrate legacy speckit-graph events)
+    $managedByEvent = @{}
+    foreach ($ms in $script:SpecKitGraphManagedHooks) { $managedByEvent[$ms['event']] = $ms }
+
     $doc = $null
     $oldBytes = $null
+    $raw = ''
     if ($exists) {
         $oldBytes = [System.IO.File]::ReadAllBytes($extFull)
         $raw = Read-SpecKitGraphTextUtf8 -LiteralPath $extFull
@@ -2129,18 +2937,40 @@ function Invoke-SpecKitGraphHooks {
         throw "INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping"
     }
     $hooksMap = $doc['hooks']
-    $allEvKeys = @()
-    foreach ($k in $hooksMap.Keys) { $allEvKeys += [string]$k }
-    foreach ($ev in $allEvKeys) {
-        if ($hooksMap[$ev] -is [System.Collections.IDictionary]) {
-            $coerced = Get-SpecKitGraphCoercedHookList -Value $hooksMap[$ev] -EventName $ev
-            $hooksMap[$ev] = $coerced.items
+
+    $eventOps = @{}
+    $appendEvents = New-Object System.Collections.Generic.List[object]
+    $legacyRemoved = 0
+    $existingEvKeys = @()
+    foreach ($k in $hooksMap.Keys) { $existingEvKeys += [string]$k }
+
+    foreach ($ev in $existingEvKeys) {
+        if ($managedByEvent.ContainsKey($ev)) { continue }
+        if ($null -eq $hooksMap[$ev]) { continue }
+        $coerced = Get-SpecKitGraphCoercedHookList -Value $hooksMap[$ev] -EventName $ev
+        $kept = New-Object System.Collections.Generic.List[object]
+        $evRemoved = 0
+        foreach ($entry in $coerced.items) {
+            if (Test-SpecKitGraphHookEntry -Entry $entry) { $evRemoved++ }
+            else { $kept.Add($entry) }
+        }
+        if ($evRemoved -gt 0) {
+            $legacyRemoved += $evRemoved
+            if ($kept.Count -eq 0) {
+                $hooksMap.Remove($ev)
+                $eventOps[$ev] = [pscustomobject]@{ kind = 'delete'; entries = $null }
+            } else {
+                $hooksMap[$ev] = $kept
+                $eventOps[$ev] = [pscustomobject]@{ kind = 'replace'; entries = $kept }
+            }
         }
     }
+
     foreach ($ms in $script:SpecKitGraphManagedHooks) {
         $ev = $ms['event']
+        $hadEv = $hooksMap.Contains($ev)
         $kept = New-Object System.Collections.Generic.List[object]
-        if ($hooksMap.Contains($ev) -and $null -ne $hooksMap[$ev]) {
+        if ($hadEv -and $null -ne $hooksMap[$ev]) {
             $coerced = Get-SpecKitGraphCoercedHookList -Value $hooksMap[$ev] -EventName $ev
             foreach ($entry in $coerced.items) {
                 if (-not (Test-SpecKitGraphHookEntry -Entry $entry)) { $kept.Add($entry) }
@@ -2148,8 +2978,18 @@ function Invoke-SpecKitGraphHooks {
         }
         $kept.Add((New-SpecKitGraphCanonicalHookEntry -Spec $ms))
         $hooksMap[$ev] = $kept
+        if ($hadEv) {
+            $eventOps[$ev] = [pscustomobject]@{ kind = 'replace'; entries = $kept }
+        } else {
+            $appendEvents.Add([pscustomobject]@{ event = $ev; entries = $kept })
+        }
     }
-    $yamlOut = ConvertTo-SpecKitGraphYaml -Doc $doc
+
+    $yamlOut = if ($exists) {
+        Invoke-SpecKitGraphHooksSurgery -RawText $raw -Doc $doc -Mode 'on' -EventOps $eventOps -AppendEvents @($appendEvents.ToArray())
+    } else {
+        ConvertTo-SpecKitGraphYaml -Doc $doc
+    }
     $newBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($yamlOut)
     $modified = $true
     if ($null -ne $oldBytes -and $oldBytes.Length -eq $newBytes.Length) {
@@ -2162,7 +3002,7 @@ function Invoke-SpecKitGraphHooks {
     if ($modified) {
         Write-SpecKitGraphTextUtf8Lf -LiteralPath $extFull -Content $yamlOut
     }
-    $res = Get-SpecKitGraphHooksSummary -Action 'on' -FileExists $true -Modified $modified -RemovedCount 0 -Doc $doc
+    $res = Get-SpecKitGraphHooksSummary -Action 'on' -FileExists $true -Modified $modified -RemovedCount $legacyRemoved -Doc $doc
     if ($AsJson) { return ($res | ConvertTo-Json -Depth 12 -Compress) }
     return $res
 }
@@ -2292,11 +3132,93 @@ def run_git(repo_dir, args):
     except Exception:
         return 127, []
 
+def clean_full_posix(full_path):
+    p = str(full_path).replace("\\", "/")
+    if p == "/":
+        return "/"
+    if re.match(r"^[A-Za-z]:/$", p):
+        return p
+    return p.rstrip("/")
+
+def paths_equal(a, b, is_win=None):
+    if is_win is None:
+        is_win = (os.name == "nt")
+    ca, cb = clean_full_posix(a), clean_full_posix(b)
+    return (ca.lower() == cb.lower()) if is_win else (ca == cb)
+
+def is_strictly_inside(child, parent, is_win=None):
+    if is_win is None:
+        is_win = (os.name == "nt")
+    c, p = clean_full_posix(child), clean_full_posix(parent)
+    if paths_equal(c, p, is_win):
+        return False
+    pref = p if p.endswith("/") else (p + "/")
+    if is_win:
+        return len(c) > len(pref) and c.lower().startswith(pref.lower())
+    return len(c) > len(pref) and c.startswith(pref)
+
+def get_rel_path(child_full, repo_full, is_win=None):
+    if is_win is None:
+        is_win = (os.name == "nt")
+    c, r = clean_full_posix(child_full), clean_full_posix(repo_full)
+    if not is_strictly_inside(c, r, is_win):
+        return ""
+    pref = r if r.endswith("/") else (r + "/")
+    return norm_posix(c[len(pref):])
+
+def resolve_graph_path(repo_root=".", graph_path="", graphify_out=None):
+    is_win = (os.name == "nt")
+    r_arg = repo_root.strip() if (repo_root and str(repo_root).strip()) else "."
+    repo_full = os.path.abspath(r_arg)
+    repo_norm = clean_full_posix(repo_full)
+
+    if graph_path and str(graph_path).strip():
+        gp_trim = str(graph_path).strip()
+        if os.path.isabs(gp_trim):
+            cand_full = os.path.abspath(gp_trim)
+        else:
+            repo_cand = os.path.abspath(os.path.join(repo_full, gp_trim))
+            cwd_cand = os.path.abspath(gp_trim)
+            if os.path.exists(repo_cand):
+                cand_full = repo_cand
+            elif os.path.exists(cwd_cand):
+                cand_full = cwd_cand
+            else:
+                cand_full = repo_cand
+        cand_norm = clean_full_posix(cand_full)
+        if paths_equal(cand_norm, repo_norm, is_win):
+            raise RuntimeError(f"INVALID_GRAPH_PATH: '--graph-path' cannot resolve to repository root ({cand_norm})")
+        if gp_trim.endswith("/") or gp_trim.endswith("\\") or gp_trim in (".", "..") or os.path.isdir(cand_full):
+            raise RuntimeError(f"INVALID_GRAPH_PATH: '--graph-path' must resolve to a file path, not a directory ({cand_norm})")
+        return cand_norm
+
+    default_full = os.path.abspath(os.path.join(repo_full, "graphify-out", "graph.json"))
+    go_val = os.environ.get("GRAPHIFY_OUT", "") if graphify_out is None else str(graphify_out)
+    if go_val and go_val.strip():
+        go_trim = go_val.strip()
+        go_raw = go_trim if os.path.isabs(go_trim) else os.path.join(repo_full, go_trim)
+        go_full = os.path.abspath(go_raw)
+        go_norm = clean_full_posix(go_full)
+        if is_strictly_inside(go_norm, repo_norm, is_win) and not os.path.isfile(go_full):
+            return clean_full_posix(os.path.abspath(os.path.join(go_full, "graph.json")))
+    return clean_full_posix(default_full)
+
+def cmd_resolve_path(repo_fs, graph_raw, graphify_out_raw):
+    print(resolve_graph_path(repo_fs or ".", graph_raw or "", graphify_out_raw))
+    return 0
+
 def get_git_drift(repo_root, graph_full_path, graph_commit):
     empty = {"head_sha": None, "graph_commit_reachable": False, "stale_files": []}
+    is_win = (os.name == "nt")
+    if graph_full_path and str(graph_full_path).strip():
+        r_hint = repo_root if (repo_root and str(repo_root).strip()) else "."
+        resolved_graph = resolve_graph_path(r_hint, graph_full_path)
+    else:
+        resolved_graph = resolve_graph_path(repo_root if (repo_root and str(repo_root).strip()) else ".")
+
     resolved = repo_root
     if not resolved or not str(resolved).strip():
-        gp = os.path.dirname(os.path.abspath(graph_full_path))
+        gp = os.path.dirname(os.path.abspath(resolved_graph))
         resolved = os.path.dirname(gp) if os.path.basename(gp).lower() == "graphify-out" else gp
     if not resolved or not os.path.isdir(resolved):
         return empty
@@ -2304,7 +3226,7 @@ def get_git_drift(repo_root, graph_full_path, graph_commit):
     if rc != 0 or not lines or lines[0].strip().lower() != "true":
         return empty
     rc_top, top_lines = run_git(resolved, ["rev-parse", "--show-toplevel"])
-    repo_top = top_lines[0].strip() if (rc_top == 0 and top_lines and top_lines[0].strip()) else os.path.abspath(resolved)
+    repo_top = os.path.abspath(top_lines[0].strip()) if (rc_top == 0 and top_lines and top_lines[0].strip()) else os.path.abspath(resolved)
 
     rc_h, h_lines = run_git(repo_top, ["rev-parse", "--verify", "--quiet", "HEAD"])
     head_sha = h_lines[0].strip() if (rc_h == 0 and h_lines and h_lines[0].strip()) else None
@@ -2314,14 +3236,15 @@ def get_git_drift(repo_root, graph_full_path, graph_commit):
         rc_cat, _ = run_git(repo_top, ["cat-file", "-e", str(graph_commit).strip() + "^{commit}"])
         reachable = (rc_cat == 0)
 
-    repo_prefix = os.path.abspath(repo_top).replace("\\", "/").rstrip("/") + "/"
-    g_parent = os.path.dirname(os.path.abspath(graph_full_path)).replace("\\", "/").rstrip("/")
-    graph_rel_parent = ""
-    if len(g_parent) >= len(repo_prefix):
-        cmp_a = g_parent[:len(repo_prefix)].lower() if os.name == "nt" else g_parent[:len(repo_prefix)]
-        cmp_b = repo_prefix.lower() if os.name == "nt" else repo_prefix
-        if cmp_a == cmp_b:
-            graph_rel_parent = norm_posix(g_parent[len(repo_prefix):])
+    graph_rel_file = get_rel_path(resolved_graph, repo_top, is_win)
+    graph_out_rel_dir = ""
+    env_go = os.environ.get("GRAPHIFY_OUT", "")
+    if env_go and env_go.strip():
+        env_gp = resolve_graph_path(repo_top, "", env_go)
+        env_parent = os.path.dirname(os.path.abspath(env_gp))
+        cand_out = get_rel_path(env_parent, repo_top, is_win)
+        if cand_out and not paths_equal(cand_out, "graphify-out", is_win):
+            graph_out_rel_dir = cand_out
 
     raw = []
     if reachable:
@@ -2341,20 +3264,33 @@ def get_git_drift(repo_root, graph_full_path, graph_commit):
 
     seen = set()
     spec_art_re = re.compile(r"^specs/[^/]+/(graph-context|impact-report)\.md$")
+    def under_dir(rel_p, dir_p):
+        if is_win:
+            rl, dl = rel_p.lower(), dir_p.lower()
+            return rl == dl or rl.startswith(dl + "/")
+        return rel_p == dir_p or rel_p.startswith(dir_p + "/")
+
     for rp in raw:
         rel = norm_posix(rp)
         if not rel:
             continue
-        if rel == "graphify-out" or rel.startswith("graphify-out/"):
+        if under_dir(rel, "graphify-out"):
             continue
-        if graph_rel_parent and graph_rel_parent != "." and (rel == graph_rel_parent or rel.startswith(graph_rel_parent + "/")):
+        if graph_out_rel_dir and under_dir(rel, graph_out_rel_dir):
             continue
-        if rel == ".specify" or rel.startswith(".specify/"):
+        if graph_rel_file and paths_equal(rel, graph_rel_file, is_win):
+            continue
+        if under_dir(rel, ".specify"):
             continue
         if spec_art_re.match(rel):
             continue
         seen.add(rel)
     return {"head_sha": head_sha, "graph_commit_reachable": reachable, "stale_files": sorted(seen)}
+
+def cmd_git_drift(repo_fs, graph_raw, graph_commit):
+    res = get_git_drift(repo_fs, graph_raw, graph_commit)
+    print(json.dumps(res, separators=(",", ":")))
+    return 0
 
 def parse_graph(graph_full_path):
     if not os.path.isfile(graph_full_path):
@@ -2465,8 +3401,10 @@ def cmd_resolve_mode(feat_fs, explicit_mode):
 
 def cmd_local_scout(graph_fs, graph_disp, repo_fs, query, out_fs, top_limit_s, topic, bound):
     top_limit = int(top_limit_s) if (top_limit_s and str(top_limit_s).strip()) else 15
-    parsed = parse_graph(graph_fs)
-    drift = get_git_drift(repo_fs, graph_fs, parsed["graph_commit"])
+    r_hint = repo_fs if (repo_fs and str(repo_fs).strip()) else "."
+    graph_resolved = resolve_graph_path(r_hint, graph_fs)
+    parsed = parse_graph(graph_resolved)
+    drift = get_git_drift(repo_fs, graph_resolved, parsed["graph_commit"])
 
     q_tokens = []
     if query and query.strip():
@@ -2592,14 +3530,15 @@ def extract_paths(text, graph_code_files, repo_full):
     graph_code_by_lower = {}
     for gf in graph_code_files:
         graph_code_by_lower.setdefault(gf.lower(), gf)
-    expanded_text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r" \1 \2 ", text)
+    expanded_text = re.sub(r"\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(([^)]+)\)", r" \1 \2 ", text)
     raw_tokens = [m.group(1) for m in re.finditer(r"`([^`]+)`", expanded_text)]
     raw_tokens.extend(w for w in re.split(r"\s+", expanded_text) if w)
     out, seen = [], set()
     for tok in raw_tokens:
         c = tok.strip().lstrip("`'\"([<{")
         c = c.rstrip("`'\".,;:)]>}")
-        c = re.sub(r"(:L?\d+(-L?\d+)?|#[^\s#]+)$", "", c)
+        c = re.sub(r"#[^\s#]+$", "", c)
+        c = re.sub(r":L?\d+(?::\d+)?(?:-L?\d+(?::\d+)?)?$", "", c)
         c = c.rstrip("`'\".,;:)]>}")
         if not c or "://" in c or c.startswith("/") or c.startswith("-"):
             continue
@@ -2631,6 +3570,165 @@ def extract_paths(text, graph_code_files, repo_full):
             out.append(norm)
     return out
 
+ROOT_WRAPPERS = {"src", "lib", "pkg", "packages", "test", "tests", "__tests__", "spec"}
+TEST_LAYER_WRAPPERS = {"unit", "integration", "e2e"}
+GENERIC_STEMS = {"index", "app", "main", "init", "mod", "util", "utils"}
+
+def get_module_segs(norm_path):
+    p = norm_posix(norm_path).lower()
+    if not p:
+        return []
+    parts = p.split("/")
+    if len(parts) <= 1:
+        return []
+    dirs = parts[:-1]
+    had_test = False
+    while dirs and dirs[0] in ROOT_WRAPPERS:
+        if dirs[0] in TEST_DIRS:
+            had_test = True
+        dirs = dirs[1:]
+    if had_test:
+        while dirs and dirs[0] in TEST_LAYER_WRAPPERS:
+            dirs = dirs[1:]
+    return dirs
+
+def module_segs_conflict(target_segs, cand_segs):
+    if not target_segs or not cand_segs:
+        return False
+    if len(cand_segs) <= len(target_segs):
+        return target_segs[-len(cand_segs):] != cand_segs
+    return cand_segs[-len(target_segs):] != target_segs
+
+def extract_line_path_tokens(norm_text):
+    if not norm_text or not norm_text.strip():
+        return []
+    expanded = re.sub(r"\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(([^)]+)\)", r" \1 \2 ", norm_text)
+    raw_tokens = [m.group(1) for m in re.finditer(r"`([^`]+)`", expanded)]
+    raw_tokens.extend(w for w in re.split(r"\s+", expanded) if w)
+    out, seen = [], set()
+    for tok in raw_tokens:
+        c = tok.strip().lstrip("`'\"([<{")
+        c = c.rstrip("`'\".,;:)]>}")
+        c = re.sub(r"#[^\s#]+$", "", c)
+        c = re.sub(r":L?\d+(?::\d+)?(?:-L?\d+(?::\d+)?)?$", "", c)
+        c = c.rstrip("`'\".,;:)]>}")
+        if not c or "://" in c or c.startswith("/") or c.startswith("-"):
+            continue
+        if re.search(r"[*?\"<>|\s]", c):
+            continue
+        norm = norm_posix(c).lower()
+        if not norm or norm in (".", "..") or norm.startswith("../"):
+            continue
+        if norm == ".specify" or norm.startswith(".specify/"):
+            continue
+        if norm == "specs" or norm.startswith("specs/"):
+            continue
+        if norm == "graphify-out" or norm.startswith("graphify-out/"):
+            continue
+        if re.match(r"^[vV]?\d+(\.\d+)+$", norm) or has_doc_ext(norm):
+            continue
+        if ("/" in norm or has_code_ext(norm) or is_test_file(norm)) and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+def strip_negated_tests(norm_text):
+    if not norm_text:
+        return ""
+    s = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", norm_text)
+    return re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b", "", s, flags=re.IGNORECASE)
+
+def test_file_matches_target(test_path, target_path):
+    t_low = norm_posix(target_path).lower()
+    c_low = norm_posix(test_path).lower()
+    if not t_low or not c_low or has_doc_ext(c_low):
+        return False
+    stem = os.path.splitext(t_low.split("/")[-1])[0]
+    if not stem:
+        return False
+    if module_segs_conflict(get_module_segs(t_low), get_module_segs(c_low)):
+        return False
+    esc = re.escape(stem)
+    c_parts = c_low.split("/")
+    c_base = c_parts[-1]
+    if re.match(rf"^(?:test_{esc}|{esc}_test|{esc}\.test|{esc}\.spec|{esc}_spec|{esc}\.tests|verify[_-]{esc})(?:\.[a-z0-9_]+)?$", c_base):
+        return True
+    if len(c_parts) > 1 and any(seg in TEST_DIRS for seg in c_parts[:-1]):
+        if re.match(rf"^{esc}\.[a-z0-9_]+$", c_base):
+            return True
+    return False
+
+def open_task_covers_missing_test(norm_line, source_ref, target_file):
+    t_low = norm_posix(target_file).lower()
+    if not t_low:
+        return False
+    s_low = source_ref.replace("\\", "/").lower() if (source_ref and source_ref.strip()) else f"impact:test:{t_low}"
+    if s_low and s_low in norm_line:
+        return True
+    nt_clean = strip_negated_tests(norm_line)
+    t_esc = re.escape(t_low)
+    has_intent = bool(re.search(
+        r"\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b",
+        nt_clean, re.IGNORECASE
+    ))
+    if has_intent and re.search(rf"(?<![a-z0-9_./-]){t_esc}(?![a-z0-9_./-])", nt_clean):
+        return True
+    stem = os.path.splitext(t_low.split("/")[-1])[0]
+    if not stem:
+        return False
+    stem_esc = re.escape(stem)
+    t_segs = get_module_segs(t_low)
+    line_paths = extract_line_path_tokens(nt_clean)
+    matched = any(test_file_matches_target(lp, t_low) for lp in line_paths)
+    if not matched:
+        if re.search(rf"(?:^|[\s`'\"(\[{{/])(?:test_{stem_esc}|{stem_esc}_test|{stem_esc}\.test|{stem_esc}\.spec|{stem_esc}_spec|{stem_esc}\.tests)(?=$|[\s`'\"\)\]}},.;:])", nt_clean):
+            matched = True
+    if not matched:
+        return False
+    if t_segs:
+        for lp in line_paths:
+            lp_base = lp.split("/")[-1]
+            lp_stem = os.path.splitext(lp_base)[0]
+            relates = (lp_stem == stem) or bool(re.match(rf"^(?:test_{stem_esc}|{stem_esc}_test|{stem_esc}\.test|{stem_esc}\.spec|{stem_esc}_spec|{stem_esc}\.tests|verify[_-]{stem_esc})(?:\.[a-z0-9_]+)?$", lp_base))
+            if relates and module_segs_conflict(t_segs, get_module_segs(lp)):
+                return False
+    return True
+
+def open_task_covers_caller(norm_line, source_ref, caller_file, target_file):
+    s_low = source_ref.replace("\\", "/").lower() if (source_ref and source_ref.strip()) else ""
+    c_low = norm_posix(caller_file).lower()
+    t_low = norm_posix(target_file).lower()
+    if s_low and s_low in norm_line:
+        return True
+    if not c_low:
+        return False
+    c_esc = re.escape(c_low)
+    if re.search(rf"\bimpact:\s*{c_esc}(?![a-z0-9_./-])", norm_line):
+        return True
+    if not re.search(rf"(?<![a-z0-9_./-]){c_esc}(?![a-z0-9_./-])", norm_line):
+        return False
+    if t_low and re.search(rf"(?<![a-z0-9_./-]){re.escape(t_low)}(?![a-z0-9_./-])", norm_line):
+        return True
+    line_paths = extract_line_path_tokens(norm_line)
+    other_targets = [lp for lp in line_paths if lp != c_low and not is_test_file(lp)]
+    stem = os.path.splitext(t_low.split("/")[-1])[0] if t_low else ""
+    if len(stem) >= 3 and stem not in GENERIC_STEMS:
+        nt_no_caller = re.sub(rf"(?<![a-z0-9_./-]){c_esc}(?![a-z0-9_./-])", "", norm_line)
+        if re.search(rf"(?<![a-z0-9_]){re.escape(stem)}(?![a-z0-9_])", nt_no_caller):
+            t_segs = get_module_segs(t_low)
+            has_conflict = False
+            for op in other_targets:
+                op_stem = os.path.splitext(op.split("/")[-1])[0]
+                if op_stem == stem and op != t_low and module_segs_conflict(t_segs, get_module_segs(op)):
+                    has_conflict = True
+                    break
+            if not has_conflict:
+                return True
+    if re.search(r"\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|refactors?|refactoring|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b", norm_line, re.IGNORECASE):
+        if not other_targets or (t_low and t_low in other_targets):
+            return True
+    return False
+
 def parse_target_arg(raw):
     if not raw or not raw.strip():
         return []
@@ -2641,36 +3739,40 @@ def parse_target_arg(raw):
     return [p.strip() for p in s.split(",") if p.strip()]
 
 def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_fs, out_fs):
-    parsed = parse_graph(graph_fs)
-    repo_full = repo_fs
-    if not repo_full or not repo_full.strip():
-        gp = os.path.dirname(os.path.abspath(graph_fs))
+    r_hint = repo_fs if (repo_fs and str(repo_fs).strip()) else "."
+    graph_resolved = resolve_graph_path(r_hint, graph_fs)
+    parsed = parse_graph(graph_resolved)
+    repo_full = os.path.abspath(repo_fs) if (repo_fs and str(repo_fs).strip()) else ""
+    if not repo_full:
+        gp = os.path.dirname(os.path.abspath(graph_resolved))
         repo_full = os.path.dirname(gp) if os.path.basename(gp).lower() == "graphify-out" else gp
-    drift = get_git_drift(repo_full, graph_fs, parsed["graph_commit"])
+    drift = get_git_drift(repo_full, graph_resolved, parsed["graph_commit"])
     graph_code_files = {cn["source_file"] for cn in parsed["code_nodes"]}
     graph_code_by_lower = {}
     for gf in graph_code_files:
         graph_code_by_lower.setdefault(gf.lower(), gf)
 
-    parsed_tasks, all_task_files, open_task_files = [], set(), set()
+    parsed_tasks, all_task_files, open_task_files, open_task_lines = [], set(), set(), []
     if tasks_fs and tasks_fs.strip() and os.path.isfile(tasks_fs):
         cur_phase = "Phase 1 (Unphased)"
         for ln in read_utf8(tasks_fs).splitlines():
             if re.match(r"^##+\s+Phase\b", ln, re.IGNORECASE):
                 cur_phase = re.sub(r"^#+\s*", "", ln).strip()
                 continue
-            m = re.match(r"^\s*-\s*\[([ xX])\]\s+(T(\d+))\b(.*)$", ln)
-            if m:
-                is_open = (m.group(1) == " ")
-                tid, tnum, rest = m.group(2), int(m.group(3)), m.group(4)
-                is_par = bool(re.search(r"(^|\s)\[P\](\s|$)", rest))
-                tfiles = extract_paths(rest, graph_code_files, repo_full)
+            cm = re.match(r"^\s*-\s*\[([ xX])\]\s+(.*)$", ln)
+            if cm:
+                is_open = (cm.group(1) == " ")
+                body = cm.group(2)
+                tfiles = extract_paths(body, graph_code_files, repo_full)
                 all_task_files.update(tfiles)
                 if is_open:
                     open_task_files.update(tfiles)
-                parsed_tasks.append({"id": tid, "num": tnum, "is_open": is_open, "is_parallel": is_par, "phase": cur_phase, "files": tfiles})
-            else:
-                all_task_files.update(extract_paths(ln, graph_code_files, repo_full))
+                    open_task_lines.append(ln.replace("\\", "/").lower())
+                idm = re.match(r"^(?:\[[^\]]+\]\s*)*(T(\d+))\b", body)
+                if idm:
+                    tid, tnum = idm.group(1), int(idm.group(2))
+                    is_par = bool(re.search(r"(?:^|[\s\]])\[P\](?=$|[\s\[])", body))
+                    parsed_tasks.append({"id": tid, "num": tnum, "is_open": is_open, "is_parallel": is_par, "phase": cur_phase, "files": tfiles})
 
     target_set = set()
     for tp in parse_target_arg(targets_raw):
@@ -2719,23 +3821,13 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
     linked_rows.sort(key=lambda r: (r["target_file"], r["test_file"], r["test_symbol"], r["relation"]))
 
     covered = {lr["target_file"] for lr in linked_rows}
-    task_tests = [f for f in all_task_files if is_test_file(f)]
     missing_rows = []
     for tf in target_arr:
         if is_test_file(tf) or tf in covered:
             continue
-        stem = os.path.splitext(tf.split("/")[-1])[0].lower()
-        paired = False
-        if stem:
-            esc = re.escape(stem)
-            if len(stem) >= 2:
-                stem_pat = re.compile(rf"(?<![a-z0-9]){esc}(?![a-z0-9])")
-            else:
-                stem_pat = re.compile(rf"(?<![a-z0-9_])(test_{esc}|{esc}_test|{esc}\.test|{esc}\.tests|{esc}\.spec|{esc}_spec|verify_{esc}|verify-{esc})\.")
-            paired = any(stem_pat.search(tt.split("/")[-1].lower()) for tt in task_tests)
-        if paired:
+        if any(open_task_covers_missing_test(ol, f"impact:test:{tf}", tf) for ol in open_task_lines):
             continue
-        missing_rows.append({"target_file": tf, "reason": "No linked automated test edge in graph.json or paired test task in tasks.md"})
+        missing_rows.append({"target_file": tf, "reason": "No linked automated test edge in graph.json or paired open test task in tasks.md"})
 
     open_par = sorted([t for t in parsed_tasks if t["is_open"] and t["is_parallel"]], key=lambda t: (t["num"], t["id"]))
     collisions, seen_col = [], set()
@@ -2851,7 +3943,7 @@ def cmd_apply_tasks(tasks_fs, tasks_disp, findings_json, apply_flag):
             max_tnum = max(max_tnum, int(tm.group(1)))
         om = re.match(r"^\s*-\s*\[\s*\]\s+(.*)$", ln)
         if om:
-            tm0 = re.match(r"^(T\d+)\b", om.group(1))
+            tm0 = re.match(r"^(?:\[[^\]]+\]\s*)*(T\d+)\b", om.group(1))
             open_tasks.append({"id": tm0.group(1) if tm0 else "", "norm": ln.replace("\\", "/").lower()})
 
     next_phase = max_phase + 1
@@ -2886,28 +3978,17 @@ def cmd_apply_tasks(tasks_fs, tasks_disp, findings_json, apply_flag):
             continue
         seen_fk.add(fk)
 
-        s_low, c_low, t_low = sref.replace("\\", "/").lower(), cfile.lower(), tfile.lower()
-        stem = os.path.splitext(t_low.split("/")[-1])[0] if t_low else ""
+        s_low = sref.replace("\\", "/").lower()
         covered = False
         for ot in open_tasks:
             nt = ot["norm"]
             hit = False
-            if s_low and s_low in nt:
-                hit = True
-            elif cat == "unaddressed_caller" and c_low and c_low in nt:
-                hit = True
+            if cat == "unaddressed_caller":
+                hit = open_task_covers_caller(nt, sref, cfile, tfile)
             elif cat == "missing_test":
-                nt_intent = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", nt)
-                if re.search(r"\b(tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(test|spec)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(ps1|sh|py)\b", nt_intent):
-                    if t_low and t_low in nt_intent:
-                        hit = True
-                    elif len(stem) >= 2:
-                        if re.search(rf"(?<![a-z0-9]){re.escape(stem)}(?![a-z0-9])", nt_intent):
-                            hit = True
-                    elif len(stem) == 1:
-                        esc = re.escape(stem)
-                        if re.search(rf"(?<![a-z0-9_])(test_{esc}|{esc}_test|{esc}\.test|{esc}\.tests|{esc}\.spec|{esc}_spec|verify_{esc}|verify-{esc})\.", nt_intent):
-                            hit = True
+                hit = open_task_covers_missing_test(nt, sref, tfile)
+            elif s_low and s_low in nt:
+                hit = True
             if hit:
                 covered = True
                 if ot["id"]:
@@ -2953,6 +4034,10 @@ def main():
     cmd = sys.argv[1]
     if cmd == "resolve_mode":
         sys.exit(cmd_resolve_mode(sys.argv[2], sys.argv[3]))
+    if cmd == "resolve_path":
+        sys.exit(cmd_resolve_path(sys.argv[2], sys.argv[3], sys.argv[4]))
+    if cmd == "git_drift":
+        sys.exit(cmd_git_drift(sys.argv[2], sys.argv[3], sys.argv[4]))
     if cmd == "local_scout":
         sys.exit(cmd_local_scout(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8], sys.argv[9]))
     if cmd == "local_impact":
@@ -2965,13 +4050,13 @@ def main():
 
 MANAGED_HOOKS = [
     {
-        "event": "after_clarify",
+        "event": "before_plan",
         "mode": "scout",
         "prompt": "Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan",
         "description": "SpecKit Graph scout (graph-context.md)",
     },
     {
-        "event": "before_analyze",
+        "event": "after_tasks",
         "mode": "impact",
         "prompt": "Audit blast radius, missing tests, and [P] wave collisions into impact-report.md (tasks.md read-only)",
         "description": "SpecKit Graph impact (impact-report.md)",
@@ -3147,9 +4232,8 @@ def yaml_split_flow(inner, line_no):
     if in_s or in_d or depth != 0:
         raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed flow collection at line {line_no}")
     tail = inner[start:].strip()
-    if not tail:
-        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Trailing comma in flow collection at line {line_no}")
-    parts.append(tail)
+    if tail:
+        parts.append(tail)
     return parts
 
 def yaml_parse_key(raw_key, line_no):
@@ -3185,11 +4269,12 @@ def yaml_parse_inline(text, line_no):
         return m
     if s[0] in ("]", "}", ","):
         raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected token '{s}' at line {line_no}")
-    if s in ("null", "Null", "NULL", "~"):
+    s_low = s.lower()
+    if s_low == "null" or s == "~":
         return None
-    if s in ("true", "True", "TRUE"):
+    if s_low in ("true", "yes", "on"):
         return True
-    if s in ("false", "False", "FALSE"):
+    if s_low in ("false", "no", "off"):
         return False
     if re.match(r"^-?\d+$", s):
         return int(s)
@@ -3284,11 +4369,112 @@ def yaml_parse_seq(tokens, idx, seq_indent):
         raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Invalid indentation after sequence at line {tokens[idx][0]}")
     return arr, idx
 
-def parse_yaml_doc(text):
+def yaml_strip_comment(raw, line_no):
+    in_s, in_d, esc, cut = False, False, False, len(raw)
+    i, n = 0, len(raw)
+    while i < n:
+        c = raw[i]
+        if in_d:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_d = False
+            i += 1
+            continue
+        if in_s:
+            if c == "'":
+                if i + 1 < n and raw[i + 1] == "'":
+                    i += 2
+                    continue
+                in_s = False
+            i += 1
+            continue
+        at_b = (i == 0) or (raw[i - 1] in (" ", "\t", ":", "[", "{", ","))
+        if c == "#" and (i == 0 or raw[i - 1] in (" ", "\t")):
+            cut = i
+            break
+        if c == '"' and at_b:
+            in_d = True
+        elif c == "'" and at_b:
+            in_s = True
+        i += 1
+    if in_s or in_d or esc:
+        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed quoted string at line {line_no}")
+    return raw[:cut].rstrip(), raw[cut:] if cut < len(raw) else ""
+
+def yaml_quote_double(val):
+    esc = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return f'"{esc}"'
+
+def yaml_match_block_hdr(s):
+    m = re.match(r"^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$", s)
+    if not m:
+        return None
+    style = m.group(1)
+    chomp = m.group(2) or m.group(5) or ""
+    exp_s = m.group(3) or m.group(4) or ""
+    return style, chomp, (int(exp_s) if exp_s else 0)
+
+def yaml_flow_depth(text, line_no, start_depth=0):
+    in_s, in_d, esc, depth = False, False, False, start_depth
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if in_d:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_d = False
+            i += 1
+            continue
+        if in_s:
+            if c == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                in_s = False
+            i += 1
+            continue
+        at_b = (i == 0) or (text[i - 1] in (" ", "\t", ":", "[", "{", ","))
+        if c == '"' and at_b:
+            in_d = True
+        elif c == "'" and at_b:
+            in_s = True
+        elif c in ("[", "{"):
+            depth += 1
+        elif c in ("]", "}"):
+            depth -= 1
+            if depth < 0:
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unmatched closing bracket in flow collection at line {line_no}")
+        i += 1
+    return depth
+
+def yaml_split_orig_lines(text):
     clean = text[1:] if text.startswith("\ufeff") else text
+    norm = clean.replace("\r\n", "\n").replace("\r", "\n")
+    if not norm:
+        return []
+    if norm.endswith("\n"):
+        norm = norm[:-1]
+    if not norm:
+        return [""]
+    return norm.split("\n")
+
+def yaml_tokenize(text):
+    orig_lines = yaml_split_orig_lines(text)
     tokens = []
-    for ln_idx, line in enumerate(clean.splitlines(), start=1):
+    doc_end_idx = -1
+    ln_idx = 0
+    n_lines = len(orig_lines)
+    while ln_idx < n_lines:
+        line_no = ln_idx + 1
+        line = orig_lines[ln_idx]
         if not line.strip():
+            ln_idx += 1
             continue
         indent = 0
         while indent < len(line):
@@ -3296,47 +4482,183 @@ def parse_yaml_doc(text):
             if ch == " ":
                 indent += 1
             elif ch == "\t":
-                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Tab indentation at line {ln_idx}")
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Tab indentation at line {line_no}")
             else:
                 break
         raw = line[indent:]
         if not raw.strip() or raw.startswith("#"):
+            ln_idx += 1
             continue
-        in_s, in_d, esc, cut = False, False, False, len(raw)
-        i, n = 0, len(raw)
-        while i < n:
-            c = raw[i]
-            if in_d:
-                if esc:
-                    esc = False
-                elif c == "\\":
-                    esc = True
-                elif c == '"':
-                    in_d = False
-                i += 1
+        content, _ = yaml_strip_comment(raw, line_no)
+        if not content:
+            ln_idx += 1
+            continue
+        if indent == 0 and content == "---":
+            if not tokens:
+                ln_idx += 1
                 continue
-            if in_s:
-                if c == "'":
-                    if i + 1 < n and raw[i + 1] == "'":
-                        i += 2
+            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Multi-document YAML streams are not supported at line {line_no}")
+        if indent == 0 and content == "...":
+            doc_end_idx = ln_idx
+            for t_idx in range(ln_idx + 1, n_lines):
+                tl = orig_lines[t_idx]
+                if not tl.strip() or tl.lstrip(" ").startswith("#"):
+                    continue
+                raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected content after document end marker '...' at line {t_idx + 1}")
+            break
+
+        hdr, parent_indent, block_prefix = None, indent, ""
+        if yaml_is_seq(content):
+            after_d = content[1:]
+            rest_d = after_d.lstrip(" ")
+            item_ind = indent + 1 + (len(after_d) - len(rest_d))
+            hdr = yaml_match_block_hdr(rest_d)
+            if hdr:
+                parent_indent = indent
+                block_prefix = content[:len(content) - len(rest_d)]
+            else:
+                cpos_d = yaml_find_colon(rest_d)
+                if cpos_d >= 0:
+                    vrest_d = rest_d[cpos_d + 1:].strip()
+                    hdr = yaml_match_block_hdr(vrest_d)
+                    if hdr:
+                        parent_indent = item_ind
+                        block_prefix = content[:1 + (len(after_d) - len(rest_d)) + cpos_d + 1] + " "
+        else:
+            cpos_m = yaml_find_colon(content)
+            if cpos_m >= 0:
+                vrest_m = content[cpos_m + 1:].strip()
+                hdr = yaml_match_block_hdr(vrest_m)
+                if hdr:
+                    parent_indent = indent
+                    block_prefix = content[:cpos_m + 1] + " "
+
+        if hdr:
+            style, chomp, exp_ind = hdr
+            block_indent = (parent_indent + exp_ind) if exp_ind > 0 else -1
+            raw_block = []
+            last_non_blank_ln = line_no
+            j = ln_idx + 1
+            while j < n_lines:
+                bl = orig_lines[j]
+                if not bl.strip():
+                    raw_block.append((bl, True))
+                    j += 1
+                    continue
+                sp = 0
+                while sp < len(bl) and bl[sp] == " ":
+                    sp += 1
+                if sp < len(bl) and bl[sp] == "\t":
+                    if (block_indent < 0 and sp <= parent_indent) or (block_indent > 0 and sp < block_indent):
+                        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Tab indentation at line {j + 1}")
+                if sp <= parent_indent:
+                    break
+                if block_indent < 0:
+                    block_indent = sp
+                elif sp < block_indent:
+                    raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Invalid block scalar indentation at line {j + 1}")
+                raw_block.append((bl, False))
+                last_non_blank_ln = j + 1
+                j += 1
+            eff_ind = block_indent if block_indent > 0 else (parent_indent + 1)
+            norm_block = [(bl[eff_ind:] if len(bl) > eff_ind else "") if is_b else bl[eff_ind:] for bl, is_b in raw_block]
+            trailing_empty = 0
+            while norm_block and norm_block[-1] == "":
+                norm_block.pop()
+                trailing_empty += 1
+            scalar_val = ""
+            if not norm_block:
+                if chomp == "+" and trailing_empty > 0:
+                    scalar_val = "\n" * trailing_empty
+            else:
+                if style == "|":
+                    scalar_val = "\n".join(norm_block)
+                else:
+                    parts_f = []
+                    for fi, cl in enumerate(norm_block):
+                        if fi == 0:
+                            parts_f.append(cl)
+                            continue
+                        prev = norm_block[fi - 1]
+                        prev_more = bool(prev) and prev[0] in (" ", "\t")
+                        cur_more = bool(cl) and cl[0] in (" ", "\t")
+                        if cl == "":
+                            parts_f.append("\n\n" if prev_more else "\n")
+                        elif prev == "":
+                            parts_f.append(("\n" + cl) if cur_more else cl)
+                        elif prev_more or cur_more:
+                            parts_f.append("\n" + cl)
+                        else:
+                            parts_f.append(" " + cl)
+                    scalar_val = "".join(parts_f)
+                if chomp == "-":
+                    pass
+                elif chomp == "+":
+                    scalar_val += "\n" * (1 + trailing_empty)
+                else:
+                    scalar_val += "\n"
+            tokens.append((line_no, indent, block_prefix + yaml_quote_double(scalar_val), last_non_blank_ln))
+            ln_idx = j
+            continue
+
+        flow_part = ""
+        if content.startswith("[") or content.startswith("{"):
+            flow_part = content
+        elif yaml_is_seq(content):
+            after_f = content[1:].lstrip(" ")
+            cpos_f = yaml_find_colon(after_f)
+            if cpos_f >= 0:
+                vf = after_f[cpos_f + 1:].strip()
+                if vf.startswith("[") or vf.startswith("{"):
+                    flow_part = vf
+            elif after_f.startswith("[") or after_f.startswith("{"):
+                flow_part = after_f
+        else:
+            cpos_f2 = yaml_find_colon(content)
+            if cpos_f2 >= 0:
+                vf2 = content[cpos_f2 + 1:].strip()
+                if vf2.startswith("[") or vf2.startswith("{"):
+                    flow_part = vf2
+
+        if flow_part:
+            depth = yaml_flow_depth(flow_part, line_no, 0)
+            if depth > 0:
+                end_ln = line_no
+                j = ln_idx + 1
+                while depth > 0:
+                    if j >= n_lines:
+                        raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed flow collection at line {line_no}")
+                    nl = orig_lines[j]
+                    n_ln = j + 1
+                    n_ind = 0
+                    while n_ind < len(nl):
+                        if nl[n_ind] == " ":
+                            n_ind += 1
+                        elif nl[n_ind] == "\t":
+                            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Tab indentation at line {n_ln}")
+                        else:
+                            break
+                    n_raw = nl[n_ind:]
+                    if not n_raw.strip() or n_raw.startswith("#"):
+                        j += 1
                         continue
-                    in_s = False
-                i += 1
+                    n_piece, _ = yaml_strip_comment(n_raw, n_ln)
+                    n_piece = n_piece.strip()
+                    if n_piece:
+                        content = content + " " + n_piece
+                        depth = yaml_flow_depth(n_piece, n_ln, depth)
+                        end_ln = n_ln
+                    j += 1
+                tokens.append((line_no, indent, content, end_ln))
+                ln_idx = j
                 continue
-            at_b = (i == 0) or (raw[i - 1] in (" ", "\t", ":", "[", "{", ","))
-            if c == "#" and (i == 0 or raw[i - 1] in (" ", "\t")):
-                cut = i
-                break
-            if c == '"' and at_b:
-                in_d = True
-            elif c == "'" and at_b:
-                in_s = True
-            i += 1
-        if in_s or in_d or esc:
-            raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unclosed quoted string at line {ln_idx}")
-        content = raw[:cut].rstrip()
-        if content:
-            tokens.append((ln_idx, indent, content))
+
+        tokens.append((line_no, indent, content, line_no))
+        ln_idx += 1
+    return orig_lines, tokens, doc_end_idx
+
+def parse_yaml_doc(text):
+    _, tokens, _ = yaml_tokenize(text)
     if not tokens:
         return {}
     if len(tokens) == 1 and tokens[0][2].startswith("{"):
@@ -3346,7 +4668,7 @@ def parse_yaml_doc(text):
         return val
     if yaml_is_seq(tokens[0][2]) or yaml_find_colon(tokens[0][2]) < 0:
         raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Root must be a YAML mapping at line {tokens[0][0]}")
-    root, next_idx = yaml_parse_map(tokens, 0, tokens[0][1])
+    root, next_idx = yaml_parse_map([(t[0], t[1], t[2]) for t in tokens], 0, tokens[0][1])
     if next_idx < len(tokens):
         raise RuntimeError(f"INVALID_EXTENSIONS_YAML: Unexpected content at line {tokens[next_idx][0]}")
     return root
@@ -3446,6 +4768,13 @@ def coerce_hook_list(val, ev_name):
         return list(val)
     raise RuntimeError(f"INVALID_EXTENSIONS_YAML: 'hooks.{ev_name}' must be a list or mapping")
 
+def coerce_hook_bool(val, default=True):
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("true", "yes", "on")
+
 def hooks_summary(action, file_exists, modified, removed_count, doc):
     hooks_node = doc.get("hooks") if isinstance(doc, dict) else None
     if hooks_node is not None and not isinstance(hooks_node, dict):
@@ -3474,10 +4803,8 @@ def hooks_summary(action, file_exists, modified, removed_count, doc):
             }
         else:
             e = sg_by_ev[ev]
-            en_raw = e.get("enabled")
-            enabled_v = True if en_raw is None else (en_raw if isinstance(en_raw, bool) else str(en_raw).strip().lower() != "false")
-            op_raw = e.get("optional")
-            optional_v = True if op_raw is None else (op_raw if isinstance(op_raw, bool) else str(op_raw).strip().lower() != "false")
+            enabled_v = coerce_hook_bool(e.get("enabled"), True)
+            optional_v = coerce_hook_bool(e.get("optional"), True)
             cond_raw = e.get("condition")
             cond_v = None if cond_raw is None else str(cond_raw)
             if not enabled_v:
@@ -3491,7 +4818,7 @@ def hooks_summary(action, file_exists, modified, removed_count, doc):
                 "present": True, "mode": mode, "enabled": enabled_v,
                 "optional": optional_v, "condition": cond_v, "effective_status": eff,
             }
-    if active_c == len(MANAGED_HOOKS):
+    if active_c == len(MANAGED_HOOKS) and other_sg_count == 0:
         overall = "on"
     elif missing_c == len(MANAGED_HOOKS) and other_sg_count == 0:
         overall = "off"
@@ -3507,6 +4834,117 @@ def hooks_summary(action, file_exists, modified, removed_count, doc):
         "unrelated_hook_count": unrelated_count,
         "managed_hooks": managed_out,
     }
+
+def fmt_yaml_event_block(ev_key, entries, ev_indent):
+    pad = " " * ev_indent
+    ks = yaml_fmt_scalar(str(ev_key))
+    if not entries:
+        return [f"{pad}{ks}: []"]
+    return [f"{pad}{ks}:"] + yaml_dump_lines(entries, ev_indent + 2)
+
+def is_gap_line_at_or_before(line, max_indent):
+    if not line.strip():
+        return True
+    sp = 0
+    while sp < len(line) and line[sp] == " ":
+        sp += 1
+    return sp <= max_indent and sp < len(line) and line[sp] == "#"
+
+def apply_hooks_surgery(raw_text, doc, mode, event_ops, append_events):
+    orig_lines, tokens, doc_end_idx = yaml_tokenize(raw_text)
+    if len(tokens) == 1 and tokens[0][2].startswith("{"):
+        return dump_yaml_doc(doc)
+    root_indent = tokens[0][1] if tokens else 0
+    root_pad = " " * root_indent
+
+    ht_idx = -1
+    for ti, tok in enumerate(tokens):
+        if tok[1] != root_indent or yaml_is_seq(tok[2]):
+            continue
+        cp = yaml_find_colon(tok[2])
+        if cp >= 0 and yaml_parse_key(tok[2][:cp], tok[0]) == "hooks":
+            ht_idx = ti
+            break
+
+    if ht_idx < 0:
+        if mode == "off":
+            return "\n".join(orig_lines) + "\n"
+        ins = [f"{root_pad}hooks:"]
+        for ev, entries in append_events:
+            ins.extend(fmt_yaml_event_block(ev, entries, root_indent + 2))
+        insert_at = doc_end_idx if doc_end_idx >= 0 else len(orig_lines)
+        out = orig_lines[:insert_at] + ins + orig_lines[insert_at:]
+        return "\n".join(out) + "\n"
+
+    next_top_idx = -1
+    for ti in range(ht_idx + 1, len(tokens)):
+        if tokens[ti][1] <= root_indent:
+            next_top_idx = ti
+            break
+    last_hooks_tok_idx = (next_top_idx - 1) if next_top_idx >= 0 else (len(tokens) - 1)
+    hooks_line_idx = tokens[ht_idx][0] - 1
+    last_hooks_content_end = tokens[last_hooks_tok_idx][3]
+    hooks_end_idx = (tokens[next_top_idx][0] - 1) if next_top_idx >= 0 else (doc_end_idx if doc_end_idx >= 0 else len(orig_lines))
+    while hooks_end_idx > last_hooks_content_end and is_gap_line_at_or_before(orig_lines[hooks_end_idx - 1], root_indent):
+        hooks_end_idx -= 1
+
+    hooks_map = doc.get("hooks")
+    new_hooks = []
+    _, hdr_comment = yaml_strip_comment(orig_lines[hooks_line_idx][root_indent:], hooks_line_idx + 1)
+    hdr_suffix = (" " + hdr_comment) if hdr_comment else ""
+
+    if ht_idx == last_hooks_tok_idx:
+        if not hooks_map:
+            new_hooks.append(f"{root_pad}hooks: {{}}{hdr_suffix}")
+        else:
+            new_hooks.append(f"{root_pad}hooks:{hdr_suffix}")
+            new_hooks.extend(yaml_dump_lines(hooks_map, root_indent + 2))
+    elif not hooks_map:
+        new_hooks.append(f"{root_pad}hooks: {{}}{hdr_suffix}")
+    else:
+        ev_indent = tokens[ht_idx + 1][1]
+        ev_tok_indices = [
+            ti for ti in range(ht_idx + 1, last_hooks_tok_idx + 1)
+            if tokens[ti][1] == ev_indent and not yaml_is_seq(tokens[ti][2])
+        ]
+        cursor = hooks_line_idx
+        deleted_any = False
+        seen_replaced = set()
+        for p, t_idx in enumerate(ev_tok_indices):
+            ev_tok = tokens[t_idx]
+            cp_ev = yaml_find_colon(ev_tok[2])
+            ev_key = yaml_parse_key(ev_tok[2][:cp_ev], ev_tok[0])
+            ev_start = ev_tok[0] - 1
+            last_sub = (ev_tok_indices[p + 1] - 1) if (p + 1 < len(ev_tok_indices)) else last_hooks_tok_idx
+            ev_content_end = tokens[last_sub][3]
+            ev_end = (tokens[ev_tok_indices[p + 1]][0] - 1) if (p + 1 < len(ev_tok_indices)) else hooks_end_idx
+            while ev_end > ev_content_end and is_gap_line_at_or_before(orig_lines[ev_end - 1], ev_indent):
+                ev_end -= 1
+            new_hooks.extend(orig_lines[cursor:ev_start])
+            if ev_key in event_ops:
+                kind, entries = event_ops[ev_key]
+                if kind == "delete":
+                    deleted_any = True
+                elif kind == "replace":
+                    if ev_key not in seen_replaced:
+                        seen_replaced.add(ev_key)
+                        new_hooks.extend(fmt_yaml_event_block(ev_key, entries, ev_indent))
+                    else:
+                        deleted_any = True
+                else:
+                    new_hooks.extend(orig_lines[ev_start:ev_end])
+            else:
+                new_hooks.extend(orig_lines[ev_start:ev_end])
+            cursor = ev_end
+        new_hooks.extend(orig_lines[cursor:hooks_end_idx])
+        if deleted_any and not append_events:
+            while len(new_hooks) > 1 and not new_hooks[-1].strip():
+                new_hooks.pop()
+        for ev, entries in append_events:
+            new_hooks.extend(fmt_yaml_event_block(ev, entries, ev_indent))
+
+    final_lines = orig_lines[:hooks_line_idx] + new_hooks + orig_lines[hooks_end_idx:]
+    return "\n".join(final_lines) + "\n"
 
 def cmd_hooks(repo_fs, action):
     act = (action or "").strip().lower()
@@ -3526,8 +4964,10 @@ def cmd_hooks(repo_fs, action):
         if not exists:
             print(json.dumps(hooks_summary("off", False, False, 0, None), separators=(",", ":")))
             return 0
-        doc = parse_yaml_doc(read_utf8(ext_path))
+        raw = read_utf8(ext_path)
+        doc = parse_yaml_doc(raw)
         removed_count = 0
+        event_ops = {}
         hooks_node = doc.get("hooks")
         if hooks_node is not None:
             if not isinstance(hooks_node, dict):
@@ -3542,21 +4982,24 @@ def cmd_hooks(repo_fs, action):
                     removed_count += ev_rem
                     if not kept:
                         del hooks_node[ev]
+                        event_ops[str(ev)] = ("delete", None)
                     else:
                         hooks_node[ev] = kept
+                        event_ops[str(ev)] = ("replace", kept)
         modified = removed_count > 0
         if modified:
-            if not doc:
-                doc["hooks"] = {}
-            write_utf8_lf(ext_path, dump_yaml_doc(doc))
+            yaml_out = apply_hooks_surgery(raw, doc, "off", event_ops, [])
+            write_utf8_lf(ext_path, yaml_out)
         print(json.dumps(hooks_summary("off", True, modified, removed_count, doc), separators=(",", ":")))
         return 0
 
-    old_bytes = None
+    managed_by_ev = {ms["event"]: ms for ms in MANAGED_HOOKS}
+    old_bytes, raw = None, ""
     if exists:
         with open(ext_path, "rb") as fh:
             old_bytes = fh.read()
-        doc = parse_yaml_doc(read_utf8(ext_path))
+        raw = read_utf8(ext_path)
+        doc = parse_yaml_doc(raw)
     else:
         doc = {}
     if doc.get("hooks") is None:
@@ -3564,20 +5007,43 @@ def cmd_hooks(repo_fs, action):
     elif not isinstance(doc["hooks"], dict):
         raise RuntimeError("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping")
     hooks_node = doc["hooks"]
+
+    event_ops = {}
+    append_events = []
+    legacy_removed = 0
     for ev in list(hooks_node.keys()):
-        if isinstance(hooks_node[ev], dict):
-            hooks_node[ev] = coerce_hook_list(hooks_node[ev], str(ev))
+        ev_s = str(ev)
+        if ev_s in managed_by_ev or hooks_node[ev] is None:
+            continue
+        entries = coerce_hook_list(hooks_node[ev], ev_s)
+        kept = [e for e in entries if not is_sg_hook(e)]
+        ev_rem = len(entries) - len(kept)
+        if ev_rem > 0:
+            legacy_removed += ev_rem
+            if not kept:
+                del hooks_node[ev]
+                event_ops[ev_s] = ("delete", None)
+            else:
+                hooks_node[ev] = kept
+                event_ops[ev_s] = ("replace", kept)
+
     for ms in MANAGED_HOOKS:
         ev = ms["event"]
+        had_ev = ev in hooks_node
         kept = [e for e in coerce_hook_list(hooks_node.get(ev), ev) if not is_sg_hook(e)]
         kept.append(canonical_hook_entry(ms))
         hooks_node[ev] = kept
-    yaml_out = dump_yaml_doc(doc)
+        if had_ev:
+            event_ops[ev] = ("replace", kept)
+        else:
+            append_events.append((ev, kept))
+
+    yaml_out = apply_hooks_surgery(raw, doc, "on", event_ops, append_events) if exists else dump_yaml_doc(doc)
     new_bytes = yaml_out.encode("utf-8")
     modified = (old_bytes != new_bytes)
     if modified:
         write_utf8_lf(ext_path, yaml_out)
-    print(json.dumps(hooks_summary("on", True, modified, 0, doc), separators=(",", ":")))
+    print(json.dumps(hooks_summary("on", True, modified, legacy_removed, doc), separators=(",", ":")))
     return 0
 
 if __name__ == "__main__":
@@ -3677,11 +5143,93 @@ function isFile(p) {
   try { return Boolean(p) && fs.statSync(p).isFile(); } catch (_e) { return false; }
 }
 
+function cleanFullPosix(fullPath) {
+  const p = String(fullPath).replace(/\\/g, "/");
+  if (p === "/") return "/";
+  if (/^[A-Za-z]:\/$/.test(p)) return p;
+  return p.replace(/\/+$/, "");
+}
+
+function pathsEqual(a, b, isWin = (process.platform === "win32")) {
+  const ca = cleanFullPosix(a), cb = cleanFullPosix(b);
+  return isWin ? ca.toLowerCase() === cb.toLowerCase() : ca === cb;
+}
+
+function isStrictlyInside(child, parent, isWin = (process.platform === "win32")) {
+  const c = cleanFullPosix(child), p = cleanFullPosix(parent);
+  if (pathsEqual(c, p, isWin)) return false;
+  const pref = p.endsWith("/") ? p : (p + "/");
+  if (isWin) return c.length > pref.length && c.toLowerCase().startsWith(pref.toLowerCase());
+  return c.length > pref.length && c.startsWith(pref);
+}
+
+function getRelPath(childFull, repoFull, isWin = (process.platform === "win32")) {
+  const c = cleanFullPosix(childFull), r = cleanFullPosix(repoFull);
+  if (!isStrictlyInside(c, r, isWin)) return "";
+  const pref = r.endsWith("/") ? r : (r + "/");
+  return normPosix(c.slice(pref.length));
+}
+
+function resolveGraphPath(repoRoot = ".", graphPath = "", graphifyOut = undefined) {
+  const isWin = process.platform === "win32";
+  const rArg = (repoRoot && String(repoRoot).trim()) ? String(repoRoot).trim() : ".";
+  const repoFull = path.resolve(rArg);
+  const repoNorm = cleanFullPosix(repoFull);
+
+  if (graphPath && String(graphPath).trim()) {
+    const gpTrim = String(graphPath).trim();
+    let candFull;
+    if (path.isAbsolute(gpTrim)) {
+      candFull = path.resolve(gpTrim);
+    } else {
+      const repoCand = path.resolve(repoFull, gpTrim);
+      const cwdCand = path.resolve(gpTrim);
+      if (isFile(repoCand) || isDir(repoCand)) candFull = repoCand;
+      else if (isFile(cwdCand) || isDir(cwdCand)) candFull = cwdCand;
+      else candFull = repoCand;
+    }
+    const candNorm = cleanFullPosix(candFull);
+    if (pathsEqual(candNorm, repoNorm, isWin)) {
+      throw new Error(`INVALID_GRAPH_PATH: '--graph-path' cannot resolve to repository root (${candNorm})`);
+    }
+    if (gpTrim.endsWith("/") || gpTrim.endsWith("\\") || gpTrim === "." || gpTrim === ".." || isDir(candFull)) {
+      throw new Error(`INVALID_GRAPH_PATH: '--graph-path' must resolve to a file path, not a directory (${candNorm})`);
+    }
+    return candNorm;
+  }
+
+  const defaultFull = path.resolve(repoFull, "graphify-out", "graph.json");
+  const goVal = graphifyOut === undefined ? (process.env.GRAPHIFY_OUT || "") : String(graphifyOut || "");
+  if (goVal && goVal.trim()) {
+    const goTrim = goVal.trim();
+    const goFull = path.resolve(repoFull, goTrim);
+    const goNorm = cleanFullPosix(goFull);
+    if (isStrictlyInside(goNorm, repoNorm, isWin) && !isFile(goFull)) {
+      return cleanFullPosix(path.resolve(goFull, "graph.json"));
+    }
+  }
+  return cleanFullPosix(defaultFull);
+}
+
+function cmdResolvePath(repoFs, graphRaw, graphifyOutRaw) {
+  console.log(resolveGraphPath(repoFs || ".", graphRaw || "", graphifyOutRaw));
+  return 0;
+}
+
 function getGitDrift(repoRoot, graphFullPath, graphCommit) {
   const empty = { head_sha: null, graph_commit_reachable: false, stale_files: [] };
+  const isWin = process.platform === "win32";
+  let resolvedGraph;
+  if (graphFullPath && String(graphFullPath).trim()) {
+    const rHint = (repoRoot && String(repoRoot).trim()) ? repoRoot : ".";
+    resolvedGraph = resolveGraphPath(rHint, graphFullPath);
+  } else {
+    resolvedGraph = resolveGraphPath((repoRoot && String(repoRoot).trim()) ? repoRoot : ".");
+  }
+
   let resolved = repoRoot;
   if (!resolved || !String(resolved).trim()) {
-    const gp = path.dirname(path.resolve(graphFullPath));
+    const gp = path.dirname(path.resolve(resolvedGraph));
     resolved = path.basename(gp).toLowerCase() === "graphify-out" ? path.dirname(gp) : gp;
   }
   if (!isDir(resolved)) return empty;
@@ -3689,7 +5237,7 @@ function getGitDrift(repoRoot, graphFullPath, graphCommit) {
   if (inside.code !== 0 || !inside.lines.length || inside.lines[0].trim().toLowerCase() !== "true") return empty;
 
   const topRes = runGit(resolved, ["rev-parse", "--show-toplevel"]);
-  const repoTop = (topRes.code === 0 && topRes.lines.length && topRes.lines[0].trim()) ? topRes.lines[0].trim() : path.resolve(resolved);
+  const repoTop = (topRes.code === 0 && topRes.lines.length && topRes.lines[0].trim()) ? path.resolve(topRes.lines[0].trim()) : path.resolve(resolved);
   const headRes = runGit(repoTop, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   const headSha = (headRes.code === 0 && headRes.lines.length && headRes.lines[0].trim()) ? headRes.lines[0].trim() : null;
 
@@ -3699,14 +5247,14 @@ function getGitDrift(repoRoot, graphFullPath, graphCommit) {
     reachable = (catRes.code === 0);
   }
 
-  const repoPrefix = path.resolve(repoTop).replace(/\\/g, "/").replace(/\/+$/, "") + "/";
-  const gParent = path.dirname(path.resolve(graphFullPath)).replace(/\\/g, "/").replace(/\/+$/, "");
-  let graphRelParent = "";
-  if (gParent.length >= repoPrefix.length) {
-    const win = process.platform === "win32";
-    const a = win ? gParent.slice(0, repoPrefix.length).toLowerCase() : gParent.slice(0, repoPrefix.length);
-    const b = win ? repoPrefix.toLowerCase() : repoPrefix;
-    if (a === b) graphRelParent = normPosix(gParent.slice(repoPrefix.length));
+  const graphRelFile = getRelPath(resolvedGraph, repoTop, isWin);
+  let graphOutRelDir = "";
+  const envGo = process.env.GRAPHIFY_OUT || "";
+  if (envGo && envGo.trim()) {
+    const envGp = resolveGraphPath(repoTop, "", envGo);
+    const envParent = path.dirname(path.resolve(envGp));
+    const candOut = getRelPath(envParent, repoTop, isWin);
+    if (candOut && !pathsEqual(candOut, "graphify-out", isWin)) graphOutRelDir = candOut;
   }
 
   const raw = [];
@@ -3725,16 +5273,30 @@ function getGitDrift(repoRoot, graphFullPath, graphCommit) {
 
   const seen = new Set();
   const specArtRe = /^specs\/[^/]+\/(graph-context|impact-report)\.md$/;
+  const underDir = (relP, dirP) => {
+    if (isWin) {
+      const rl = relP.toLowerCase(), dl = dirP.toLowerCase();
+      return rl === dl || rl.startsWith(dl + "/");
+    }
+    return relP === dirP || relP.startsWith(dirP + "/");
+  };
+
   for (const rp of raw) {
     const rel = normPosix(rp);
     if (!rel) continue;
-    if (rel === "graphify-out" || rel.startsWith("graphify-out/")) continue;
-    if (graphRelParent && graphRelParent !== "." && (rel === graphRelParent || rel.startsWith(graphRelParent + "/"))) continue;
-    if (rel === ".specify" || rel.startsWith(".specify/")) continue;
+    if (underDir(rel, "graphify-out")) continue;
+    if (graphOutRelDir && underDir(rel, graphOutRelDir)) continue;
+    if (graphRelFile && pathsEqual(rel, graphRelFile, isWin)) continue;
+    if (underDir(rel, ".specify")) continue;
     if (specArtRe.test(rel)) continue;
     seen.add(rel);
   }
   return { head_sha: headSha, graph_commit_reachable: reachable, stale_files: Array.from(seen).sort(cmpOrd) };
+}
+
+function cmdGitDrift(repoFs, graphRaw, graphCommit) {
+  console.log(JSON.stringify(getGitDrift(repoFs, graphRaw, graphCommit)));
+  return 0;
 }
 
 function parseGraph(graphFullPath) {
@@ -3824,8 +5386,10 @@ function cmdResolveMode(featFs, explicitMode) {
 
 function cmdLocalScout(graphFs, graphDisp, repoFs, query, outFs, topLimitS, topic, bound) {
   const topLimit = (topLimitS && String(topLimitS).trim()) ? parseInt(topLimitS, 10) : 15;
-  const parsed = parseGraph(graphFs);
-  const drift = getGitDrift(repoFs, graphFs, parsed.graph_commit);
+  const rHint = (repoFs && String(repoFs).trim()) ? repoFs : ".";
+  const graphResolved = resolveGraphPath(rHint, graphFs);
+  const parsed = parseGraph(graphResolved);
+  const drift = getGitDrift(repoFs, graphResolved, parsed.graph_commit);
 
   const qTokens = [];
   if (query && query.trim()) {
@@ -3922,7 +5486,7 @@ function extractPaths(text, graphCodeFiles, repoFull) {
     const low = gf.toLowerCase();
     if (!graphCodeByLower.has(low)) graphCodeByLower.set(low, gf);
   }
-  const expandedText = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, " $1 $2 ");
+  const expandedText = text.replace(/\[((?:[^[\]]|\[[^[\]]*\])+)\]\(([^)]+)\)/g, " $1 $2 ");
   const rawTokens = [];
   let m;
   const btRe = /`([^`]+)`/g;
@@ -3932,7 +5496,8 @@ function extractPaths(text, graphCodeFiles, repoFull) {
   for (const tok of rawTokens) {
     let c = tok.trim().replace(/^[`'"([<{]+/, "");
     c = c.replace(/[`'".,;:)\]>}]+$/, "");
-    c = c.replace(/(:L?\d+(-L?\d+)?|#[^\s#]+)$/, "");
+    c = c.replace(/#[^\s#]+$/, "");
+    c = c.replace(/:L?\d+(?::\d+)?(?:-L?\d+(?::\d+)?)?$/, "");
     c = c.replace(/[`'".,;:)\]>}]+$/, "");
     if (!c || c.includes("://") || c.startsWith("/") || c.startsWith("-")) continue;
     if (/[*?"<>|\s]/.test(c)) continue;
@@ -3957,6 +5522,163 @@ function extractPaths(text, graphCodeFiles, repoFull) {
   return out;
 }
 
+const ROOT_WRAPPERS = new Set(["src", "lib", "pkg", "packages", "test", "tests", "__tests__", "spec"]);
+const TEST_LAYER_WRAPPERS = new Set(["unit", "integration", "e2e"]);
+const GENERIC_STEMS = new Set(["index", "app", "main", "init", "mod", "util", "utils"]);
+
+function getModuleSegs(normPath) {
+  const p = normPosix(normPath).toLowerCase();
+  if (!p) return [];
+  const parts = p.split("/");
+  if (parts.length <= 1) return [];
+  const dirs = parts.slice(0, -1);
+  let hadTest = false;
+  while (dirs.length && ROOT_WRAPPERS.has(dirs[0])) {
+    if (TEST_DIRS.has(dirs[0])) hadTest = true;
+    dirs.shift();
+  }
+  if (hadTest) {
+    while (dirs.length && TEST_LAYER_WRAPPERS.has(dirs[0])) dirs.shift();
+  }
+  return dirs;
+}
+
+function moduleSegsConflict(targetSegs, candSegs) {
+  if (!targetSegs.length || !candSegs.length) return false;
+  if (candSegs.length <= targetSegs.length) {
+    const off = targetSegs.length - candSegs.length;
+    for (let i = 0; i < candSegs.length; i++) if (targetSegs[off + i] !== candSegs[i]) return true;
+    return false;
+  }
+  const off2 = candSegs.length - targetSegs.length;
+  for (let i = 0; i < targetSegs.length; i++) if (candSegs[off2 + i] !== targetSegs[i]) return true;
+  return false;
+}
+
+function extractLinePathTokens(normText) {
+  if (!normText || !normText.trim()) return [];
+  const expanded = normText.replace(/\[((?:[^[\]]|\[[^[\]]*\])+)\]\(([^)]+)\)/g, " $1 $2 ");
+  const rawTokens = [];
+  let m;
+  const btRe = /`([^`]+)`/g;
+  while ((m = btRe.exec(expanded)) !== null) rawTokens.push(m[1]);
+  for (const w of expanded.split(/\s+/)) if (w) rawTokens.push(w);
+  const out = [], seen = new Set();
+  for (const tok of rawTokens) {
+    let c = tok.trim().replace(/^[`'"([<{]+/, "");
+    c = c.replace(/[`'".,;:)\]>}]+$/, "");
+    c = c.replace(/#[^\s#]+$/, "");
+    c = c.replace(/:L?\d+(?::\d+)?(?:-L?\d+(?::\d+)?)?$/, "");
+    c = c.replace(/[`'".,;:)\]>}]+$/, "");
+    if (!c || c.includes("://") || c.startsWith("/") || c.startsWith("-")) continue;
+    if (/[*?"<>|\s]/.test(c)) continue;
+    const norm = normPosix(c).toLowerCase();
+    if (!norm || norm === "." || norm === ".." || norm.startsWith("../")) continue;
+    if (norm === ".specify" || norm.startsWith(".specify/")) continue;
+    if (norm === "specs" || norm.startsWith("specs/")) continue;
+    if (norm === "graphify-out" || norm.startsWith("graphify-out/")) continue;
+    if (/^[vV]?\d+(\.\d+)+$/.test(norm) || hasDocExt(norm)) continue;
+    if ((norm.includes("/") || hasCodeExt(norm) || isTestFile(norm)) && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+function stripNegatedTests(normText) {
+  if (!normText) return "";
+  const s = normText.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
+  return s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?)\s+(?:unit\s+|integration\s+|e2e\s+|automated\s+)?tests?\b/gi, "");
+}
+
+function testFileMatchesTarget(testPath, targetPath) {
+  const tLow = normPosix(targetPath).toLowerCase();
+  const cLow = normPosix(testPath).toLowerCase();
+  if (!tLow || !cLow || hasDocExt(cLow)) return false;
+  const stem = path.parse(tLow.split("/").pop()).name;
+  if (!stem) return false;
+  if (moduleSegsConflict(getModuleSegs(tLow), getModuleSegs(cLow))) return false;
+  const esc = escRe(stem);
+  const cParts = cLow.split("/");
+  const cBase = cParts[cParts.length - 1];
+  if (new RegExp(`^(?:test_${esc}|${esc}_test|${esc}\\.test|${esc}\\.spec|${esc}_spec|${esc}\\.tests|verify[_-]${esc})(?:\\.[a-z0-9_]+)?$`).test(cBase)) {
+    return true;
+  }
+  if (cParts.length > 1 && cParts.slice(0, -1).some((seg) => TEST_DIRS.has(seg))) {
+    if (new RegExp(`^${esc}\\.[a-z0-9_]+$`).test(cBase)) return true;
+  }
+  return false;
+}
+
+function openTaskCoversMissingTest(normLine, sourceRef, targetFile) {
+  const tLow = normPosix(targetFile).toLowerCase();
+  if (!tLow) return false;
+  const sLow = (sourceRef && sourceRef.trim()) ? sourceRef.replace(/\\/g, "/").toLowerCase() : `impact:test:${tLow}`;
+  if (sLow && normLine.includes(sLow)) return true;
+  const ntClean = stripNegatedTests(normLine);
+  const tEsc = escRe(tLow);
+  const hasIntent = /\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b/i.test(ntClean);
+  if (hasIntent && new RegExp(`(?<![a-z0-9_./-])${tEsc}(?![a-z0-9_./-])`).test(ntClean)) return true;
+  const stem = path.parse(tLow.split("/").pop()).name;
+  if (!stem) return false;
+  const stemEsc = escRe(stem);
+  const tSegs = getModuleSegs(tLow);
+  const linePaths = extractLinePathTokens(ntClean);
+  let matched = linePaths.some((lp) => testFileMatchesTarget(lp, tLow));
+  if (!matched) {
+    if (new RegExp(`(?:^|[\\s\`'"(\\[{/])(?:test_${stemEsc}|${stemEsc}_test|${stemEsc}\\.test|${stemEsc}\\.spec|${stemEsc}_spec|${stemEsc}\\.tests)(?=$|[\\s\`'")\\]},.;:])`).test(ntClean)) {
+      matched = true;
+    }
+  }
+  if (!matched) return false;
+  if (tSegs.length) {
+    const testPat = new RegExp(`^(?:test_${stemEsc}|${stemEsc}_test|${stemEsc}\\.test|${stemEsc}\\.spec|${stemEsc}_spec|${stemEsc}\\.tests|verify[_-]${stemEsc})(?:\\.[a-z0-9_]+)?$`);
+    for (const lp of linePaths) {
+      const lpBase = lp.split("/").pop();
+      const lpStem = path.parse(lpBase).name;
+      if ((lpStem === stem || testPat.test(lpBase)) && moduleSegsConflict(tSegs, getModuleSegs(lp))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function openTaskCoversCaller(normLine, sourceRef, callerFile, targetFile) {
+  const sLow = (sourceRef && sourceRef.trim()) ? sourceRef.replace(/\\/g, "/").toLowerCase() : "";
+  const cLow = normPosix(callerFile).toLowerCase();
+  const tLow = normPosix(targetFile).toLowerCase();
+  if (sLow && normLine.includes(sLow)) return true;
+  if (!cLow) return false;
+  const cEsc = escRe(cLow);
+  if (new RegExp(`\\bimpact:\\s*${cEsc}(?![a-z0-9_./-])`).test(normLine)) return true;
+  if (!new RegExp(`(?<![a-z0-9_./-])${cEsc}(?![a-z0-9_./-])`).test(normLine)) return false;
+  if (tLow && new RegExp(`(?<![a-z0-9_./-])${escRe(tLow)}(?![a-z0-9_./-])`).test(normLine)) return true;
+  const linePaths = extractLinePathTokens(normLine);
+  const otherTargets = linePaths.filter((lp) => lp !== cLow && !isTestFile(lp));
+  const stem = tLow ? path.parse(tLow.split("/").pop()).name : "";
+  if (stem.length >= 3 && !GENERIC_STEMS.has(stem)) {
+    const ntNoCaller = normLine.replace(new RegExp(`(?<![a-z0-9_./-])${cEsc}(?![a-z0-9_./-])`, "g"), "");
+    if (new RegExp(`(?<![a-z0-9_])${escRe(stem)}(?![a-z0-9_])`).test(ntNoCaller)) {
+      const tSegs = getModuleSegs(tLow);
+      let hasConflict = false;
+      for (const op of otherTargets) {
+        const opStem = path.parse(op.split("/").pop()).name;
+        if (opStem === stem && op !== tLow && moduleSegsConflict(tSegs, getModuleSegs(op))) {
+          hasConflict = true;
+          break;
+        }
+      }
+      if (!hasConflict) return true;
+    }
+  }
+  if (/\b(?:callers?|impacted|impact|compatib(?:le|ility)|contracts?|signatures?|refactors?|refactoring|call[- ]?sites?|consumers?|dependents?|breaking\s+changes?)\b/i.test(normLine)) {
+    if (!otherTargets.length || (tLow && otherTargets.includes(tLow))) return true;
+  }
+  return false;
+}
+
 function parseTargetArg(raw) {
   if (!raw || !raw.trim()) return [];
   const s = raw.trim();
@@ -3968,13 +5690,15 @@ function parseTargetArg(raw) {
 }
 
 function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs, outFs) {
-  const parsed = parseGraph(graphFs);
-  let repoFull = repoFs;
-  if (!repoFull || !repoFull.trim()) {
-    const gp = path.dirname(path.resolve(graphFs));
+  const rHint = (repoFs && String(repoFs).trim()) ? repoFs : ".";
+  const graphResolved = resolveGraphPath(rHint, graphFs);
+  const parsed = parseGraph(graphResolved);
+  let repoFull = (repoFs && String(repoFs).trim()) ? path.resolve(repoFs) : "";
+  if (!repoFull) {
+    const gp = path.dirname(path.resolve(graphResolved));
     repoFull = path.basename(gp).toLowerCase() === "graphify-out" ? path.dirname(gp) : gp;
   }
-  const drift = getGitDrift(repoFull, graphFs, parsed.graph_commit);
+  const drift = getGitDrift(repoFull, graphResolved, parsed.graph_commit);
   const graphCodeFiles = new Set(parsed.code_nodes.map((cn) => cn.source_file));
   const graphCodeByLower = new Map();
   for (const gf of graphCodeFiles) {
@@ -3982,20 +5706,23 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
     if (!graphCodeByLower.has(low)) graphCodeByLower.set(low, gf);
   }
 
-  const parsedTasks = [], allTaskFiles = new Set(), openTaskFiles = new Set();
+  const parsedTasks = [], allTaskFiles = new Set(), openTaskFiles = new Set(), openTaskLines = [];
   if (tasksFs && tasksFs.trim() && isFile(tasksFs)) {
     let curPhase = "Phase 1 (Unphased)";
     for (const ln of readUtf8(tasksFs).split(/\r?\n/)) {
       if (/^##+\s+Phase\b/i.test(ln)) { curPhase = ln.replace(/^#+\s*/, "").trim(); continue; }
-      const tm = ln.match(/^\s*-\s*\[([ xX])\]\s+(T(\d+))\b(.*)$/);
-      if (tm) {
-        const isOpen = tm[1] === " ", tid = tm[2], tnum = parseInt(tm[3], 10), rest = tm[4];
-        const isPar = /(^|\s)\[P\](\s|$)/.test(rest);
-        const tfiles = extractPaths(rest, graphCodeFiles, repoFull);
+      const cm = ln.match(/^\s*-\s*\[([ xX])\]\s+(.*)$/);
+      if (cm) {
+        const isOpen = cm[1] === " ", body = cm[2];
+        const tfiles = extractPaths(body, graphCodeFiles, repoFull);
         for (const tf of tfiles) { allTaskFiles.add(tf); if (isOpen) openTaskFiles.add(tf); }
-        parsedTasks.push({ id: tid, num: tnum, is_open: isOpen, is_parallel: isPar, phase: curPhase, files: tfiles });
-      } else {
-        for (const lf of extractPaths(ln, graphCodeFiles, repoFull)) allTaskFiles.add(lf);
+        if (isOpen) openTaskLines.push(ln.replace(/\\/g, "/").toLowerCase());
+        const idm = body.match(/^(?:\[[^\]]+\]\s*)*(T(\d+))\b/);
+        if (idm) {
+          const tid = idm[1], tnum = parseInt(idm[2], 10);
+          const isPar = /(?:^|[\s\]])\[P\](?=$|[\s\[])/.test(body);
+          parsedTasks.push({ id: tid, num: tnum, is_open: isOpen, is_parallel: isPar, phase: curPhase, files: tfiles });
+        }
       }
     }
   }
@@ -4055,21 +5782,11 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
   linkedRows.sort((a, b) => cmpOrd(a.target_file, b.target_file) || cmpOrd(a.test_file, b.test_file) || cmpOrd(a.test_symbol, b.test_symbol) || cmpOrd(a.relation, b.relation));
 
   const covered = new Set(linkedRows.map((lr) => lr.target_file));
-  const taskTests = Array.from(allTaskFiles).filter(isTestFile);
   const missingRows = [];
   for (const tf of targetArr) {
     if (isTestFile(tf) || covered.has(tf)) continue;
-    const stem = path.parse(tf.split("/").pop()).name.toLowerCase();
-    let paired = false;
-    if (stem) {
-      const esc = escRe(stem);
-      const stemPat = stem.length >= 2
-        ? new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`)
-        : new RegExp(`(?:^|[^a-z0-9_])(test_${esc}|${esc}_test|${esc}\\.test|${esc}\\.tests|${esc}\\.spec|${esc}_spec|verify_${esc}|verify-${esc})\\.`);
-      paired = taskTests.some((tt) => stemPat.test(tt.split("/").pop().toLowerCase()));
-    }
-    if (paired) continue;
-    missingRows.push({ target_file: tf, reason: "No linked automated test edge in graph.json or paired test task in tasks.md" });
+    if (openTaskLines.some((ol) => openTaskCoversMissingTest(ol, `impact:test:${tf}`, tf))) continue;
+    missingRows.push({ target_file: tf, reason: "No linked automated test edge in graph.json or paired open test task in tasks.md" });
   }
 
   const openPar = parsedTasks.filter((t) => t.is_open && t.is_parallel).sort((a, b) => (a.num - b.num) || cmpOrd(a.id, b.id));
@@ -4177,7 +5894,7 @@ function cmdApplyTasks(tasksFs, tasksDisp, findingsJson, applyFlag) {
     while ((tm = tRe.exec(ln)) !== null) maxTnum = Math.max(maxTnum, parseInt(tm[1], 10));
     const om = ln.match(/^\s*-\s*\[\s*\]\s+(.*)$/);
     if (om) {
-      const tm0 = om[1].match(/^(T\d+)\b/);
+      const tm0 = om[1].match(/^(?:\[[^\]]+\]\s*)*(T\d+)\b/);
       openTasks.push({ id: tm0 ? tm0[1] : "", norm: ln.replace(/\\/g, "/").toLowerCase() });
     }
   }
@@ -4208,25 +5925,14 @@ function cmdApplyTasks(tasksFs, tasksDisp, findingsJson, applyFlag) {
     if (seenFk.has(fk)) continue;
     seenFk.add(fk);
 
-    const sLow = sref.replace(/\\/g, "/").toLowerCase(), cLow = cfile.toLowerCase(), tLow = tfile.toLowerCase();
-    const stem = tLow ? path.parse(tLow.split("/").pop()).name : "";
-    const esc = stem ? escRe(stem) : "";
-    const stemRe = stem.length >= 2
-      ? new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`)
-      : (stem.length === 1 ? new RegExp(`(?:^|[^a-z0-9_])(test_${esc}|${esc}_test|${esc}\\.test|${esc}\\.tests|${esc}\\.spec|${esc}_spec|verify_${esc}|verify-${esc})\\.`) : null);
+    const sLow = sref.replace(/\\/g, "/").toLowerCase();
     let covered = false;
     for (const ot of openTasks) {
       const nt = ot.norm;
       let hit = false;
-      if (sLow && nt.includes(sLow)) hit = true;
-      else if (cat === "unaddressed_caller" && cLow && nt.includes(cLow)) hit = true;
-      else if (cat === "missing_test") {
-        const ntIntent = nt.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
-        if (/\b(tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(test|spec)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(ps1|sh|py)\b/.test(ntIntent)) {
-          if (tLow && ntIntent.includes(tLow)) hit = true;
-          else if (stemRe && stemRe.test(ntIntent)) hit = true;
-        }
-      }
+      if (cat === "unaddressed_caller") hit = openTaskCoversCaller(nt, sref, cfile, tfile);
+      else if (cat === "missing_test") hit = openTaskCoversMissingTest(nt, sref, tfile);
+      else if (sLow && nt.includes(sLow)) hit = true;
       if (hit) { covered = true; if (ot.id) covIds.add(ot.id); }
     }
     if (covered) skipped++;
@@ -4263,13 +5969,13 @@ function cmdApplyTasks(tasksFs, tasksDisp, findingsJson, applyFlag) {
 
 const MANAGED_HOOKS = [
   {
-    event: "after_clarify",
+    event: "before_plan",
     mode: "scout",
     prompt: "Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan",
     description: "SpecKit Graph scout (graph-context.md)",
   },
   {
-    event: "before_analyze",
+    event: "after_tasks",
     mode: "impact",
     prompt: "Audit blast radius, missing tests, and [P] wave collisions into impact-report.md (tasks.md read-only)",
     description: "SpecKit Graph impact (impact-report.md)",
@@ -4416,8 +6122,7 @@ function yamlSplitFlow(inner, lineNo) {
   }
   if (inS || inD || depth !== 0) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed flow collection at line ${lineNo}`);
   const tail = inner.slice(start).trim();
-  if (!tail) throw new Error(`INVALID_EXTENSIONS_YAML: Trailing comma in flow collection at line ${lineNo}`);
-  parts.push(tail);
+  if (tail) parts.push(tail);
   return parts;
 }
 
@@ -4452,9 +6157,10 @@ function yamlParseInline(text, lineNo) {
     return m;
   }
   if (s[0] === "]" || s[0] === "}" || s[0] === ",") throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected token '${s}' at line ${lineNo}`);
-  if (s === "null" || s === "Null" || s === "NULL" || s === "~") return null;
-  if (s === "true" || s === "True" || s === "TRUE") return true;
-  if (s === "false" || s === "False" || s === "FALSE") return false;
+  const sLow = s.toLowerCase();
+  if (sLow === "null" || s === "~") return null;
+  if (sLow === "true" || sLow === "yes" || sLow === "on") return true;
+  if (sLow === "false" || sLow === "no" || sLow === "off") return false;
   if (/^-?\d+$/.test(s)) return parseInt(s, 10);
   if (/^-?\d+\.\d+$/.test(s)) return parseFloat(s);
   return s;
@@ -4560,14 +6266,94 @@ function yamlParseSeq(tokens, idx, seqIndent) {
   return { value: arr, nextIdx: idx };
 }
 
-function parseYamlDoc(text) {
+function yamlStripComment(raw, lineNo) {
+  let inS = false, inD = false, esc = false, cut = raw.length;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (inD) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inD = false;
+      continue;
+    }
+    if (inS) {
+      if (c === "'") {
+        if (i + 1 < raw.length && raw[i + 1] === "'") { i++; continue; }
+        inS = false;
+      }
+      continue;
+    }
+    const atB = i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t" || raw[i - 1] === ":" || raw[i - 1] === "[" || raw[i - 1] === "{" || raw[i - 1] === ",";
+    if (c === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t")) { cut = i; break; }
+    if (c === '"' && atB) inD = true;
+    else if (c === "'" && atB) inS = true;
+  }
+  if (inS || inD || esc) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed quoted string at line ${lineNo}`);
+  return { content: raw.slice(0, cut).replace(/\s+$/, ""), comment: cut < raw.length ? raw.slice(cut) : "" };
+}
+
+function yamlQuoteDouble(val) {
+  const esc = String(val).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
+  return `"${esc}"`;
+}
+
+function yamlMatchBlockHdr(s) {
+  const m = s.match(/^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$/);
+  if (!m) return null;
+  const style = m[1];
+  const chomp = m[2] || m[5] || "";
+  const expS = m[3] || m[4] || "";
+  return { style, chomp, expInd: expS ? parseInt(expS, 10) : 0 };
+}
+
+function yamlFlowDepth(text, lineNo, startDepth = 0) {
+  let inS = false, inD = false, esc = false, depth = startDepth;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inD) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inD = false;
+      continue;
+    }
+    if (inS) {
+      if (c === "'") {
+        if (i + 1 < text.length && text[i + 1] === "'") { i++; continue; }
+        inS = false;
+      }
+      continue;
+    }
+    const atB = i === 0 || text[i - 1] === " " || text[i - 1] === "\t" || text[i - 1] === ":" || text[i - 1] === "[" || text[i - 1] === "{" || text[i - 1] === ",";
+    if (c === '"' && atB) inD = true;
+    else if (c === "'" && atB) inS = true;
+    else if (c === "[" || c === "{") depth++;
+    else if (c === "]" || c === "}") {
+      depth--;
+      if (depth < 0) throw new Error(`INVALID_EXTENSIONS_YAML: Unmatched closing bracket in flow collection at line ${lineNo}`);
+    }
+  }
+  return depth;
+}
+
+function yamlSplitOrigLines(text) {
   const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  const lines = clean.split(/\r?\n/);
+  let norm = clean.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!norm) return [];
+  if (norm.endsWith("\n")) norm = norm.slice(0, -1);
+  if (!norm) return [""];
+  return norm.split("\n");
+}
+
+function yamlTokenize(text) {
+  const origLines = yamlSplitOrigLines(text);
   const tokens = [];
-  for (let lnIdx = 0; lnIdx < lines.length; lnIdx++) {
+  let docEndIdx = -1;
+  let lnIdx = 0;
+  const nLines = origLines.length;
+  while (lnIdx < nLines) {
     const lineNo = lnIdx + 1;
-    const line = lines[lnIdx];
-    if (!line.trim()) continue;
+    const line = origLines[lnIdx];
+    if (!line.trim()) { lnIdx++; continue; }
     let indent = 0;
     while (indent < line.length) {
       const ch = line[indent];
@@ -4576,32 +6362,171 @@ function parseYamlDoc(text) {
       else break;
     }
     const raw = line.slice(indent);
-    if (!raw.trim() || raw.startsWith("#")) continue;
-    let inS = false, inD = false, esc = false, cut = raw.length;
-    for (let i = 0; i < raw.length; i++) {
-      const c = raw[i];
-      if (inD) {
-        if (esc) esc = false;
-        else if (c === "\\") esc = true;
-        else if (c === '"') inD = false;
-        continue;
-      }
-      if (inS) {
-        if (c === "'") {
-          if (i + 1 < raw.length && raw[i + 1] === "'") { i++; continue; }
-          inS = false;
-        }
-        continue;
-      }
-      const atB = i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t" || raw[i - 1] === ":" || raw[i - 1] === "[" || raw[i - 1] === "{" || raw[i - 1] === ",";
-      if (c === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t")) { cut = i; break; }
-      if (c === '"' && atB) inD = true;
-      else if (c === "'" && atB) inS = true;
+    if (!raw.trim() || raw.startsWith("#")) { lnIdx++; continue; }
+    let { content } = yamlStripComment(raw, lineNo);
+    if (!content) { lnIdx++; continue; }
+
+    if (indent === 0 && content === "---") {
+      if (tokens.length === 0) { lnIdx++; continue; }
+      throw new Error(`INVALID_EXTENSIONS_YAML: Multi-document YAML streams are not supported at line ${lineNo}`);
     }
-    if (inS || inD || esc) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed quoted string at line ${lineNo}`);
-    const content = raw.slice(0, cut).replace(/\s+$/, "");
-    if (content) tokens.push({ lineNo, indent, content });
+    if (indent === 0 && content === "...") {
+      docEndIdx = lnIdx;
+      for (let tIdx = lnIdx + 1; tIdx < nLines; tIdx++) {
+        const tl = origLines[tIdx];
+        if (!tl.trim() || tl.replace(/^ +/, "").startsWith("#")) continue;
+        throw new Error(`INVALID_EXTENSIONS_YAML: Unexpected content after document end marker '...' at line ${tIdx + 1}`);
+      }
+      break;
+    }
+
+    let hdr = null, parentIndent = indent, blockPrefix = "";
+    if (yamlIsSeq(content)) {
+      const afterD = content.slice(1);
+      const restD = afterD.replace(/^ +/, "");
+      const itemInd = indent + 1 + (afterD.length - restD.length);
+      hdr = yamlMatchBlockHdr(restD);
+      if (hdr) {
+        parentIndent = indent;
+        blockPrefix = content.slice(0, content.length - restD.length);
+      } else {
+        const cposD = yamlFindColon(restD);
+        if (cposD >= 0) {
+          const vRestD = restD.slice(cposD + 1).trim();
+          hdr = yamlMatchBlockHdr(vRestD);
+          if (hdr) {
+            parentIndent = itemInd;
+            blockPrefix = content.slice(0, 1 + (afterD.length - restD.length) + cposD + 1) + " ";
+          }
+        }
+      }
+    } else {
+      const cposM = yamlFindColon(content);
+      if (cposM >= 0) {
+        const vRestM = content.slice(cposM + 1).trim();
+        hdr = yamlMatchBlockHdr(vRestM);
+        if (hdr) {
+          parentIndent = indent;
+          blockPrefix = content.slice(0, cposM + 1) + " ";
+        }
+      }
+    }
+
+    if (hdr) {
+      let blockIndent = hdr.expInd > 0 ? (parentIndent + hdr.expInd) : -1;
+      const rawBlock = [];
+      let lastNonBlankLn = lineNo;
+      let j = lnIdx + 1;
+      while (j < nLines) {
+        const bl = origLines[j];
+        if (!bl.trim()) { rawBlock.push({ text: bl, blank: true }); j++; continue; }
+        let sp = 0;
+        while (sp < bl.length && bl[sp] === " ") sp++;
+        if (sp < bl.length && bl[sp] === "\t") {
+          if ((blockIndent < 0 && sp <= parentIndent) || (blockIndent > 0 && sp < blockIndent)) {
+            throw new Error(`INVALID_EXTENSIONS_YAML: Tab indentation at line ${j + 1}`);
+          }
+        }
+        if (sp <= parentIndent) break;
+        if (blockIndent < 0) blockIndent = sp;
+        else if (sp < blockIndent) throw new Error(`INVALID_EXTENSIONS_YAML: Invalid block scalar indentation at line ${j + 1}`);
+        rawBlock.push({ text: bl, blank: false });
+        lastNonBlankLn = j + 1;
+        j++;
+      }
+      const effInd = blockIndent > 0 ? blockIndent : (parentIndent + 1);
+      const normBlock = rawBlock.map((rb) => rb.blank ? (rb.text.length > effInd ? rb.text.slice(effInd) : "") : rb.text.slice(effInd));
+      let trailingEmpty = 0;
+      while (normBlock.length && normBlock[normBlock.length - 1] === "") { normBlock.pop(); trailingEmpty++; }
+      let scalarVal = "";
+      if (!normBlock.length) {
+        if (hdr.chomp === "+" && trailingEmpty > 0) scalarVal = "\n".repeat(trailingEmpty);
+      } else {
+        if (hdr.style === "|") {
+          scalarVal = normBlock.join("\n");
+        } else {
+          const partsF = [];
+          for (let fi = 0; fi < normBlock.length; fi++) {
+            const cl = normBlock[fi];
+            if (fi === 0) { partsF.push(cl); continue; }
+            const prev = normBlock[fi - 1];
+            const prevMore = prev.length > 0 && (prev[0] === " " || prev[0] === "\t");
+            const curMore = cl.length > 0 && (cl[0] === " " || cl[0] === "\t");
+            if (cl === "") partsF.push(prevMore ? "\n\n" : "\n");
+            else if (prev === "") partsF.push(curMore ? ("\n" + cl) : cl);
+            else if (prevMore || curMore) partsF.push("\n" + cl);
+            else partsF.push(" " + cl);
+          }
+          scalarVal = partsF.join("");
+        }
+        if (hdr.chomp === "-") { /* strip */ }
+        else if (hdr.chomp === "+") scalarVal += "\n".repeat(1 + trailingEmpty);
+        else scalarVal += "\n";
+      }
+      tokens.push({ lineNo, endLineNo: lastNonBlankLn, indent, content: blockPrefix + yamlQuoteDouble(scalarVal) });
+      lnIdx = j;
+      continue;
+    }
+
+    let flowPart = "";
+    if (content.startsWith("[") || content.startsWith("{")) {
+      flowPart = content;
+    } else if (yamlIsSeq(content)) {
+      const afterF = content.slice(1).replace(/^ +/, "");
+      const cposF = yamlFindColon(afterF);
+      if (cposF >= 0) {
+        const vf = afterF.slice(cposF + 1).trim();
+        if (vf.startsWith("[") || vf.startsWith("{")) flowPart = vf;
+      } else if (afterF.startsWith("[") || afterF.startsWith("{")) {
+        flowPart = afterF;
+      }
+    } else {
+      const cposF2 = yamlFindColon(content);
+      if (cposF2 >= 0) {
+        const vf2 = content.slice(cposF2 + 1).trim();
+        if (vf2.startsWith("[") || vf2.startsWith("{")) flowPart = vf2;
+      }
+    }
+
+    if (flowPart) {
+      let depth = yamlFlowDepth(flowPart, lineNo, 0);
+      if (depth > 0) {
+        let endLineNo = lineNo;
+        let j = lnIdx + 1;
+        while (depth > 0) {
+          if (j >= nLines) throw new Error(`INVALID_EXTENSIONS_YAML: Unclosed flow collection at line ${lineNo}`);
+          const nl = origLines[j];
+          const nLn = j + 1;
+          let nInd = 0;
+          while (nInd < nl.length) {
+            if (nl[nInd] === " ") nInd++;
+            else if (nl[nInd] === "\t") throw new Error(`INVALID_EXTENSIONS_YAML: Tab indentation at line ${nLn}`);
+            else break;
+          }
+          const nRaw = nl.slice(nInd);
+          if (!nRaw.trim() || nRaw.startsWith("#")) { j++; continue; }
+          const nPiece = yamlStripComment(nRaw, nLn).content.trim();
+          if (nPiece) {
+            content = content + " " + nPiece;
+            depth = yamlFlowDepth(nPiece, nLn, depth);
+            endLineNo = nLn;
+          }
+          j++;
+        }
+        tokens.push({ lineNo, endLineNo, indent, content });
+        lnIdx = j;
+        continue;
+      }
+    }
+
+    tokens.push({ lineNo, endLineNo: lineNo, indent, content });
+    lnIdx++;
   }
+  return { origLines, tokens, docEndIdx };
+}
+
+function parseYamlDoc(text) {
+  const { tokens } = yamlTokenize(text);
   if (!tokens.length) return new Map();
   if (tokens.length === 1 && tokens[0].content.startsWith("{")) {
     const val = yamlParseInline(tokens[0].content, tokens[0].lineNo);
@@ -4698,6 +6623,13 @@ function coerceHookList(val, evName) {
   throw new Error(`INVALID_EXTENSIONS_YAML: 'hooks.${evName}' must be a list or mapping`);
 }
 
+function coerceHookBool(val, defVal = true) {
+  if (val === null || val === undefined) return defVal;
+  if (typeof val === "boolean") return val;
+  const low = String(val).trim().toLowerCase();
+  return low === "true" || low === "yes" || low === "on";
+}
+
 function hooksSummary(action, fileExists, modified, removedCount, doc) {
   const hooksNode = isYamlMap(doc) && doc.has("hooks") ? doc.get("hooks") : null;
   if (hooksNode !== null && hooksNode !== undefined && !isYamlMap(hooksNode)) {
@@ -4731,10 +6663,8 @@ function hooksSummary(action, fileExists, modified, removedCount, doc) {
       managedOut[ev] = { present: false, mode, enabled: null, optional: null, condition: null, effective_status: "missing" };
     } else {
       const e = sgByEv.get(ev);
-      const enRaw = e.has("enabled") ? e.get("enabled") : undefined;
-      const enabledV = (en_null(enRaw)) ? true : (typeof enRaw === "boolean" ? enRaw : String(enRaw).trim().toLowerCase() !== "false");
-      const opRaw = e.has("optional") ? e.get("optional") : undefined;
-      const optionalV = (en_null(opRaw)) ? true : (typeof opRaw === "boolean" ? opRaw : String(opRaw).trim().toLowerCase() !== "false");
+      const enabledV = coerceHookBool(e.has("enabled") ? e.get("enabled") : undefined, true);
+      const optionalV = coerceHookBool(e.has("optional") ? e.get("optional") : undefined, true);
       const condRaw = e.has("condition") ? e.get("condition") : null;
       const condV = (condRaw === null || condRaw === undefined) ? null : String(condRaw);
       let eff = "active";
@@ -4745,7 +6675,7 @@ function hooksSummary(action, fileExists, modified, removedCount, doc) {
     }
   }
   let overall = "partial";
-  if (activeC === MANAGED_HOOKS.length) overall = "on";
+  if (activeC === MANAGED_HOOKS.length && otherSgCount === 0) overall = "on";
   else if (missingC === MANAGED_HOOKS.length && otherSgCount === 0) overall = "off";
   return {
     action,
@@ -4759,8 +6689,117 @@ function hooksSummary(action, fileExists, modified, removedCount, doc) {
   };
 }
 
-function en_null(v) {
-  return v === null || v === undefined;
+function fmtYamlEventBlock(evKey, entries, evIndent) {
+  const pad = " ".repeat(evIndent);
+  const ks = yamlFmtScalar(String(evKey));
+  if (!entries || !entries.length) return [`${pad}${ks}: []`];
+  return [`${pad}${ks}:`, ...yamlDumpLines(entries, evIndent + 2)];
+}
+
+function isGapLineAtOrBefore(line, maxIndent) {
+  if (!line.trim()) return true;
+  let sp = 0;
+  while (sp < line.length && line[sp] === " ") sp++;
+  return sp <= maxIndent && sp < line.length && line[sp] === "#";
+}
+
+function applyHooksSurgery(rawText, doc, mode, eventOps, appendEvents) {
+  const { origLines, tokens, docEndIdx } = yamlTokenize(rawText);
+  if (tokens.length === 1 && tokens[0].content.startsWith("{")) return dumpYamlDoc(doc);
+  const rootIndent = tokens.length ? tokens[0].indent : 0;
+  const rootPad = " ".repeat(rootIndent);
+
+  let htIdx = -1;
+  for (let ti = 0; ti < tokens.length; ti++) {
+    const tok = tokens[ti];
+    if (tok.indent !== rootIndent || yamlIsSeq(tok.content)) continue;
+    const cp = yamlFindColon(tok.content);
+    if (cp >= 0 && yamlParseKey(tok.content.slice(0, cp), tok.lineNo) === "hooks") { htIdx = ti; break; }
+  }
+
+  if (htIdx < 0) {
+    if (mode === "off") return origLines.join("\n") + "\n";
+    const ins = [`${rootPad}hooks:`];
+    for (const ae of appendEvents) ins.push(...fmtYamlEventBlock(ae.event, ae.entries, rootIndent + 2));
+    const insertAt = docEndIdx >= 0 ? docEndIdx : origLines.length;
+    const out = [...origLines.slice(0, insertAt), ...ins, ...origLines.slice(insertAt)];
+    return out.join("\n") + "\n";
+  }
+
+  let nextTopIdx = -1;
+  for (let ti = htIdx + 1; ti < tokens.length; ti++) {
+    if (tokens[ti].indent <= rootIndent) { nextTopIdx = ti; break; }
+  }
+  const lastHooksTokIdx = nextTopIdx >= 0 ? (nextTopIdx - 1) : (tokens.length - 1);
+  const hooksLineIdx = tokens[htIdx].lineNo - 1;
+  const lastHooksContentEnd = tokens[lastHooksTokIdx].endLineNo;
+  let hooksEndIdx = nextTopIdx >= 0 ? (tokens[nextTopIdx].lineNo - 1) : (docEndIdx >= 0 ? docEndIdx : origLines.length);
+  while (hooksEndIdx > lastHooksContentEnd && isGapLineAtOrBefore(origLines[hooksEndIdx - 1], rootIndent)) {
+    hooksEndIdx--;
+  }
+
+  const hooksMap = isYamlMap(doc) && doc.has("hooks") ? doc.get("hooks") : null;
+  const newHooks = [];
+  const hdrComment = yamlStripComment(origLines[hooksLineIdx].slice(rootIndent), hooksLineIdx + 1).comment;
+  const hdrSuffix = hdrComment ? (" " + hdrComment) : "";
+
+  if (htIdx === lastHooksTokIdx) {
+    if (!hooksMap || hooksMap.size === 0) {
+      newHooks.push(`${rootPad}hooks: {}${hdrSuffix}`);
+    } else {
+      newHooks.push(`${rootPad}hooks:${hdrSuffix}`);
+      newHooks.push(...yamlDumpLines(hooksMap, rootIndent + 2));
+    }
+  } else if (!hooksMap || hooksMap.size === 0) {
+    newHooks.push(`${rootPad}hooks: {}${hdrSuffix}`);
+  } else {
+    const evIndent = tokens[htIdx + 1].indent;
+    const evTokIndices = [];
+    for (let ti = htIdx + 1; ti <= lastHooksTokIdx; ti++) {
+      if (tokens[ti].indent === evIndent && !yamlIsSeq(tokens[ti].content)) evTokIndices.push(ti);
+    }
+    let cursor = hooksLineIdx;
+    let deletedAny = false;
+    const seenReplaced = new Set();
+    for (let p = 0; p < evTokIndices.length; p++) {
+      const tIdx = evTokIndices[p];
+      const evTok = tokens[tIdx];
+      const cpEv = yamlFindColon(evTok.content);
+      const evKey = yamlParseKey(evTok.content.slice(0, cpEv), evTok.lineNo);
+      const evStart = evTok.lineNo - 1;
+      const lastSub = (p + 1 < evTokIndices.length) ? (evTokIndices[p + 1] - 1) : lastHooksTokIdx;
+      const evContentEnd = tokens[lastSub].endLineNo;
+      let evEnd = (p + 1 < evTokIndices.length) ? (tokens[evTokIndices[p + 1]].lineNo - 1) : hooksEndIdx;
+      while (evEnd > evContentEnd && isGapLineAtOrBefore(origLines[evEnd - 1], evIndent)) evEnd--;
+      newHooks.push(...origLines.slice(cursor, evStart));
+      if (eventOps.has(evKey)) {
+        const op = eventOps.get(evKey);
+        if (op.kind === "delete") {
+          deletedAny = true;
+        } else if (op.kind === "replace") {
+          if (!seenReplaced.has(evKey)) {
+            seenReplaced.add(evKey);
+            newHooks.push(...fmtYamlEventBlock(evKey, op.entries, evIndent));
+          } else {
+            deletedAny = true;
+          }
+        } else {
+          newHooks.push(...origLines.slice(evStart, evEnd));
+        }
+      } else {
+        newHooks.push(...origLines.slice(evStart, evEnd));
+      }
+      cursor = evEnd;
+    }
+    newHooks.push(...origLines.slice(cursor, hooksEndIdx));
+    if (deletedAny && !appendEvents.length) {
+      while (newHooks.length > 1 && !newHooks[newHooks.length - 1].trim()) newHooks.pop();
+    }
+    for (const ae of appendEvents) newHooks.push(...fmtYamlEventBlock(ae.event, ae.entries, evIndent));
+  }
+
+  const finalLines = [...origLines.slice(0, hooksLineIdx), ...newHooks, ...origLines.slice(hooksEndIdx)];
+  return finalLines.join("\n") + "\n";
 }
 
 function cmdHooks(repoFs, action) {
@@ -4784,8 +6823,10 @@ function cmdHooks(repoFs, action) {
       console.log(JSON.stringify(hooksSummary("off", false, false, 0, null)));
       return 0;
     }
-    const doc = parseYamlDoc(readUtf8(extPath));
+    const raw = readUtf8(extPath);
+    const doc = parseYamlDoc(raw);
     let removedCount = 0;
+    const eventOps = new Map();
     const hooksNode = doc.has("hooks") ? doc.get("hooks") : null;
     if (hooksNode !== null && hooksNode !== undefined) {
       if (!isYamlMap(hooksNode)) throw new Error("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping");
@@ -4797,25 +6838,32 @@ function cmdHooks(repoFs, action) {
         const evRem = entries.length - kept.length;
         if (evRem > 0) {
           removedCount += evRem;
-          if (kept.length === 0) hooksNode.delete(ev);
-          else hooksNode.set(ev, kept);
+          if (kept.length === 0) {
+            hooksNode.delete(ev);
+            eventOps.set(String(ev), { kind: "delete", entries: null });
+          } else {
+            hooksNode.set(ev, kept);
+            eventOps.set(String(ev), { kind: "replace", entries: kept });
+          }
         }
       }
     }
     const modified = removedCount > 0;
     if (modified) {
-      if (doc.size === 0) doc.set("hooks", new Map());
-      writeUtf8Lf(extPath, dumpYamlDoc(doc));
+      const yamlOut = applyHooksSurgery(raw, doc, "off", eventOps, []);
+      writeUtf8Lf(extPath, yamlOut);
     }
     console.log(JSON.stringify(hooksSummary("off", true, modified, removedCount, doc)));
     return 0;
   }
 
-  let oldBuf = null;
+  const managedByEv = new Map(MANAGED_HOOKS.map((ms) => [ms.event, ms]));
+  let oldBuf = null, raw = "";
   let doc;
   if (exists) {
     oldBuf = fs.readFileSync(extPath);
-    doc = parseYamlDoc(readUtf8(extPath));
+    raw = readUtf8(extPath);
+    doc = parseYamlDoc(raw);
   } else {
     doc = new Map();
   }
@@ -4823,21 +6871,45 @@ function cmdHooks(repoFs, action) {
   if (curHooks === null || curHooks === undefined) doc.set("hooks", new Map());
   else if (!isYamlMap(curHooks)) throw new Error("INVALID_EXTENSIONS_YAML: 'hooks' must be a mapping");
   const hooksNode = doc.get("hooks");
+
+  const eventOps = new Map();
+  const appendEvents = [];
+  let legacyRemoved = 0;
   for (const ev of Array.from(hooksNode.keys())) {
-    const val = hooksNode.get(ev);
-    if (isYamlMap(val)) hooksNode.set(ev, coerceHookList(val, String(ev)));
+    const evS = String(ev);
+    if (managedByEv.has(evS)) continue;
+    const cur = hooksNode.get(ev);
+    if (cur === null || cur === undefined) continue;
+    const entries = coerceHookList(cur, evS);
+    const kept = entries.filter((e) => !isSgHook(e));
+    const evRem = entries.length - kept.length;
+    if (evRem > 0) {
+      legacyRemoved += evRem;
+      if (kept.length === 0) {
+        hooksNode.delete(ev);
+        eventOps.set(evS, { kind: "delete", entries: null });
+      } else {
+        hooksNode.set(ev, kept);
+        eventOps.set(evS, { kind: "replace", entries: kept });
+      }
+    }
   }
+
   for (const ms of MANAGED_HOOKS) {
     const ev = ms.event;
-    const kept = coerceHookList(hooksNode.has(ev) ? hooksNode.get(ev) : null, ev).filter((e) => !isSgHook(e));
+    const hadEv = hooksNode.has(ev);
+    const kept = coerceHookList(hadEv ? hooksNode.get(ev) : null, ev).filter((e) => !isSgHook(e));
     kept.push(canonicalHookEntry(ms));
     hooksNode.set(ev, kept);
+    if (hadEv) eventOps.set(ev, { kind: "replace", entries: kept });
+    else appendEvents.push({ event: ev, entries: kept });
   }
-  const yamlOut = dumpYamlDoc(doc);
+
+  const yamlOut = exists ? applyHooksSurgery(raw, doc, "on", eventOps, appendEvents) : dumpYamlDoc(doc);
   const newBuf = Buffer.from(yamlOut, "utf8");
   const modified = !oldBuf || Buffer.compare(oldBuf, newBuf) !== 0;
   if (modified) writeUtf8Lf(extPath, yamlOut);
-  console.log(JSON.stringify(hooksSummary("on", true, modified, 0, doc)));
+  console.log(JSON.stringify(hooksSummary("on", true, modified, legacyRemoved, doc)));
   return 0;
 }
 
@@ -4845,6 +6917,8 @@ const markerIdx = process.argv.indexOf("__SPECKIT_ARGS__");
 const argv = markerIdx >= 0 ? process.argv.slice(markerIdx + 1) : process.argv.slice(2);
 const cmd = argv[0];
 if (cmd === "resolve_mode") process.exit(cmdResolveMode(argv[1] || "", argv[2] || ""));
+if (cmd === "resolve_path") process.exit(cmdResolvePath(argv[1] || "", argv[2] || "", argv[3]));
+if (cmd === "git_drift") process.exit(cmdGitDrift(argv[1] || "", argv[2] || "", argv[3] || ""));
 if (cmd === "local_scout") process.exit(cmdLocalScout(argv[1] || "", argv[2] || "", argv[3] || "", argv[4] || "", argv[5] || "", argv[6] || "15", argv[7] || "", argv[8] || ""));
 if (cmd === "local_impact") process.exit(cmdLocalImpact(argv[1] || "", argv[2] || "", argv[3] || "", argv[4] || "", argv[5] || "", argv[6] || "", argv[7] || ""));
 if (cmd === "apply_tasks") process.exit(cmdApplyTasks(argv[1] || "", argv[2] || "", argv[3] || "[]", argv[4] || ""));
@@ -4861,6 +6935,14 @@ _speckit_graph_exec() {
   fi
 }
 
+_speckit_graph_maybe_fs_path() {
+  local p="${1:-}"
+  case "$p" in
+    /*) _speckit_graph_fs_path "$p" ;;
+    *) printf '%s' "$p" ;;
+  esac
+}
+
 speckit_graph_resolve_mode() {
   _speckit_graph_detect_runtime || return 1
   local feat_fs=""
@@ -4868,6 +6950,35 @@ speckit_graph_resolve_mode() {
     feat_fs="$(_speckit_graph_fs_path "$1")"
   fi
   _speckit_graph_exec resolve_mode "$feat_fs" "${2:-}"
+}
+
+speckit_graph_resolve_path() {
+  _speckit_graph_detect_runtime || return 1
+  local repo_fs="" graph_arg="" go_arg=""
+  if [ -n "${1:-}" ]; then
+    repo_fs="$(_speckit_graph_fs_path "$1")"
+  fi
+  if [ -n "${2:-}" ]; then
+    graph_arg="$(_speckit_graph_maybe_fs_path "$2")"
+  fi
+  if [ $# -ge 3 ]; then
+    go_arg="$(_speckit_graph_maybe_fs_path "${3:-}")"
+  else
+    go_arg="$(_speckit_graph_maybe_fs_path "${GRAPHIFY_OUT:-}")"
+  fi
+  _speckit_graph_exec resolve_path "$repo_fs" "$graph_arg" "$go_arg"
+}
+
+speckit_graph_git_drift() {
+  _speckit_graph_detect_runtime || return 1
+  local repo_fs="" graph_arg=""
+  if [ -n "${1:-}" ]; then
+    repo_fs="$(_speckit_graph_fs_path "$1")"
+  fi
+  if [ -n "${2:-}" ]; then
+    graph_arg="$(_speckit_graph_maybe_fs_path "$2")"
+  fi
+  _speckit_graph_exec git_drift "$repo_fs" "$graph_arg" "${3:-}"
 }
 
 speckit_graph_local_scout() {
@@ -4948,6 +7059,8 @@ speckit_graph_hooks() {
 ```markdown
 # Change Impact Report (<feature-slug>)
 
+<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->
+
 ## Snapshot & Scope Metadata
 
 - **Backend**: <Hosted Graphify MCP | local_graph_json>
@@ -4956,6 +7069,7 @@ speckit_graph_hooks() {
 - **Graph Commit Reachable**: <true | false>
 - **Stale/Modified Files Checked Locally**: <drifted files or None (0 drifted files)>
 - **Target Files**: <comma-separated target code paths>
+- **Code + Tasks SHA-256**: <64-hex sha256 stamped when tasks.md exists for /speckit-autoloop cache reuse>
 
 ## Unaddressed Callers & Cross-Repository Consumers
 
@@ -4980,15 +7094,15 @@ speckit_graph_hooks() {
 
 ---
 
-## E. Project-Level Hooks Schema & Helper Contract (`v1.6.1`)
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.2`)
 
 ### E.1 Canonical Spec Kit `v1.5.0` `.specify/extensions.yml` Entries
 
-`/speckit-graph hooks on` manages the following 3 entries in `<REPO_ROOT>/.specify/extensions.yml`:
+`/speckit-graph hooks on` manages the following 3 backbone entries in `<REPO_ROOT>/.specify/extensions.yml` via comment-preserving line-span surgery (and automatically migrates/removes legacy `speckit-graph` entries from other events such as `after_clarify` or `before_analyze` while preserving comments and non-`speckit-graph` hooks verbatim):
 
 ```yaml
 hooks:
-  after_clarify:
+  before_plan:
     - extension: speckit-graph
       command: speckit.graph
       enabled: true
@@ -4997,7 +7111,7 @@ hooks:
       prompt: "Map codebase touchpoints and Reuse Map into graph-context.md before /speckit-plan"
       description: "SpecKit Graph scout (graph-context.md)"
       condition: null
-  before_analyze:
+  after_tasks:
     - extension: speckit-graph
       command: speckit.graph
       enabled: true
@@ -5020,8 +7134,8 @@ hooks:
 - **`command: speckit.graph`**: Spec Kit `v1.5.0` maps dots to hyphens (`speckit.graph` -> `/speckit-graph`).
 - **`condition: null` & `optional: false`**: Core `SKILL.md` files skip any hook with a non-empty `condition` and invoke mandatory `optional: false` hooks automatically (`EXECUTE_COMMAND: speckit.graph`).
 - **Hook-Event Mode Routing & `after_converge` Deferral**:
-  - `after_clarify` -> `scout` (`<FEATURE_DIR>/graph-context.md`).
-  - `before_analyze` -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only).
+  - `before_plan` (and legacy `after_clarify`) -> `scout` (`<FEATURE_DIR>/graph-context.md`).
+  - `after_tasks` (and legacy `before_analyze`) -> `impact` (`<FEATURE_DIR>/impact-report.md`, `tasks.md` strictly Read-Only, stamping `<!-- speckit-graph-impact-sha256: <code_tasks_sha256> -->` so `/speckit-autoloop` sees a cache hit).
   - `after_converge` -> `sync` **ONLY** when `✅ Converged` (`0` open `- [ ]` tasks and `>= 1` `[x]`/`[X]` task) **AND** not inside an active `/speckit-autoloop` run (`.specify/.autoloop-state.json` for `<FEATURE_DIR>` is not `running`/`awaiting_confirmation`); otherwise emits `[speckit-graph] Skipping after_converge sync: convergence not finalized yet.` and exits `0` without triggering `impact` or `sync`.
 
 ### E.2 Shared JSON Output Schema (`Invoke-SpecKitGraphHooks -AsJson` / `speckit_graph_hooks`)
@@ -5036,8 +7150,8 @@ hooks:
   "removed_count": 0,
   "unrelated_hook_count": 1,
   "managed_hooks": {
-    "after_clarify": { "present": true, "mode": "scout", "enabled": true, "optional": false, "condition": null, "effective_status": "active" },
-    "before_analyze": { "present": true, "mode": "impact", "enabled": true, "optional": false, "condition": null, "effective_status": "active" },
+    "before_plan": { "present": true, "mode": "scout", "enabled": true, "optional": false, "condition": null, "effective_status": "active" },
+    "after_tasks": { "present": true, "mode": "impact", "enabled": true, "optional": false, "condition": null, "effective_status": "active" },
     "after_converge": { "present": true, "mode": "sync", "enabled": true, "optional": false, "condition": null, "effective_status": "active" }
   }
 }
@@ -5045,4 +7159,5 @@ hooks:
 
 - Invalid actions fail with `INVALID_GRAPH_HOOK_ACTION` before touching disk.
 - Corrupt, tab-indented, unclosed-quote, or non-mapping `.specify/extensions.yml` fails with `INVALID_EXTENSIONS_YAML` without modifying the file.
+- `hooks status` reports `partial` if any legacy/other `speckit-graph` entry exists under another event (`otherSgCount > 0`) or any of the 3 managed events is missing, disabled (`false`/`no`/`off`), or conditional.
 - All writes are strictly **UTF-8 without BOM** and **LF (`\n`)**.

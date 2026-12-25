@@ -20,6 +20,95 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+PY_RT=""
+PY_WIN32=false
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+  PY_RT="python3"
+elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+  PY_RT="python"
+fi
+if [[ -n "${PY_RT}" ]] && command -v cygpath >/dev/null 2>&1 && "${PY_RT}" -c 'import sys; sys.exit(0 if sys.platform == "win32" else 1)' >/dev/null 2>&1; then
+  PY_WIN32=true
+fi
+
+NODE_BIN=""
+NODE_WIN32=false
+if command -v node >/dev/null 2>&1; then
+  NODE_BIN="node"
+  if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform === "win32" ? 0 : 1)' >/dev/null 2>&1; then
+    NODE_WIN32=true
+  fi
+fi
+
+_norm_one_posix() {
+  local f="$1"
+  local tmp_f="${f}.tmp.$$"
+  LC_ALL=C awk 'NR==1{sub(/^\357\273\277/,"")} {gsub(/\r$/,""); gsub(/\r/,"\n"); printf "%s%s", (NR>1 ? "\n" : ""), $0} END{if (NR>0) printf "\n"}' "${f}" > "${tmp_f}"
+  mv -f "${tmp_f}" "${f}"
+}
+
+normalize_utf8_lf() {
+  local target_path="$1"
+  if [[ -n "${PY_RT}" ]]; then
+    local py_target="${target_path}"
+    if [[ "${PY_WIN32}" == "true" ]]; then
+      py_target="$(cygpath -w "${py_target}")"
+    fi
+    "${PY_RT}" - "${py_target}" <<'PY'
+import pathlib, sys
+exts = {".md", ".mdc", ".json", ".svg", ".yml", ".yaml", ".ps1", ".sh", ".py"}
+root = pathlib.Path(sys.argv[1])
+files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in exts]
+for p in files:
+    data = p.read_bytes()
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    p.write_bytes(data)
+PY
+  elif [[ -n "${NODE_BIN}" ]]; then
+    local node_target="${target_path}"
+    if [[ "${NODE_WIN32}" == "true" ]]; then
+      node_target="$(cygpath -w "${node_target}")"
+    fi
+    "${NODE_BIN}" - "${node_target}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const exts = new Set([".md", ".mdc", ".json", ".svg", ".yml", ".yaml", ".ps1", ".sh", ".py"]);
+function normFile(p) {
+  let buf = fs.readFileSync(p);
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    buf = buf.subarray(3);
+  }
+  const s = buf.toString("utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  fs.writeFileSync(p, s, "utf8");
+}
+function walk(p) {
+  const st = fs.statSync(p);
+  if (st.isFile()) { normFile(p); return; }
+  for (const ent of fs.readdirSync(p, { withFileTypes: true })) {
+    const full = path.join(p, ent.name);
+    if (ent.isDirectory()) walk(full);
+    else if (ent.isFile() && exts.has(path.extname(ent.name).toLowerCase())) normFile(full);
+  }
+}
+walk(process.argv[2]);
+JS
+  else
+    if [[ -f "${target_path}" ]]; then
+      _norm_one_posix "${target_path}"
+    elif [[ -d "${target_path}" ]]; then
+      while IFS= read -r -d '' f; do
+        case "${f##*.}" in
+          md|MD|mdc|MDC|json|JSON|svg|SVG|yml|YML|yaml|YAML|ps1|PS1|sh|SH|py|PY)
+            _norm_one_posix "${f}"
+            ;;
+        esac
+      done < <(find "${target_path}" -type f -print0)
+    fi
+  fi
+}
+
 case "${TARGET}" in
   antigravity|agy)
     BASE_DIR="${CONFIG_ROOT:-${HOME}/.gemini/config}"
@@ -42,6 +131,13 @@ case "${TARGET}" in
     SKILLS_DIR="${BASE_DIR}/skills"
     ;;
   workspace)
+    if [[ -z "${WORKSPACE_PATH//[[:space:]]/}" ]]; then
+      echo "Error: --workspace-path cannot be empty or whitespace when --target is 'workspace'." >&2
+      exit 1
+    fi
+    if [[ -n "${CONFIG_ROOT}" ]]; then
+      echo "[WARN] --config-root is ignored when --target is 'workspace' (using --workspace-path)."
+    fi
     BASE_DIR="${WORKSPACE_PATH}/.agents"
     SKILLS_DIR="${BASE_DIR}/skills"
     ;;
@@ -50,6 +146,16 @@ case "${TARGET}" in
     exit 1
     ;;
 esac
+
+if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
+  GRAPH_DEST_DIR="${BASE_DIR}/plugins/speckit-graph"
+else
+  GRAPH_DEST_DIR="${SKILLS_DIR}/speckit-graph"
+fi
+HAD_EXISTING_GRAPH=false
+if [[ -d "${GRAPH_DEST_DIR}" ]]; then
+  HAD_EXISTING_GRAPH=true
+fi
 
 mkdir -p "${SKILLS_DIR}"
 
@@ -63,19 +169,26 @@ for skill_path in "${REPO_ROOT}/skills/"speckit-*; do
   fi
   rm -rf "${SKILLS_DIR:?}/${skill_name}"
   cp -R "${skill_path}" "${SKILLS_DIR}/${skill_name}"
+  normalize_utf8_lf "${SKILLS_DIR}/${skill_name}"
   echo "[OK] Installed skill: ${skill_name} -> ${SKILLS_DIR}/${skill_name}"
 done
 
 if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   BRIDGE_DIR="${BASE_DIR}/plugins/speckit-bridge"
-  mkdir -p "${BRIDGE_DIR}/rules"
+  mkdir -p "${BRIDGE_DIR}/rules" "${BRIDGE_DIR}/assets"
+  if [[ ! -f "${REPO_ROOT}/assets/logo.svg" ]]; then
+    echo "Error: Bridge logo file not found: ${REPO_ROOT}/assets/logo.svg" >&2
+    exit 1
+  fi
+  cp "${REPO_ROOT}/assets/logo.svg" "${BRIDGE_DIR}/assets/logo.svg"
   cat > "${BRIDGE_DIR}/plugin.json" <<'EOF'
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
+  "logo": "assets/logo.svg",
   "author": {
     "name": "vietdq99tb",
     "url": "https://github.com/vietdq99tb"
@@ -85,10 +198,12 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
 }
 EOF
   cp "${REPO_ROOT}/rules/AGENTS.md" "${BRIDGE_DIR}/rules/AGENTS.md"
+  normalize_utf8_lf "${BRIDGE_DIR}"
   echo "[OK] Installed Antigravity bridge plugin -> ${BRIDGE_DIR}"
 elif [[ "${TARGET}" == "claude" ]]; then
   mkdir -p "${BASE_DIR}/rules"
   cp "${REPO_ROOT}/rules/AGENTS.md" "${BASE_DIR}/rules/speckit-bridge.md"
+  normalize_utf8_lf "${BASE_DIR}/rules/speckit-bridge.md"
   echo "[OK] Installed Claude Code bridge rule -> ${BASE_DIR}/rules/speckit-bridge.md"
 elif [[ "${TARGET}" == "cursor" ]]; then
   mkdir -p "${BASE_DIR}/rules"
@@ -96,6 +211,7 @@ elif [[ "${TARGET}" == "cursor" ]]; then
     printf '%s\n' "---" "description: SpecKit Plus Workflow Bridge Rules" "alwaysApply: true" "---" ""
     cat "${REPO_ROOT}/rules/AGENTS.md"
   } > "${BASE_DIR}/rules/speckit-bridge.mdc"
+  normalize_utf8_lf "${BASE_DIR}/rules/speckit-bridge.mdc"
   echo "[OK] Installed Cursor bridge rule -> ${BASE_DIR}/rules/speckit-bridge.mdc"
 else
   if [[ "${TARGET}" == "codex" ]]; then
@@ -104,27 +220,21 @@ else
     AGENTS_FILE="${WORKSPACE_PATH}/AGENTS.md"
   fi
   mkdir -p "$(dirname "${AGENTS_FILE}")"
-  PY_RT=""
-  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
-    PY_RT="python3"
-  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
-    PY_RT="python"
-  fi
   if [[ -n "${PY_RT}" ]]; then
     BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
     AGENTS_TARGET_PATH="${AGENTS_FILE}"
-    if command -v cygpath >/dev/null 2>&1 && "${PY_RT}" -c 'import sys; sys.exit(0 if sys.platform == "win32" else 1)' >/dev/null 2>&1; then
+    if [[ "${PY_WIN32}" == "true" ]]; then
       BRIDGE_SRC_PATH="$(cygpath -w "${BRIDGE_SRC_PATH}")"
       AGENTS_TARGET_PATH="$(cygpath -w "${AGENTS_TARGET_PATH}")"
     fi
     "${PY_RT}" - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'PY'
 import pathlib, re, sys
-bridge = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig").strip()
+bridge = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
 target = pathlib.Path(sys.argv[2])
 start, end = "<!-- SPECKIT-PLUS-BRIDGE:START -->", "<!-- SPECKIT-PLUS-BRIDGE:END -->"
 block = f"{start}\n{bridge}\n{end}\n"
 if target.exists():
-    existing = target.read_text(encoding="utf-8-sig")
+    existing = target.read_text(encoding="utf-8-sig").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\r?\n?", re.S)
     if pat.search(existing):
         updated = pat.sub(lambda _: block, existing)
@@ -134,29 +244,32 @@ if target.exists():
         updated = existing.rstrip() + "\n\n" + block
 else:
     updated = block
+updated = updated.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 with target.open("w", encoding="utf-8", newline="\n") as fh:
     fh.write(updated)
 PY
-  elif command -v node >/dev/null 2>&1; then
+  elif [[ -n "${NODE_BIN}" ]]; then
     BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
     AGENTS_TARGET_PATH="${AGENTS_FILE}"
-    if command -v cygpath >/dev/null 2>&1 && node -e 'process.exit(process.platform === "win32" ? 0 : 1)' >/dev/null 2>&1; then
+    if [[ "${NODE_WIN32}" == "true" ]]; then
       BRIDGE_SRC_PATH="$(cygpath -w "${BRIDGE_SRC_PATH}")"
       AGENTS_TARGET_PATH="$(cygpath -w "${AGENTS_TARGET_PATH}")"
     fi
-    node - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'JS'
+    "${NODE_BIN}" - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'JS'
 const fs = require("fs");
-const bridge = fs.readFileSync(process.argv[2], "utf8").replace(/^\uFEFF/, "").trim();
+const norm = (s) => s.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+const bridge = norm(fs.readFileSync(process.argv[2], "utf8")).trim();
 const targetPath = process.argv[3];
 const start = "<!-- SPECKIT-PLUS-BRIDGE:START -->";
 const end = "<!-- SPECKIT-PLUS-BRIDGE:END -->";
 const block = `${start}\n${bridge}\n${end}\n`;
 let updated;
 if (fs.existsSync(targetPath)) {
-  const existing = fs.readFileSync(targetPath, "utf8").replace(/^\uFEFF/, "");
+  const existing = norm(fs.readFileSync(targetPath, "utf8"));
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pat = new RegExp(`${esc(start)}[\\s\\S]*?${esc(end)}\\r?\\n?`);
+  const pat = new RegExp(`${esc(start)}[\\s\\S]*?${esc(end)}\\r?\\n?`, "g");
   if (pat.test(existing)) {
+    pat.lastIndex = 0;
     updated = existing.replace(pat, () => block);
   } else if (existing.trim() === "") {
     updated = block;
@@ -166,7 +279,7 @@ if (fs.existsSync(targetPath)) {
 } else {
   updated = block;
 }
-fs.writeFileSync(targetPath, updated, "utf8");
+fs.writeFileSync(targetPath, norm(updated), "utf8");
 JS
   else
     echo "Error: python3, python (Python 3), or node is required to update ${AGENTS_FILE} for target '${TARGET}'." >&2
@@ -175,23 +288,33 @@ JS
   echo "[OK] Installed bridge rules block -> ${AGENTS_FILE}"
 fi
 
-if [[ "${WITH_GRAPHIFY}" == "true" ]]; then
+if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   GRAPH_ADDON_DIR="${REPO_ROOT}/addons/speckit-graph"
   if [[ ! -d "${GRAPH_ADDON_DIR}" ]]; then
     echo "Error: Optional Graphify addon directory not found: ${GRAPH_ADDON_DIR}" >&2
     exit 1
   fi
-  if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
-    GRAPH_PLUGIN_DIR="${BASE_DIR}/plugins/speckit-graph"
-    mkdir -p "${BASE_DIR}/plugins"
-    rm -rf "${GRAPH_PLUGIN_DIR:?}"
-    cp -R "${GRAPH_ADDON_DIR}" "${GRAPH_PLUGIN_DIR}"
-    echo "[OK] Installed Antigravity Graphify addon plugin -> ${GRAPH_PLUGIN_DIR}"
+  if [[ "${WITH_GRAPHIFY}" == "true" ]]; then
+    GRAPH_VERB="Installed"
   else
-    rm -rf "${SKILLS_DIR:?}/speckit-graph"
-    cp -R "${GRAPH_ADDON_DIR}/skills/speckit-graph" "${SKILLS_DIR}/speckit-graph"
-    echo "[OK] Installed optional Graphify skill: speckit-graph -> ${SKILLS_DIR}/speckit-graph"
+    GRAPH_VERB="Upgraded existing"
+  fi
+  if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
+    mkdir -p "${BASE_DIR}/plugins"
+    rm -rf "${GRAPH_DEST_DIR:?}"
+    cp -R "${GRAPH_ADDON_DIR}" "${GRAPH_DEST_DIR}"
+    normalize_utf8_lf "${GRAPH_DEST_DIR}"
+    echo "[OK] ${GRAPH_VERB} Antigravity Graphify addon plugin -> ${GRAPH_DEST_DIR}"
+  else
+    if [[ ! -d "${GRAPH_ADDON_DIR}/skills/speckit-graph" ]]; then
+      echo "Error: Optional Graphify skill directory not found: ${GRAPH_ADDON_DIR}/skills/speckit-graph" >&2
+      exit 1
+    fi
+    rm -rf "${GRAPH_DEST_DIR:?}"
+    cp -R "${GRAPH_ADDON_DIR}/skills/speckit-graph" "${GRAPH_DEST_DIR}"
+    normalize_utf8_lf "${GRAPH_DEST_DIR}"
+    echo "[OK] ${GRAPH_VERB} optional Graphify skill: speckit-graph -> ${GRAPH_DEST_DIR}"
   fi
 fi
 
-echo "SpecKit Plus v1.6.1 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.2 installation complete for target '${TARGET}'!"

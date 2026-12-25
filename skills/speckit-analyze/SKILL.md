@@ -5,7 +5,8 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/analyze.md"
-  version: "1.5.0"
+  version: "1.5.1"
+  speckit_plus_version: "1.6.2"
 ---
 
 
@@ -21,7 +22,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
 - If `.specify/` does not exist in the project root, automatically initialize it using the shell/runtime matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
+  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.1)**:
     ```powershell
     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
     ```
@@ -82,18 +83,18 @@ Identify inconsistencies, duplications, ambiguities, and underspecified items ac
 
 ### 1. Initialize Analysis Context
 
-Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"` vs `"py"`) or check whether `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/` exists (matching the host OS if multiple exist), then run once from repo root and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS`:
+Inspect `.specify/integration.json` (`integration_settings.<integration>.script`, i.e. `"ps"` vs `"sh"` vs `"py"`) or check whether `.specify/scripts/powershell/`, `.specify/scripts/bash/`, or `.specify/scripts/python/` exists (matching the host OS if multiple exist), then run once from repo root with `SPECIFY_FEATURE_NO_PERSIST=1` (so a one-off `SPECIFY_FEATURE_DIRECTORY` override never mutates `.specify/feature.json`) and parse JSON for `FEATURE_DIR` and `AVAILABLE_DOCS`:
 - **PowerShell projects**:
   ```powershell
-  .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks
+  $env:SPECIFY_FEATURE_NO_PERSIST = "1"; .specify/scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -RequireTasks -IncludeTasks
   ```
 - **Bash / POSIX projects**:
   ```bash
-  .specify/scripts/bash/check-prerequisites.sh --json --require-spec --require-tasks --include-tasks
+  SPECIFY_FEATURE_NO_PERSIST=1 .specify/scripts/bash/check-prerequisites.sh --json --require-spec --require-tasks --include-tasks
   ```
 - **Python projects (`--script py`)** *(prefer `.venv/Scripts/python.exe` or `.venv/bin/python` if present; on Windows use `python` to avoid the Store `python3` alias stub, on macOS/Linux use `python3`)*:
   ```sh
-  python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --require-tasks --include-tasks
+  SPECIFY_FEATURE_NO_PERSIST=1 python3 .specify/scripts/python/check_prerequisites.py --json --require-spec --require-tasks --include-tasks
   ```
 Derive absolute paths:
 
@@ -245,8 +246,8 @@ Use the existing finding table for field findings, including source locations an
 
 At end of report, output a concise Next Actions block:
 
-- If CRITICAL issues exist: Recommend resolving before `/speckit-implement`
-- If only LOW/MEDIUM: User may proceed, but provide improvement suggestions
+- If CRITICAL issues exist: Recommend resolving before running `/speckit-implement`, `/speckit-team-implement`, or `/speckit-autoloop`
+- If only LOW/MEDIUM: User may proceed (with improvement suggestions) using `/speckit-implement` (single-agent sequential), `/speckit-team-implement` (parallel workers + independent reviewer), or `/speckit-autoloop` (closed-loop implement ↔ converge; add `--team` for multi-agent waves)
 - Provide explicit command suggestions: e.g., "Run /speckit-specify with refinement", "Run /speckit-plan to adjust architecture", "Manually edit tasks.md to add coverage for 'performance-metrics'"
 
 ### 8. Offer Remediation

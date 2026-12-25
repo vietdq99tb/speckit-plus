@@ -5,7 +5,8 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/clarify.md"
-  version: "1.5.0"
+  version: "1.5.1"
+  speckit_plus_version: "1.6.2"
 ---
 
 
@@ -21,7 +22,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 **Check for `.specify/` project structure (Cross-Platform Auto-Bootstrap)**:
 - If `.specify/` does not exist in the project root, automatically initialize it using the shell/runtime matching the host OS (and `--integration` matching your agent, defaulting to `agy`):
-  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.0)**:
+  - **Windows (PowerShell — `pwsh` 7+ recommended; Windows PowerShell 5.1 is deprecated in Spec Kit v1.5.1)**:
     ```powershell
     $env:PATH = "$HOME\.local\bin;$env:PATH"; specify init --here --force --non-interactive --ignore-agent-tools --integration agy --script ps
     ```
