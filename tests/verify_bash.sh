@@ -1606,6 +1606,194 @@ for (const h of ["# Change Impact Report (001-demo)", "## Snapshot & Scope Metad
 }
 fs.writeFileSync(outPath, JSON.stringify({ s, sUn, sUb, sNg, iL, iE, aEmp, aRo, aDo, aId, ctxTxt, impTxt, tasksTxt: fs.readFileSync(tasksAppPath, "utf8") }, null, 2) + "\n", "utf8");
 JS
+
+    # M2 Regression tests inside both Python & Node runtimes: Defect #1, Defect #2, Gap #3, and space+bracket 'my proj[v1.6]'
+    local m2_dir="${root_dir}/m2_reg[v1.6]"
+    mkdir -p "${m2_dir}/src" "${m2_dir}/tests" "${m2_dir}/specs/001-reg" "${m2_dir}/graphify-out"
+    for cf in src/auth.py src/api.py src/id.py src/b.py src/a.py tests/test_id.py tests/test_validation.py tests/test_identity.py tests/test_a.py tests/test_ab.py tests/ba_test.py; do
+      printf 'x = 1\n' > "${m2_dir}/${cf}"
+    done
+    cat <<'JSON' > "${m2_dir}/graphify-out/graph.json"
+{
+  "nodes": [
+    { "id": "n_auth", "label": "auth_fn()", "source_file": "src/auth.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_api", "label": "api_fn()", "source_file": "src/api.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_id", "label": "get_id()", "source_file": "src/id.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_b", "label": "b_fn()", "source_file": "src/b.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_a", "label": "a_fn()", "source_file": "src/a.py", "source_location": "L1", "file_type": "code" }
+  ],
+  "edges": []
+}
+JSON
+
+    # Defect #1: impl tasks citing specs/001/spec.md or Verify + spec.md must NOT suppress missing_test
+    cat <<'EOF' > "${m2_dir}/specs/001-reg/tasks_def1.md"
+## Phase 1: Core
+- [ ] T001 Implement login handler in `src/api.py` per specs/001/spec.md
+- [ ] T002 Verify login handler in `src/api.py` per spec.md
+EOF
+    local f_api='[{"source_ref":"impact:test:src/api.py","category":"missing_test","target_file":"src/api.py","caller_file":"","summary":"Add or update automated tests covering '\''src/api.py'\''"}]'
+    local f_a='[{"source_ref":"impact:test:src/a.py","category":"missing_test","target_file":"src/a.py","caller_file":"","summary":"Add or update automated tests covering '\''src/a.py'\''"}]'
+    local d1_prev d1_app
+    d1_prev="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_def1.md" "$f_api" | tr -d '\r')"
+    d1_app="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_def1.md" "$f_api" --apply | tr -d '\r')"
+    node -e 'const a=require("assert"),p=JSON.parse(process.argv[1]),q=JSON.parse(process.argv[2]); a.strictEqual(p.outcome,"preview_ready"); a.strictEqual(p.net_new_count,1); a.strictEqual(q.outcome,"tasks_appended"); a.strictEqual(q.appended_count,1);' "$d1_prev" "$d1_app"
+
+    local gen_idx=0
+    for gen_line in \
+      '- [ ] T010 Add tests in tests/test_api.py' \
+      '- [ ] T010 Add root test api_test.py' \
+      '- [ ] T010 Add verification script tests/verify_api.sh' \
+      '- [ ] T010 Add pytest unit tests for `src/api.py`'; do
+      gen_idx=$((gen_idx + 1))
+      printf '## Phase 1: Tests\n%s\n' "$gen_line" > "${m2_dir}/specs/001-reg/tasks_gen_${gen_idx}.md"
+      local g_out
+      g_out="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_gen_${gen_idx}.md" "$f_api" --apply | tr -d '\r')"
+      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]); a.strictEqual(o.covering_open_tasks.join(","),"T010");' "$g_out" "${label}: genuine test case ${gen_idx}"
+    done
+
+    for bad1 in 'tests/test_ab.py' 'tests/ba_test.py'; do
+      printf '## Phase 1: Tests\n- [ ] T010 Add tests in %s\n' "$bad1" > "${m2_dir}/specs/001-reg/tasks_1c_bad.md"
+      local o_bad1
+      o_bad1="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_1c_bad.md" "$f_a" | tr -d '\r')"
+      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]);' "$o_bad1" "${label}: 1-char bad ${bad1}"
+    done
+    for good1 in 'tests/test_a.py' 'a_test.py'; do
+      printf '## Phase 1: Tests\n- [ ] T010 Add tests in %s\n' "$good1" > "${m2_dir}/specs/001-reg/tasks_1c_good.md"
+      local o_good1
+      o_good1="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_1c_good.md" "$f_a" --apply | tr -d '\r')"
+      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]);' "$o_good1" "${label}: 1-char good ${good1}"
+    done
+
+    # Defect #2: punctuated file:line citations preserved in target_files
+    cat <<'EOF' > "${m2_dir}/specs/001-reg/tasks_def2.md"
+## Phase 1: Core
+- [ ] T001 Touch `src/auth.py:10`, src/api.py:L20., (src/id.py:10-20), "src/b.py:3";
+EOF
+    local d2_imp
+    d2_imp="$(speckit_graph_local_impact "m2_reg[v1.6]/graphify-out/graph.json" "m2_reg[v1.6]/specs/001-reg/tasks_def2.md" "" "" "m2_reg[v1.6]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.target_files.join(","),"src/api.py,src/auth.py,src/b.py,src/id.py",process.argv[2]);' "$d2_imp" "${label}: Defect #2 punctuated file:line"
+
+    # Gap #3: short-stem paired test isolation in local_impact
+    cat <<'EOF' > "${m2_dir}/specs/001-reg/tasks_gap3_false.md"
+## Phase 1: Core
+- [ ] T001 Update `src/id.py` and `src/a.py`
+- [ ] T002 Run `tests/test_validation.py`, `tests/test_identity.py`, `tests/test_ab.py`, and `tests/ba_test.py`
+EOF
+    local g3_false
+    g3_false="$(speckit_graph_local_impact "m2_reg[v1.6]/graphify-out/graph.json" "m2_reg[v1.6]/specs/001-reg/tasks_gap3_false.md" "" "" "m2_reg[v1.6]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.missing_tests.map(x=>x.target_file).join(","),"src/a.py,src/id.py",process.argv[2]);' "$g3_false" "${label}: Gap #3 false pair rejected"
+
+    cat <<'EOF' > "${m2_dir}/specs/001-reg/tasks_gap3_true.md"
+## Phase 1: Core
+- [ ] T001 Update `src/id.py` and `src/a.py`
+- [ ] T002 Add `tests/test_id.py` and `tests/test_a.py`
+EOF
+    local g3_true
+    g3_true="$(speckit_graph_local_impact "m2_reg[v1.6]/graphify-out/graph.json" "m2_reg[v1.6]/specs/001-reg/tasks_gap3_true.md" "" "" "m2_reg[v1.6]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.missing_tests.length,0,process.argv[2]);' "$g3_true" "${label}: Gap #3 true pair accepted"
+
+    # Gate 2 regressions (items 2-5) in both Python & Node runtimes
+    local g2_dir="${root_dir}/gate2_reg[v1.6]"
+    mkdir -p "${g2_dir}/src" "${g2_dir}/spec" "${g2_dir}/specs/001-g2" "${g2_dir}/graphify-out"
+    for gf in src/api.py src/caller.py 'src/[id].tsx' src/foo.rb spec/foo.rb; do
+      printf 'x = 1\n' > "${g2_dir}/${gf}"
+    done
+    cat <<'JSON' > "${g2_dir}/graphify-out/graph.json"
+{
+  "nodes": [
+    { "id": "n_api", "label": "handle_login()", "source_file": "src/api.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_caller", "label": "call_login()", "source_file": "src/caller.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_idtsx", "label": "IdPage()", "source_file": "src/[id].tsx", "source_location": "L1", "file_type": "code" },
+    { "id": "n_foo", "label": "foo_fn()", "source_file": "src/foo.rb", "source_location": "L1", "file_type": "code" }
+  ],
+  "links": [],
+  "edges": [
+    { "source": "n_caller", "target": "n_api", "relation": "calls", "source_location": "L1" }
+  ]
+}
+JSON
+
+    # Gate 2(5): "links": [] + "edges": [...] fallback
+    local g2_s
+    g2_s="$(speckit_graph_local_scout "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]" "" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),s=JSON.parse(process.argv[1]); a.strictEqual(s.edge_count,1,process.argv[2]); const sym=s.reusable_symbols.find(x=>x.file==="src/api.py"); a.strictEqual(sym.in_degree,1);' "$g2_s" "${label}: Gate 2(5) links:[] + edges[]"
+
+    # Gate 2(2): Markdown links & #L fragments + src/[id].tsx preservation
+    cat <<'EOF' > "${g2_dir}/specs/001-g2/tasks_mdlinks.md"
+## Phase 1: Core
+- [ ] T001 Edit [src/api.py](src/api.py), [src/api.py:42](src/api.py#L42), [login](src/api.py#L10-L20), and src/[id].tsx
+EOF
+    local g2_md
+    g2_md="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]/specs/001-g2/tasks_mdlinks.md" "" "" "gate2_reg[v1.6]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.target_files.join(","),"src/[id].tsx,src/api.py",process.argv[2]); a.strictEqual(o.unaddressed_callers[0].caller_file,"src/caller.py");' "$g2_md" "${label}: Gate 2(2+5) markdown links & src/[id].tsx"
+
+    # Gate 2(3): Uppercase path canonicalization (SRC/API.PY -> src/api.py)
+    printf '## Phase 1: Core\n- [ ] T001 Update SRC/API.PY\n' > "${g2_dir}/specs/001-g2/tasks_upper.md"
+    local g2_up1 g2_up2
+    g2_up1="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]/specs/001-g2/tasks_upper.md" "" "" "gate2_reg[v1.6]" "" | tr -d '\r')"
+    g2_up2="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "" "" "SRC/API.PY" "gate2_reg[v1.6]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o1=JSON.parse(process.argv[1]),o2=JSON.parse(process.argv[2]); a.strictEqual(o1.target_files.join(","),"src/api.py",process.argv[3]); a.strictEqual(o1.unaddressed_callers[0].caller_file,"src/caller.py"); a.strictEqual(o2.target_files.join(","),"src/api.py"); a.strictEqual(o2.unaddressed_callers[0].caller_file,"src/caller.py");' "$g2_up1" "$g2_up2" "${label}: Gate 2(3) uppercase canonicalization"
+
+    # Gate 2(4): spec/ directory parity (spec/foo.rb vs specs/001/spec.md & spec.md)
+    local f_foo='[{"source_ref":"impact:test:src/foo.rb","category":"missing_test","target_file":"src/foo.rb","caller_file":"","summary":"Add or update automated tests covering '\''src/foo.rb'\''"}]'
+    printf '## Phase 1: Tests\n- [ ] T010 Add spec/foo.rb\n' > "${g2_dir}/specs/001-g2/tasks_spec_ok.md"
+    local g2_sp_ok
+    g2_sp_ok="$(speckit_graph_apply_tasks "gate2_reg[v1.6]/specs/001-g2/tasks_spec_ok.md" "$f_foo" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]); a.strictEqual(o.covering_open_tasks.join(","),"T010");' "$g2_sp_ok" "${label}: Gate 2(4) spec/foo.rb suppresses"
+
+    for bad_spec in 'specs/001/spec.md' 'spec.md'; do
+      printf '## Phase 1: Core\n- [ ] T010 Implement src/foo.rb per %s\n' "$bad_spec" > "${g2_dir}/specs/001-g2/tasks_spec_bad.md"
+      local g2_sp_bad
+      g2_sp_bad="$(speckit_graph_apply_tasks "gate2_reg[v1.6]/specs/001-g2/tasks_spec_bad.md" "$f_foo" | tr -d '\r')"
+      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]);' "$g2_sp_bad" "${label}: Gate 2(4) ${bad_spec} does not suppress"
+    done
+    printf '## Phase 1: Core\n- [ ] T001 Implement src/foo.rb\n- [ ] T002 Add spec/foo.rb\n' > "${g2_dir}/specs/001-g2/tasks_spec_imp.md"
+    local g2_sp_imp
+    g2_sp_imp="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]/specs/001-g2/tasks_spec_imp.md" "" "" "gate2_reg[v1.6]" "" | tr -d '\r')"
+    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.missing_tests.length,0,process.argv[2]);' "$g2_sp_imp" "${label}: Gate 2(4) spec/foo.rb paired in local_impact"
+
+    # Space + bracket path fixture ('my proj[v1.6]') for scout, impact, and apply_tasks
+    local sp_br="${root_dir}/my proj[v1.6]"
+    mkdir -p "${sp_br}/src" "${sp_br}/tests" "${sp_br}/specs/001-sp" "${sp_br}/graphify-out"
+    printf 'def core_fn(): return 1\n' > "${sp_br}/src/core.py"
+    printf 'def caller_fn(): return core_fn()\n' > "${sp_br}/src/caller.py"
+    printf 'def test_core(): assert True\n' > "${sp_br}/tests/test_core.py"
+    printf '# Plan\nUpdate `src/core.py`.\n' > "${sp_br}/specs/001-sp/plan.md"
+    printf '## Phase 1: Core\n- [ ] T001 Harden `src/core.py`\n' > "${sp_br}/specs/001-sp/tasks.md"
+    (
+      cd "${sp_br}"
+      git init -b main >/dev/null 2>&1
+      git config user.name "SpecKit Test"
+      git config user.email "test@example.com"
+      git add src tests specs/001-sp/plan.md specs/001-sp/tasks.md
+      git commit -q -m "sp br init"
+      local sp_sha
+      sp_sha="$(git rev-parse HEAD | tr -d '\r')"
+      cat <<JSON > graphify-out/graph.json
+{
+  "built_at_commit": "${sp_sha}",
+  "nodes": [
+    { "id": "n_core", "label": "core_fn()", "source_file": "src/core.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_caller", "label": "caller_fn()", "source_file": "src/caller.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_tcore", "label": "test_core()", "source_file": "tests/test_core.py", "source_location": "L1", "file_type": "code" }
+  ],
+  "links": [
+    { "source": "n_caller", "target": "n_core", "relation": "calls", "source_location": "L1" },
+    { "source": "n_tcore", "target": "n_core", "relation": "calls", "source_location": "L1" }
+  ]
+}
+JSON
+      assert_eq "$(speckit_graph_resolve_mode "specs/001-sp" | tr -d '\r')" "impact" "${label}: space+bracket resolve_mode"
+      local sp_s sp_i sp_f sp_a
+      sp_s="$(speckit_graph_local_scout "graphify-out/graph.json" "." "core" "specs/001-sp/graph-context.md" "15" "Space Bracket" "specs/001-sp" | tr -d '\r')"
+      sp_i="$(speckit_graph_local_impact "graphify-out/graph.json" "specs/001-sp/tasks.md" "specs/001-sp/plan.md" "" "." "specs/001-sp/impact-report.md" | tr -d '\r')"
+      sp_f="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).recommended_findings));' "$sp_i")"
+      sp_a="$(speckit_graph_apply_tasks "specs/001-sp/tasks.md" "$sp_f" --apply | tr -d '\r')"
+      node -e 'const a=require("assert"),s=JSON.parse(process.argv[1]),i=JSON.parse(process.argv[2]),ap=JSON.parse(process.argv[3]); a.strictEqual(s.backend,"local_graph_json"); a.strictEqual(i.unaddressed_callers[0].caller_file,"src/caller.py"); a.strictEqual(ap.outcome,"tasks_appended");' "$sp_s" "$sp_i" "$sp_a"
+      [ -f "specs/001-sp/graph-context.md" ]
+      [ -f "specs/001-sp/impact-report.md" ]
+    )
   )
 }
 
@@ -1671,5 +1859,57 @@ mkdir -p "${G_INST_SH}/ws[v1.6]"
   [ -f "./ws[v1.6]/.agents/skills/speckit-graph/references/graph-protocol.md" ]
   [ ! -e "./ws[v1.6]/.agents/skills/speckit-graph/speckit-graph" ]
 )
+
+echo "[Bash] Testing M2 install.sh space+bracket ('my proj[v1.6]') & temp HOME --addon-only --with-graphify --target antigravity..."
+SP_INST_SH="${TMP_BASE}/my proj[v1.6]"
+mkdir -p "${SP_INST_SH}/my ws[v1.6]"
+(
+  cd "${SP_INST_SH}"
+  "${REPO_ROOT}/install.sh" --target antigravity --config-root "./my cfg[v1.6]" --with-graphify >/dev/null
+  [ -f "./my cfg[v1.6]/plugins/speckit-graph/plugin.json" ]
+  [ ! -e "./my cfg[v1.6]/plugins/speckit-graph/mcp_config.json" ]
+  "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "./my ws[v1.6]" --with-graphify >/dev/null
+  [ -f "./my ws[v1.6]/.agents/skills/speckit-graph/SKILL.md" ]
+)
+
+TEMP_HOME_AG="${TMP_BASE}/temp home[ag]"
+mkdir -p "${TEMP_HOME_AG}/.gemini/config/skills/speckit-specify"
+printf 'CORE_HOME_PRESERVED\n' > "${TEMP_HOME_AG}/.gemini/config/skills/speckit-specify/SKILL.md"
+HOME="${TEMP_HOME_AG}" "${REPO_ROOT}/install.sh" --addon-only --with-graphify --target antigravity >/dev/null
+assert_eq "$(cat "${TEMP_HOME_AG}/.gemini/config/skills/speckit-specify/SKILL.md")" "CORE_HOME_PRESERVED" "install.sh temp HOME --addon-only preserves existing core skill"
+[ ! -e "${TEMP_HOME_AG}/.gemini/config/skills/speckit-analyze" ]
+assert_eq "$(find "${TEMP_HOME_AG}/.gemini/config/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "5" "install.sh temp HOME --addon-only keeps 1 core + 4 Plus skills"
+[ ! -e "${TEMP_HOME_AG}/.gemini/config/skills/speckit-graph" ]
+[ -f "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-bridge/plugin.json" ]
+[ -f "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-graph/plugin.json" ]
+[ -f "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-graph/skills/speckit-graph/SKILL.md" ]
+[ ! -e "${TEMP_HOME_AG}/.gemini/config/plugins/speckit-graph/mcp_config.json" ]
+
+echo "[Bash] Testing M2 repo-wide UTF-8 no-BOM + LF across tracked files and < 24000 B across all 14 SKILL.md files..."
+"$PY_BIN" - "$(host_path "${REPO_ROOT}")" <<'PY'
+import pathlib, re, subprocess, sys
+
+repo = pathlib.Path(sys.argv[1])
+proc = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], stdout=subprocess.PIPE, check=True)
+tracked = [p for p in proc.stdout.decode("utf-8").split("\0") if p]
+assert len(tracked) > 0, "Expected tracked files"
+for rel in tracked:
+    fp = repo / rel
+    raw = fp.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {rel}"
+    raw.decode("utf-8")
+    assert b"\r" not in raw, f"CR/CRLF found in {rel}"
+
+skill_files = sorted(list((repo / "skills").glob("*/SKILL.md")) + list((repo / "addons").glob("*/skills/*/SKILL.md")))
+assert len(skill_files) == 14, f"Expected 14 SKILL.md files, found {len(skill_files)}"
+for sf in skill_files:
+    raw = sf.read_bytes()
+    assert len(raw) < 24000, f"{sf} total bytes {len(raw)} >= 24000"
+    txt = raw.decode("utf-8")
+    m = re.match(r"^---\n.*?\n---\n(.*)$", txt, re.S)
+    assert m is not None, f"{sf} missing YAML frontmatter"
+    body_bytes = len(m.group(1).encode("utf-8"))
+    assert body_bytes < 24000, f"{sf} body bytes {body_bytes} >= 24000"
+PY
 
 echo "[Bash] ALL BASH CHECKS PASSED!"

@@ -21,7 +21,7 @@ When Hosted Graphify MCP is active in the session (`graphify_graphify` under Ant
 | **Scout / Discovery** | `graphify_patterns` | `{ repository_id?, mode?: "patterns"\|"findings"\|"check_snippet", query?: "", paths?: string[<=20], limit?: 20 (1..50), finding?: string, snippet?: string }` | Discovers reusable utilities/conventions (`patterns`), duplicate/unused code (`findings`), or existing implementations (`check_snippet`). Explicit human/`constitution.md` rules take priority over inferred conventions. |
 | **Scout / Discovery** | `graphify_find` | `{ term*, repository_id?, code_only?: false, limit?: 30 (1..200) }` | Substring lookup against symbol labels (`code_only: true` excludes docs/config). |
 | **Scout / Discovery** | `graphify_node` | `{ symbol*, repository_id?, limit?: 12 (1..100), strict_calls?: false }` | Definition body + immediate neighbors (`symbol` = name, node `id`, or `path::symbol`; never a bare file path). Ambiguous names are **REFUSED** with candidate IDs. Check `resolved`: `'exact'` vs `'semantic'` (disclose `'semantic'` as a suggestion and verify local source on disk). |
-| **Impact / Blast Radius** | `graphify_impact` | `{ target*, repository_id?, include_risk?: true, limit?: 60 (1..300), max_seeds?: 8 (1..30) }` | Always pass **`include_risk: true`** in `impact` mode to rank hotspot files by linked-test coverage. Crosses repositories on workspace graphs (`summary`, `by_repo`). Ambiguous bare names return candidate IDs. |
+| **Impact / Blast Radius** | `graphify_impact` | `{ target*, repository_id?, include_risk?: false (pass true in impact), limit?: 60 (1..300), max_seeds?: 8 (1..30) }` | Always pass **`include_risk: true`** in `impact` mode to rank hotspot files by linked-test coverage. Crosses repositories on workspace graphs (`summary`, `by_repo`). Ambiguous bare names return candidate IDs. |
 | **Impact / Blast Radius** | `graphify_callers` | `{ symbol*, repository_id?, limit?: 25 (1..200), strict_calls?: true }` | Direct callers + `call_site`/`call_sites` and `coverage.status` (`'complete'` vs `'partial'`, `coverage.reasons`, `coverage.unresolved_sites`). `n=0` means no indexed edge, **NOT** proof of zero callers — inspect changed/unindexed files locally. |
 | **Impact / Blast Radius** | `graphify_trace` | `{ src*, tgt*, repository_id?, k_paths?: 3 (1..10), strict_calls?: true }` | Directed call paths between `src` and `tgt` (may cross repos via API contracts). Check `resolved.src` and `resolved.tgt` (`'exact'` vs `'semantic'`). |
 | **Impact / Blast Radius** | `graphify_file_neighbors` | `{ file*, repository_id?, limit?: 50 (1..300), symbols_only?: false }` | Repo-relative file imports, dependents, and per-file blast radius (on combined workspace graphs, disambiguate shared paths as `'<repository_id>::<path>'`). |
@@ -40,7 +40,7 @@ Open-source `graphify` (`uv tool install graphifyy` / `pip install graphifyy`) w
 
 1. **Dual Edge Key Support**:
    - Clustered exports serialize edges under `"links"` (NetworkX 2.x convention), whereas `--no-cluster` / raw `extract` exports serialize edges under `"edges"` (NetworkX 3.x convention).
-   - Helpers MUST read `links` when present as a list/array, else `edges`, else `[]`.
+   - Helpers MUST read `links` when present as a non-empty list/array, else `edges`, else `[]`.
 
 2. **Commit Metadata & Guarded Git Drift**:
    - Resolve `graph_commit` from top-level `data.built_at_commit`, falling back to `data.graph.built_at_commit`, else `null`.
@@ -293,7 +293,8 @@ function Read-SpecKitGraphParsed {
     $rawEdges = @()
     if ($null -ne $data.PSObject.Properties['links'] -and $null -ne $data.links -and ($data.links -is [System.Collections.IEnumerable]) -and -not ($data.links -is [string])) {
         $rawEdges = @($data.links)
-    } elseif ($null -ne $data.PSObject.Properties['edges'] -and $null -ne $data.edges -and ($data.edges -is [System.Collections.IEnumerable]) -and -not ($data.edges -is [string])) {
+    }
+    if ($rawEdges.Count -eq 0 -and $null -ne $data.PSObject.Properties['edges'] -and $null -ne $data.edges -and ($data.edges -is [System.Collections.IEnumerable]) -and -not ($data.edges -is [string])) {
         $rawEdges = @($data.edges)
     }
 
@@ -595,21 +596,29 @@ function Get-SpecKitGraphExtractedPaths {
         [Parameter(Mandatory = $true)]$GraphCodeFiles,
         [AllowEmptyString()][string]$RepoFull = ''
     )
-$results = New-Object System.Collections.Generic.List[string]
+    $results = New-Object System.Collections.Generic.List[string]
     if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $graphCodeByLower = @{}
+    foreach ($gf in $GraphCodeFiles) {
+        $gfStr = [string]$gf
+        $gfLow = $gfStr.ToLowerInvariant()
+        if (-not $graphCodeByLower.ContainsKey($gfLow)) { $graphCodeByLower[$gfLow] = $gfStr }
+    }
+    $expandedText = [regex]::Replace($Text, '\[([^\]]+)\]\(([^)]+)\)', ' $1 $2 ')
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $rawTokens = New-Object System.Collections.Generic.List[string]
-    foreach ($m in [regex]::Matches($Text, '`([^`]+)`')) {
+    foreach ($m in [regex]::Matches($expandedText, '`([^`]+)`')) {
         $rawTokens.Add($m.Groups[1].Value)
     }
-    foreach ($w in ($Text -split '\s+')) {
+    foreach ($w in ($expandedText -split '\s+')) {
         if (-not [string]::IsNullOrWhiteSpace($w)) { $rawTokens.Add($w) }
     }
     foreach ($tok in $rawTokens) {
         $c = $tok.Trim()
-        $c = $c.Trim('`', '''', '"', '(', '[', '<', '{')
-        $c = [regex]::Replace($c, '(:L?\d+(-L?\d+)?)$', '')
-        $c =$c.TrimEnd('`', '''', '"', '.', ',', ';', ':', ')', ']', '>', '}')
+        $c = $c.TrimStart('`', '''', '"', '(', '[', '<', '{')
+        $c = $c.TrimEnd('`', '''', '"', '.', ',', ';', ':', ')', ']', '>', '}')
+        $c = [regex]::Replace($c, '(:L?\d+(-L?\d+)?|#[^\s#]+)$', '')
+        $c = $c.TrimEnd('`', '''', '"', '.', ',', ';', ':', ')', ']', '>', '}')
         if ([string]::IsNullOrWhiteSpace($c)) { continue }
         if ($c.Contains('://') -or $c.StartsWith('/') -or $c.StartsWith('-')) { continue }
         if ($c -match '[*?"<>|\s]') { continue }
@@ -621,6 +630,12 @@ $results = New-Object System.Collections.Generic.List[string]
         if ($norm -match '^[vV]?\d+(\.\d+)+$') { continue }
         if (Test-SpecKitGraphDocExt $norm) { continue }
 
+        if (-not $GraphCodeFiles.Contains($norm)) {
+            $normLow = $norm.ToLowerInvariant()
+            if ($graphCodeByLower.ContainsKey($normLow)) {
+                $norm = $graphCodeByLower[$normLow]
+            }
+        }
         $accepted = $false
         if ($GraphCodeFiles.Contains($norm)) {
             $accepted = $true
@@ -664,7 +679,12 @@ function Invoke-SpecKitGraphLocalImpact {
     $drift = Get-SpecKitGraphGitDrift -RepoRoot $repoFull -GraphFullPath $graphFull -GraphCommit ([string]$parsed.graph_commit)
 
     $graphCodeFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-    foreach ($cn in $parsed.code_nodes) { [void]$graphCodeFiles.Add($cn.source_file) }
+    $graphCodeByLower = @{}
+    foreach ($cn in $parsed.code_nodes) {
+        [void]$graphCodeFiles.Add($cn.source_file)
+        $cfLow = $cn.source_file.ToLowerInvariant()
+        if (-not $graphCodeByLower.ContainsKey($cfLow)) { $graphCodeByLower[$cfLow] = $cn.source_file }
+    }
 
     $parsedTasks = New-Object System.Collections.Generic.List[object]
     $allTaskFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
@@ -711,7 +731,12 @@ function Invoke-SpecKitGraphLocalImpact {
     $targetSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     foreach ($tp in $TargetPaths) {
         $ntp = ConvertTo-SpecKitGraphPosixPath $tp
-        if (-not [string]::IsNullOrEmpty($ntp) -and -not (Test-SpecKitGraphDocExt $ntp)) { [void]$targetSet.Add($ntp) }
+        if (-not [string]::IsNullOrEmpty($ntp) -and -not (Test-SpecKitGraphDocExt $ntp)) {
+            if (-not $graphCodeFiles.Contains($ntp) -and $graphCodeByLower.ContainsKey($ntp.ToLowerInvariant())) {
+                $ntp = $graphCodeByLower[$ntp.ToLowerInvariant()]
+            }
+            [void]$targetSet.Add($ntp)
+        }
     }
     if ($openTaskFiles.Count -gt 0) {
         foreach ($otf in $openTaskFiles) { [void]$targetSet.Add($otf) }
@@ -817,9 +842,18 @@ function Invoke-SpecKitGraphLocalImpact {
         $baseName = [System.IO.Path]::GetFileNameWithoutExtension($tf).ToLowerInvariant()
         $pairedInTasks = $false
         if (-not [string]::IsNullOrEmpty($baseName)) {
+            $esc = [regex]::Escape($baseName)
             foreach ($ttf in $taskTestFiles) {
                 $ttfBase = [System.IO.Path]::GetFileName($ttf).ToLowerInvariant()
-                if ($ttfBase.Contains($baseName)) { $pairedInTasks = $true; break }
+                if ($baseName.Length -ge 2) {
+                    if ($ttfBase -match "(?<![a-z0-9])$esc(?![a-z0-9])") {
+                        $pairedInTasks = $true; break
+                    }
+                } else {
+                    if ($ttfBase -match "(?<![a-z0-9_])(test_${esc}|${esc}_test|${esc}\.test|${esc}\.tests|${esc}\.spec|${esc}_spec|verify_${esc}|verify-${esc})\.") {
+                        $pairedInTasks = $true; break
+                    }
+                }
             }
         }
         if (-not $pairedInTasks) {
@@ -908,7 +942,7 @@ function Invoke-SpecKitGraphLocalImpact {
         }
     }
     foreach ($mt in $missingArr) {
-$findingRows.Add([pscustomobject]@{
+        $findingRows.Add([pscustomobject]@{
             source_ref  = "impact:test:$($mt.target_file)"
             gap_type    = 'missing'
             severity    = 'MEDIUM'
@@ -921,14 +955,14 @@ $findingRows.Add([pscustomobject]@{
     $findingArr = @($findingRows.ToArray())
 
     if (-not [string]::IsNullOrWhiteSpace($OutputMarkdownPath)) {
-$outFull = Resolve-SpecKitGraphLiteralPath $OutputMarkdownPath
-$outDirName = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($outFull))
-$slug = if (-not [string]::IsNullOrWhiteSpace($outDirName)) {$outDirName } else { 'workspace' }
-        $gcText = if ($null -ne $parsed.graph_commit) {$parsed.graph_commit } else { 'null (unrecorded)' }
-        $headText = if ($null -ne $drift.head_sha) {$drift.head_sha } else { 'null (non-git or unborn HEAD)' }
+        $outFull = Resolve-SpecKitGraphLiteralPath $OutputMarkdownPath
+        $outDirName = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($outFull))
+        $slug = if (-not [string]::IsNullOrWhiteSpace($outDirName)) { $outDirName } else { 'workspace' }
+        $gcText = if ($null -ne $parsed.graph_commit) { $parsed.graph_commit } else { 'null (unrecorded)' }
+        $headText = if ($null -ne $drift.head_sha) { $drift.head_sha } else { 'null (non-git or unborn HEAD)' }
         $reachText = if ($drift.graph_commit_reachable) { 'true' } else { 'false' }
         $staleText = if (@($drift.stale_files).Count -gt 0) { (@($drift.stale_files) -join ', ') } else { 'None (0 drifted files)' }
-$targText = if ($targetArr.Count -gt 0) { ($targetArr -join ', ') } else { 'None resolved' }
+        $targText = if ($targetArr.Count -gt 0) { ($targetArr -join ', ') } else { 'None resolved' }
 
         $sb = New-Object System.Text.StringBuilder
         [void]$sb.Append("# Change Impact Report ($slug)`n`n")
@@ -957,7 +991,7 @@ $targText = if ($targetArr.Count -gt 0) { ($targetArr -join ', ') } else { 'None
             [void]$sb.Append("- **Missing Coverage Gaps**: None.`n")
         } else {
             foreach ($mt in $missingArr) {
-                [void]$sb.Append("- **Missing Test Gap**: ``$($mt.target_file)`` — $($mt.reason)`n")
+                [void]$sb.Append("- **Missing Test Gap**: ``$($mt.target_file)`` $([char]0x2014) $($mt.reason)`n")
             }
         }
         [void]$sb.Append("`n## Parallel [P] Task Dependency Collisions & Safe Wave Splitting`n`n")
@@ -1126,13 +1160,21 @@ function Update-SpecKitGraphTasks {
                 $matched = $true
             } elseif ($category -eq 'unaddressed_caller' -and -not [string]::IsNullOrEmpty($callerLow) -and $nt.Contains($callerLow)) {
                 $matched = $true
-            } elseif ($category -eq 'missing_test' -and ($nt -match '(test|tests|__tests__|spec|verify)')) {
-                if (-not [string]::IsNullOrEmpty($targetLow) -and $nt.Contains($targetLow)) {
-                    $matched = $true
-                } elseif ($stemLow.Length -ge 2) {
-                    $esc = [regex]::Escape($stemLow)
-                    if (($nt -match "(?<![a-z0-9_])$esc(?![a-z0-9_])") -or $nt.Contains("test_$stemLow") -or $nt.Contains("${stemLow}_test") -or $nt.Contains("${stemLow}.test") -or $nt.Contains("${stemLow}.spec") -or $nt.Contains("${stemLow}_spec")) {
+            } elseif ($category -eq 'missing_test') {
+                $ntForIntent = [regex]::Replace($nt, '\bspecs/[^\s`]+|\bspec\.md\b', '')
+                if ($ntForIntent -match '\b(tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(test|spec)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(ps1|sh|py)\b') {
+                    if (-not [string]::IsNullOrEmpty($targetLow) -and $ntForIntent.Contains($targetLow)) {
                         $matched = $true
+                    } elseif ($stemLow.Length -ge 2) {
+                        $esc = [regex]::Escape($stemLow)
+                        if ($ntForIntent -match "(?<![a-z0-9])$esc(?![a-z0-9])") {
+                            $matched = $true
+                        }
+                    } elseif ($stemLow.Length -eq 1) {
+                        $esc = [regex]::Escape($stemLow)
+                        if ($ntForIntent -match "(?<![a-z0-9_])(test_${esc}|${esc}_test|${esc}\.test|${esc}\.tests|${esc}\.spec|${esc}_spec|verify_${esc}|verify-${esc})\.") {
+                            $matched = $true
+                        }
                     }
                 }
             }
@@ -1430,7 +1472,7 @@ def parse_graph(graph_full_path):
     graph_commit = gc.strip() if (isinstance(gc, str) and gc.strip()) else None
 
     raw_nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
-    if isinstance(data.get("links"), list):
+    if isinstance(data.get("links"), list) and len(data["links"]) > 0:
         raw_edges = data["links"]
     elif isinstance(data.get("edges"), list):
         raw_edges = data["edges"]
@@ -1652,12 +1694,17 @@ def cmd_local_scout(graph_fs, graph_disp, repo_fs, query, out_fs, top_limit_s, t
 def extract_paths(text, graph_code_files, repo_full):
     if not text or not text.strip():
         return []
-    raw_tokens = [m.group(1) for m in re.finditer(r"`([^`]+)`", text)]
-    raw_tokens.extend(w for w in re.split(r"\s+", text) if w)
+    graph_code_by_lower = {}
+    for gf in graph_code_files:
+        graph_code_by_lower.setdefault(gf.lower(), gf)
+    expanded_text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r" \1 \2 ", text)
+    raw_tokens = [m.group(1) for m in re.finditer(r"`([^`]+)`", expanded_text)]
+    raw_tokens.extend(w for w in re.split(r"\s+", expanded_text) if w)
     out, seen = [], set()
     for tok in raw_tokens:
         c = tok.strip().lstrip("`'\"([<{")
-        c = re.sub(r"(:L?\d+(-L?\d+)?)$", "", c)
+        c = c.rstrip("`'\".,;:)]>}")
+        c = re.sub(r"(:L?\d+(-L?\d+)?|#[^\s#]+)$", "", c)
         c = c.rstrip("`'\".,;:)]>}")
         if not c or "://" in c or c.startswith("/") or c.startswith("-"):
             continue
@@ -1674,6 +1721,8 @@ def extract_paths(text, graph_code_files, repo_full):
             continue
         if re.match(r"^[vV]?\d+(\.\d+)+$", norm) or has_doc_ext(norm):
             continue
+        if norm not in graph_code_files and norm.lower() in graph_code_by_lower:
+            norm = graph_code_by_lower[norm.lower()]
         accepted = False
         if norm in graph_code_files:
             accepted = True
@@ -1704,6 +1753,9 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
         repo_full = os.path.dirname(gp) if os.path.basename(gp).lower() == "graphify-out" else gp
     drift = get_git_drift(repo_full, graph_fs, parsed["graph_commit"])
     graph_code_files = {cn["source_file"] for cn in parsed["code_nodes"]}
+    graph_code_by_lower = {}
+    for gf in graph_code_files:
+        graph_code_by_lower.setdefault(gf.lower(), gf)
 
     parsed_tasks, all_task_files, open_task_files = [], set(), set()
     if tasks_fs and tasks_fs.strip() and os.path.isfile(tasks_fs):
@@ -1729,6 +1781,8 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
     for tp in parse_target_arg(targets_raw):
         ntp = norm_posix(tp)
         if ntp and not has_doc_ext(ntp):
+            if ntp not in graph_code_files and ntp.lower() in graph_code_by_lower:
+                ntp = graph_code_by_lower[ntp.lower()]
             target_set.add(ntp)
     target_set.update(open_task_files if open_task_files else all_task_files)
     if plan_fs and plan_fs.strip() and os.path.isfile(plan_fs):
@@ -1776,7 +1830,15 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
         if is_test_file(tf) or tf in covered:
             continue
         stem = os.path.splitext(tf.split("/")[-1])[0].lower()
-        if stem and any(stem in tt.split("/")[-1].lower() for tt in task_tests):
+        paired = False
+        if stem:
+            esc = re.escape(stem)
+            if len(stem) >= 2:
+                stem_pat = re.compile(rf"(?<![a-z0-9]){esc}(?![a-z0-9])")
+            else:
+                stem_pat = re.compile(rf"(?<![a-z0-9_])(test_{esc}|{esc}_test|{esc}\.test|{esc}\.tests|{esc}\.spec|{esc}_spec|verify_{esc}|verify-{esc})\.")
+            paired = any(stem_pat.search(tt.split("/")[-1].lower()) for tt in task_tests)
+        if paired:
             continue
         missing_rows.append({"target_file": tf, "reason": "No linked automated test edge in graph.json or paired test task in tasks.md"})
 
@@ -1939,12 +2001,18 @@ def cmd_apply_tasks(tasks_fs, tasks_disp, findings_json, apply_flag):
                 hit = True
             elif cat == "unaddressed_caller" and c_low and c_low in nt:
                 hit = True
-            elif cat == "missing_test" and re.search(r"(test|tests|__tests__|spec|verify)", nt):
-                if t_low and t_low in nt:
-                    hit = True
-                elif len(stem) >= 2:
-                    if re.search(rf"(?<![a-z0-9_]){re.escape(stem)}(?![a-z0-9_])", nt) or any(p in nt for p in (f"test_{stem}", f"{stem}_test", f"{stem}.test", f"{stem}.spec", f"{stem}_spec")):
+            elif cat == "missing_test":
+                nt_intent = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", nt)
+                if re.search(r"\b(tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(test|spec)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(ps1|sh|py)\b", nt_intent):
+                    if t_low and t_low in nt_intent:
                         hit = True
+                    elif len(stem) >= 2:
+                        if re.search(rf"(?<![a-z0-9]){re.escape(stem)}(?![a-z0-9])", nt_intent):
+                            hit = True
+                    elif len(stem) == 1:
+                        esc = re.escape(stem)
+                        if re.search(rf"(?<![a-z0-9_])(test_{esc}|{esc}_test|{esc}\.test|{esc}\.tests|{esc}\.spec|{esc}_spec|verify_{esc}|verify-{esc})\.", nt_intent):
+                            hit = True
             if hit:
                 covered = True
                 if ot["id"]:
@@ -2163,7 +2231,7 @@ function parseGraph(graphFullPath) {
     gc = data.graph.built_at_commit.trim();
   }
   const rawNodes = Array.isArray(data.nodes) ? data.nodes : [];
-  const rawEdges = Array.isArray(data.links) ? data.links : (Array.isArray(data.edges) ? data.edges : []);
+  const rawEdges = (Array.isArray(data.links) && data.links.length > 0) ? data.links : (Array.isArray(data.edges) ? data.edges : []);
 
   const nodesById = new Map();
   const codeNodes = [];
@@ -2335,24 +2403,35 @@ function cmdLocalScout(graphFs, graphDisp, repoFs, query, outFs, topLimitS, topi
 
 function extractPaths(text, graphCodeFiles, repoFull) {
   if (!text || !text.trim()) return [];
+  const graphCodeByLower = new Map();
+  for (const gf of graphCodeFiles) {
+    const low = gf.toLowerCase();
+    if (!graphCodeByLower.has(low)) graphCodeByLower.set(low, gf);
+  }
+  const expandedText = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, " $1 $2 ");
   const rawTokens = [];
   let m;
   const btRe = /`([^`]+)`/g;
-  while ((m = btRe.exec(text)) !== null) rawTokens.push(m[1]);
-  for (const w of text.split(/\s+/)) if (w) rawTokens.push(w);
+  while ((m = btRe.exec(expandedText)) !== null) rawTokens.push(m[1]);
+  for (const w of expandedText.split(/\s+/)) if (w) rawTokens.push(w);
   const out = [], seen = new Set();
   for (const tok of rawTokens) {
     let c = tok.trim().replace(/^[`'"([<{]+/, "");
-    c = c.replace(/(:L?\d+(-L?\d+)?)$/, "");
+    c = c.replace(/[`'".,;:)\]>}]+$/, "");
+    c = c.replace(/(:L?\d+(-L?\d+)?|#[^\s#]+)$/, "");
     c = c.replace(/[`'".,;:)\]>}]+$/, "");
     if (!c || c.includes("://") || c.startsWith("/") || c.startsWith("-")) continue;
     if (/[*?"<>|\s]/.test(c)) continue;
-    const norm = normPosix(c);
+    let norm = normPosix(c);
     if (!norm || norm === "." || norm === ".." || norm.startsWith("../")) continue;
     if (norm === ".specify" || norm.startsWith(".specify/")) continue;
     if (norm === "specs" || norm.startsWith("specs/")) continue;
     if (norm === "graphify-out" || norm.startsWith("graphify-out/")) continue;
     if (/^[vV]?\d+(\.\d+)+$/.test(norm) || hasDocExt(norm)) continue;
+    if (!graphCodeFiles.has(norm)) {
+      const cand = graphCodeByLower.get(norm.toLowerCase());
+      if (cand) norm = cand;
+    }
     let accepted = false;
     if (graphCodeFiles.has(norm)) accepted = true;
     else if (norm.includes("/") && hasCodeExt(norm)) accepted = true;
@@ -2383,6 +2462,11 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
   }
   const drift = getGitDrift(repoFull, graphFs, parsed.graph_commit);
   const graphCodeFiles = new Set(parsed.code_nodes.map((cn) => cn.source_file));
+  const graphCodeByLower = new Map();
+  for (const gf of graphCodeFiles) {
+    const low = gf.toLowerCase();
+    if (!graphCodeByLower.has(low)) graphCodeByLower.set(low, gf);
+  }
 
   const parsedTasks = [], allTaskFiles = new Set(), openTaskFiles = new Set();
   if (tasksFs && tasksFs.trim() && isFile(tasksFs)) {
@@ -2404,8 +2488,14 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
 
   const targetSet = new Set();
   for (const tp of parseTargetArg(targetsRaw)) {
-    const ntp = normPosix(tp);
-    if (ntp && !hasDocExt(ntp)) targetSet.add(ntp);
+    let ntp = normPosix(tp);
+    if (ntp && !hasDocExt(ntp)) {
+      if (!graphCodeFiles.has(ntp)) {
+        const cand = graphCodeByLower.get(ntp.toLowerCase());
+        if (cand) ntp = cand;
+      }
+      targetSet.add(ntp);
+    }
   }
   for (const f of (openTaskFiles.size > 0 ? openTaskFiles : allTaskFiles)) targetSet.add(f);
   if (planFs && planFs.trim() && isFile(planFs)) {
@@ -2456,7 +2546,15 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
   for (const tf of targetArr) {
     if (isTestFile(tf) || covered.has(tf)) continue;
     const stem = path.parse(tf.split("/").pop()).name.toLowerCase();
-    if (stem && taskTests.some((tt) => tt.split("/").pop().toLowerCase().includes(stem))) continue;
+    let paired = false;
+    if (stem) {
+      const esc = escRe(stem);
+      const stemPat = stem.length >= 2
+        ? new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`)
+        : new RegExp(`(?:^|[^a-z0-9_])(test_${esc}|${esc}_test|${esc}\\.test|${esc}\\.tests|${esc}\\.spec|${esc}_spec|verify_${esc}|verify-${esc})\\.`);
+      paired = taskTests.some((tt) => stemPat.test(tt.split("/").pop().toLowerCase()));
+    }
+    if (paired) continue;
     missingRows.push({ target_file: tf, reason: "No linked automated test edge in graph.json or paired test task in tasks.md" });
   }
 
@@ -2598,16 +2696,22 @@ function cmdApplyTasks(tasksFs, tasksDisp, findingsJson, applyFlag) {
 
     const sLow = sref.replace(/\\/g, "/").toLowerCase(), cLow = cfile.toLowerCase(), tLow = tfile.toLowerCase();
     const stem = tLow ? path.parse(tLow.split("/").pop()).name : "";
-    const stemRe = stem.length >= 2 ? new RegExp(`(^|[^a-z0-9_])${escRe(stem)}([^a-z0-9_]|$)`) : null;
+    const esc = stem ? escRe(stem) : "";
+    const stemRe = stem.length >= 2
+      ? new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`)
+      : (stem.length === 1 ? new RegExp(`(?:^|[^a-z0-9_])(test_${esc}|${esc}_test|${esc}\\.test|${esc}\\.tests|${esc}\\.spec|${esc}_spec|verify_${esc}|verify-${esc})\\.`) : null);
     let covered = false;
     for (const ot of openTasks) {
       const nt = ot.norm;
       let hit = false;
       if (sLow && nt.includes(sLow)) hit = true;
       else if (cat === "unaddressed_caller" && cLow && nt.includes(cLow)) hit = true;
-      else if (cat === "missing_test" && /(test|tests|__tests__|spec|verify)/.test(nt)) {
-        if (tLow && nt.includes(tLow)) hit = true;
-        else if (stemRe && (stemRe.test(nt) || nt.includes(`test_${stem}`) || nt.includes(`${stem}_test`) || nt.includes(`${stem}.test`) || nt.includes(`${stem}.spec`) || nt.includes(`${stem}_spec`))) hit = true;
+      else if (cat === "missing_test") {
+        const ntIntent = nt.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
+        if (/\b(tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(test|spec)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(ps1|sh|py)\b/.test(ntIntent)) {
+          if (tLow && ntIntent.includes(tLow)) hit = true;
+          else if (stemRe && stemRe.test(ntIntent)) hit = true;
+        }
       }
       if (hit) { covered = true; if (ot.id) covIds.add(ot.id); }
     }
