@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.5"
+  version: "1.6.6"
 ---
 
 ## User Input

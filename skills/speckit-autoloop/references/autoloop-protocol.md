@@ -1,4 +1,4 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.5`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.6`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), zero-token graph impact cache & stamp helpers (`Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash` / `autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.6.5",
+  "version": "1.6.6",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -1025,7 +1025,7 @@ function Initialize-AutoloopState {
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumedGraph = ([bool]$Graph) -or ($null -ne $existing.graph_enabled -and [bool]$existing.graph_enabled)
             $resumed = [ordered]@{
-                version                    = '1.6.5'
+                version                    = '1.6.6'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
@@ -1047,7 +1047,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.6.5'
+        version                    = '1.6.6'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
@@ -1215,7 +1215,7 @@ function Step-AutoloopState {
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $graphEnabled = if ($null -ne $st.graph_enabled) { [bool]$st.graph_enabled } else { $false }
     $updated = [ordered]@{
-        version                    = '1.6.5'
+        version                    = '1.6.6'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
@@ -1371,7 +1371,7 @@ if (fs.existsSync(sp) && !reset) {
     const hasOpen = openCnt > 0;
     const keepConfirm = exStatus === "awaiting_confirmation" && !fpChanged && !hasOpen;
     const resumed = {
-      version: "1.6.5",
+      version: "1.6.6",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1393,7 +1393,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.6.5",
+  version: "1.6.6",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1474,7 +1474,7 @@ if os.path.isfile(sp) and not reset:
         has_open = open_cnt > 0
         keep_confirm = (ex_status == "awaiting_confirmation") and (not fp_changed) and (not has_open)
         resumed = {
-            "version": "1.6.5",
+            "version": "1.6.6",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1496,7 +1496,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.6.5",
+    "version": "1.6.6",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1677,7 +1677,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.6.5",
+  version: "1.6.6",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1813,7 +1813,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.6.5",
+    "version": "1.6.6",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
@@ -1913,50 +1913,134 @@ function Get-AutoloopGraphImpactDecision {
     $impactReportFull = if ($tasksParent) { Join-Path $tasksParent 'impact-report.md' } else { Join-Path $baseDir 'impact-report.md' }
     $impactReportNorm = $impactReportFull.Replace('\', '/')
 
-    $rawTasks = [System.IO.File]::ReadAllText($tasksFull, $utf8NoBom)
-    if ($rawTasks.Length -gt 0 -and $rawTasks[0] -eq [char]0xFEFF) { $rawTasks = $rawTasks.Substring(1) }
+    $rawTaskBytes = [System.IO.File]::ReadAllBytes($tasksFull)
+    $rawTasks = if ($rawTaskBytes.Length -ge 3 -and $rawTaskBytes[0] -eq 0xEF -and $rawTaskBytes[1] -eq 0xBB -and $rawTaskBytes[2] -eq 0xBF) {
+        $utf8NoBom.GetString($rawTaskBytes, 3, $rawTaskBytes.Length - 3)
+    } else {
+        $utf8NoBom.GetString($rawTaskBytes)
+    }
+    $normTasks = ($rawTasks -replace "`r`n", "`n") -replace "`r", "`n"
     $openParallelCount = 0
-    foreach ($line in ($rawTasks -split "`r?`n")) {
+    foreach ($line in ($normTasks -split "`n")) {
         if ($line -cmatch '^\s*-\s*\[\s*\]\s+(?:.*\s)?\[P\](?:\s|$)') {
             $openParallelCount++
+        }
+    }
+
+    function Get-AutoloopMdCodeMask([System.Collections.Generic.List[string]]$MdLines) {
+        $codeMask = New-Object bool[] $MdLines.Count
+        $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1; $fenceCloseMaxIndent = 3
+        $listFenceMaxIndent = 3
+        for ($i = 0; $i -lt $MdLines.Count; $i++) {
+            $ln = $MdLines[$i]
+            if (-not $inFence) {
+                $leadSpaces = 0
+                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
+                $isBlank = [string]::IsNullOrWhiteSpace($ln)
+                if (-not $isBlank) {
+                    $lm = [regex]::Match($ln, '^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)')
+                    if ($lm.Success) {
+                        $listFenceMaxIndent = [Math]::Min($lm.Groups[1].Value.Length + 3, 7)
+                    } elseif ($leadSpaces -lt ($listFenceMaxIndent - 3)) {
+                        $listFenceMaxIndent = 3
+                    }
+                }
+                if ((-not $ln.StartsWith("`t", [System.StringComparison]::Ordinal)) -and ($leadSpaces -le $listFenceMaxIndent)) {
+                    $rest = $ln.Substring($leadSpaces)
+                    $fm = [regex]::Match($rest, '^(`{3,})[^`]*$')
+                    if (-not $fm.Success) { $fm = [regex]::Match($rest, '^(~{3,})') }
+                    if ($fm.Success) {
+                        $tok = $fm.Groups[1].Value
+                        $inFence = $true
+                        $fenceChar = $tok.Substring(0, 1)
+                        $fenceLen = $tok.Length
+                        $fenceStartIdx = $i
+                        $fenceCloseMaxIndent = [Math]::Max(3, $listFenceMaxIndent)
+                        $codeMask[$i] = $true
+                        continue
+                    }
+                }
+                if ((-not $isBlank) -and ($ln -match '^(?: {4,}|\t)')) {
+                    $codeMask[$i] = $true
+                    continue
+                }
+            } else {
+                $codeMask[$i] = $true
+                $leadSpaces = 0
+                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
+                $rest = $ln.Substring($leadSpaces)
+                if (($leadSpaces -le $fenceCloseMaxIndent) -and (-not $rest.StartsWith("`t", [System.StringComparison]::Ordinal))) {
+                    $cm = [regex]::Match($rest, '^(`{3,}|~{3,})[ \t]*$')
+                    if ($cm.Success) {
+                        $closeTok = $cm.Groups[1].Value
+                        if ($closeTok.Substring(0, 1) -ceq $fenceChar -and $closeTok.Length -ge $fenceLen) {
+                            $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1; $fenceCloseMaxIndent = 3
+                        }
+                    }
+                }
+            }
+        }
+        return [pscustomobject]@{
+            CodeMask         = $codeMask
+            UnclosedFenceIdx = if ($inFence) { $fenceStartIdx } else { -1 }
         }
     }
 
     $impactExists = Test-Path -LiteralPath $impactReportFull -PathType Leaf
     $recordedHash = $null
     if ($impactExists) {
-        $rawImp = [System.IO.File]::ReadAllText($impactReportFull, $utf8NoBom)
-        if ($rawImp.Length -gt 0 -and $rawImp[0] -eq [char]0xFEFF) { $rawImp = $rawImp.Substring(1) }
-        $nonFencedLines = New-Object System.Collections.Generic.List[string]
-        $inFence = $false; $fenceChar = ''; $fenceLen = 0
-        foreach ($ln in ($rawImp -split "`r?`n")) {
-            if (-not $inFence) {
-                if ($ln -match '^ {0,3}(`{3,})[^`]*$' -or $ln -match '^ {0,3}(~{3,})') {
-                    $fs = $matches[1]
-                    $inFence = $true
-                    $fenceChar = $fs.Substring(0, 1)
-                    $fenceLen = $fs.Length
-                    continue
+        $rawImpBytes = [System.IO.File]::ReadAllBytes($impactReportFull)
+        $rawImp = if ($rawImpBytes.Length -ge 3 -and $rawImpBytes[0] -eq 0xEF -and $rawImpBytes[1] -eq 0xBB -and $rawImpBytes[2] -eq 0xBF) {
+            $utf8NoBom.GetString($rawImpBytes, 3, $rawImpBytes.Length - 3)
+        } else {
+            $utf8NoBom.GetString($rawImpBytes)
+        }
+        $normImp = ($rawImp -replace "`r`n", "`n") -replace "`r", "`n"
+        if ($normImp.EndsWith("`n", [System.StringComparison]::Ordinal)) {
+            $normImp = $normImp.Substring(0, $normImp.Length - 1)
+        }
+        $impLines = New-Object System.Collections.Generic.List[string]
+        if ($normImp.Length -gt 0) {
+            foreach ($ln in ($normImp -split "`n")) { $impLines.Add($ln) }
+        }
+        $codeMask = (Get-AutoloopMdCodeMask $impLines).CodeMask
+        $tokenRe = New-Object System.Text.RegularExpressions.Regex(
+            '((`+)(?:(?!\2)[\s\S])*?\2)|(<!--\s*speckit-graph-impact-sha256:\s*([0-9a-fA-F]{64})\s*-->)|(<!--[\s\S]*?(?:-->|\z))',
+            [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+        )
+        $legacyHashes = New-Object System.Collections.Generic.List[string]
+        $maskedSegments = New-Object System.Collections.Generic.List[string]
+        $idx = 0
+        while ($idx -lt $impLines.Count) {
+            if ($codeMask[$idx]) { $idx++; continue }
+            $s = $idx
+            while ($idx -lt $impLines.Count -and (-not $codeMask[$idx])) { $idx++ }
+            $e = $idx - 1
+            $segArr = New-Object string[] ($e - $s + 1)
+            for ($j = $s; $j -le $e; $j++) { $segArr[$j - $s] = $impLines[$j] }
+            $segText = $segArr -join "`n"
+            $sb = New-Object System.Text.StringBuilder
+            $pos = 0
+            foreach ($m in $tokenRe.Matches($segText)) {
+                if ($m.Index -gt $pos) { [void]$sb.Append($segText, $pos, $m.Index - $pos) }
+                if ($m.Groups[3].Success) {
+                    $legacyHashes.Add($m.Groups[4].Value.ToLowerInvariant())
                 }
-                if ($ln -match '^(?: {4,}|\t)') { continue }
-                $nonFencedLines.Add($ln)
-            } else {
-                if ($ln -match '^ {0,3}(`{3,}|~{3,})[ \t]*$') {
-                    $closeTok = $matches[1]
-                    if ($closeTok.Substring(0, 1) -ceq $fenceChar -and $closeTok.Length -ge $fenceLen) {
-                        $inFence = $false; $fenceChar = ''; $fenceLen = 0
-                    }
-                }
+                $nlCount = 0
+                $mv = $m.Value
+                for ($ci = 0; $ci -lt $mv.Length; $ci++) { if ($mv[$ci] -eq "`n") { $nlCount++ } }
+                if ($nlCount -gt 0) { [void]$sb.Append([char]10, $nlCount) }
+                $pos = $m.Index + $m.Length
             }
+            if ($pos -lt $segText.Length) { [void]$sb.Append($segText, $pos, $segText.Length - $pos) }
+            $maskedSegments.Add($sb.ToString())
         }
-        $nonFencedImp = ($nonFencedLines.ToArray() -join "`n")
-        $hm = [regex]::Match($nonFencedImp, '(?im)^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b')
-        if (-not $hm.Success) {
-            $nonFencedNoCode = (@($nonFencedLines.ToArray() | ForEach-Object { [regex]::Replace($_, '(`+)(?:(?!\1).)*?\1', '') }) -join "`n")
-            $hm = [regex]::Match($nonFencedNoCode, '(?i)<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->')
-        }
+        $maskedImp = ($maskedSegments.ToArray() -join "`n")
+        $hm = [regex]::Match($maskedImp, '(?im)^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b')
         if ($hm.Success) {
             $recordedHash = $hm.Groups[1].Value.ToLowerInvariant()
+        } elseif ($legacyHashes.Count -gt 0) {
+            $recordedHash = $legacyHashes[0]
         }
     }
 
@@ -2036,8 +2120,12 @@ function Set-AutoloopImpactReportHash {
         return [pscustomobject]$miss
     }
 
-    $raw = [System.IO.File]::ReadAllText($impFull, $utf8NoBom)
-    if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
+    $rawBytes = [System.IO.File]::ReadAllBytes($impFull)
+    $raw = if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+        $utf8NoBom.GetString($rawBytes, 3, $rawBytes.Length - 3)
+    } else {
+        $utf8NoBom.GetString($rawBytes)
+    }
     $norm = ($raw -replace "`r`n", "`n") -replace "`r", "`n"
     if ($norm.EndsWith("`n", [System.StringComparison]::Ordinal)) {
         $norm = $norm.Substring(0, $norm.Length - 1)
@@ -2047,61 +2135,166 @@ function Set-AutoloopImpactReportHash {
         foreach ($ln in ($norm -split "`n")) { $lines.Add($ln) }
     }
 
-    function Get-AutoloopMdFenceMask([System.Collections.Generic.List[string]]$MdLines) {
-        $mask = New-Object bool[] $MdLines.Count
-        $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1
+    function Get-AutoloopMdCodeMask([System.Collections.Generic.List[string]]$MdLines) {
+        $codeMask = New-Object bool[] $MdLines.Count
+        $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1; $fenceCloseMaxIndent = 3
+        $listFenceMaxIndent = 3
         for ($i = 0; $i -lt $MdLines.Count; $i++) {
             $ln = $MdLines[$i]
             if (-not $inFence) {
-                if ($ln -match '^ {0,3}(`{3,})[^`]*$' -or $ln -match '^ {0,3}(~{3,})') {
-                    $fs = $matches[1]
-                    $inFence = $true
-                    $fenceChar = $fs.Substring(0, 1)
-                    $fenceLen = $fs.Length
-                    $fenceStartIdx = $i
-                    $mask[$i] = $true
-                } elseif ($ln -match '^(?: {4,}|\t)') {
-                    $mask[$i] = $true
+                $leadSpaces = 0
+                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
+                $isBlank = [string]::IsNullOrWhiteSpace($ln)
+                if (-not $isBlank) {
+                    $lm = [regex]::Match($ln, '^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)')
+                    if ($lm.Success) {
+                        $listFenceMaxIndent = [Math]::Min($lm.Groups[1].Value.Length + 3, 7)
+                    } elseif ($leadSpaces -lt ($listFenceMaxIndent - 3)) {
+                        $listFenceMaxIndent = 3
+                    }
+                }
+                if ((-not $ln.StartsWith("`t", [System.StringComparison]::Ordinal)) -and ($leadSpaces -le $listFenceMaxIndent)) {
+                    $rest = $ln.Substring($leadSpaces)
+                    $fm = [regex]::Match($rest, '^(`{3,})[^`]*$')
+                    if (-not $fm.Success) { $fm = [regex]::Match($rest, '^(~{3,})') }
+                    if ($fm.Success) {
+                        $tok = $fm.Groups[1].Value
+                        $inFence = $true
+                        $fenceChar = $tok.Substring(0, 1)
+                        $fenceLen = $tok.Length
+                        $fenceStartIdx = $i
+                        $fenceCloseMaxIndent = [Math]::Max(3, $listFenceMaxIndent)
+                        $codeMask[$i] = $true
+                        continue
+                    }
+                }
+                if ((-not $isBlank) -and ($ln -match '^(?: {4,}|\t)')) {
+                    $codeMask[$i] = $true
+                    continue
                 }
             } else {
-                $mask[$i] = $true
-                if ($ln -match '^ {0,3}(`{3,}|~{3,})[ \t]*$') {
-                    $closeTok = $matches[1]
-                    if ($closeTok.Substring(0, 1) -ceq $fenceChar -and $closeTok.Length -ge $fenceLen) {
-                        $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1
+                $codeMask[$i] = $true
+                $leadSpaces = 0
+                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
+                $rest = $ln.Substring($leadSpaces)
+                if (($leadSpaces -le $fenceCloseMaxIndent) -and (-not $rest.StartsWith("`t", [System.StringComparison]::Ordinal))) {
+                    $cm = [regex]::Match($rest, '^(`{3,}|~{3,})[ \t]*$')
+                    if ($cm.Success) {
+                        $closeTok = $cm.Groups[1].Value
+                        if ($closeTok.Substring(0, 1) -ceq $fenceChar -and $closeTok.Length -ge $fenceLen) {
+                            $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1; $fenceCloseMaxIndent = 3
+                        }
                     }
                 }
             }
         }
         return [pscustomobject]@{
-            Mask             = $mask
+            CodeMask         = $codeMask
             UnclosedFenceIdx = if ($inFence) { $fenceStartIdx } else { -1 }
         }
     }
 
-    $rawFenceInfo = Get-AutoloopMdFenceMask $lines
-    $rawFenceMask = $rawFenceInfo.Mask
-    $staleCommentPattern = '(?i)^ {0,3}<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$'
-    $inlineCommentPattern = '(?i)((`+)(?:(?!\2).)*?\2)|\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->'
+    $tokenRe = New-Object System.Text.RegularExpressions.Regex(
+        '((`+)(?:(?!\2)[\s\S])*?\2)|(<!--\s*speckit-graph-impact-sha256:\s*([0-9a-fA-F]{64})\s*-->)|(<!--[\s\S]*?(?:-->|\z))',
+        [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    )
+    $sentinel = ([char]0) + 'SPECKIT_STAMP_DEL' + ([char]0)
+    $sentinelStripRe = New-Object System.Text.RegularExpressions.Regex('[ \t]*\x00SPECKIT_STAMP_DEL\x00')
+
+    $rawCodeMask = (Get-AutoloopMdCodeMask $lines).CodeMask
     $cleanedLines = New-Object System.Collections.Generic.List[string]
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        $ln = $lines[$i]
-        if ($rawFenceMask[$i]) {
-            $cleanedLines.Add($ln)
+    $idx = 0
+    while ($idx -lt $lines.Count) {
+        if ($rawCodeMask[$idx]) {
+            $cleanedLines.Add($lines[$idx])
+            $idx++
+            continue
+        }
+        $s = $idx
+        while ($idx -lt $lines.Count -and (-not $rawCodeMask[$idx])) { $idx++ }
+        $e = $idx - 1
+        $segArr = New-Object string[] ($e - $s + 1)
+        for ($j = $s; $j -le $e; $j++) { $segArr[$j - $s] = $lines[$j] }
+        $segText = $segArr -join "`n"
+        $sb = New-Object System.Text.StringBuilder
+        $pos = 0
+        $hasLegacy = $false
+        foreach ($m in $tokenRe.Matches($segText)) {
+            if ($m.Groups[3].Success) {
+                $hasLegacy = $true
+                if ($m.Index -gt $pos) { [void]$sb.Append($segText, $pos, $m.Index - $pos) }
+                [void]$sb.Append($sentinel)
+                $pos = $m.Index + $m.Length
+            }
+        }
+        if (-not $hasLegacy) {
+            for ($j = $s; $j -le $e; $j++) { $cleanedLines.Add($lines[$j]) }
         } else {
-            if ($ln -match $staleCommentPattern) { continue }
-            $cleanedLines.Add([regex]::Replace($ln, $inlineCommentPattern, { param($m) if ($m.Groups[1].Success) { $m.Groups[1].Value } else { '' } }))
+            if ($pos -lt $segText.Length) { [void]$sb.Append($segText, $pos, $segText.Length - $pos) }
+            foreach ($rl in ($sb.ToString() -split "`n")) {
+                if ($rl.IndexOf($sentinel, [System.StringComparison]::Ordinal) -ge 0) {
+                    $stripped = $sentinelStripRe.Replace($rl, '')
+                    if (-not [string]::IsNullOrWhiteSpace($stripped)) {
+                        $cleanedLines.Add($stripped)
+                    }
+                } else {
+                    $cleanedLines.Add($rl)
+                }
+            }
         }
     }
     $lines = $cleanedLines
-    $fenceInfo = Get-AutoloopMdFenceMask $lines
-    $fenceMask = $fenceInfo.Mask
-    $unclosedFenceIdx = $fenceInfo.UnclosedFenceIdx
+
+    $codeInfo = Get-AutoloopMdCodeMask $lines
+    $codeMask = $codeInfo.CodeMask
+    $unclosedFenceIdx = $codeInfo.UnclosedFenceIdx
+    $activeMask = New-Object bool[] $lines.Count
+    if ($lines.Count -gt 0) {
+        [System.Array]::Copy($codeMask, $activeMask, $lines.Count)
+    }
+    $unclosedCommentIdx = -1
+    $idx = 0
+    while ($idx -lt $lines.Count) {
+        if ($codeMask[$idx]) { $idx++; continue }
+        $s = $idx
+        while ($idx -lt $lines.Count -and (-not $codeMask[$idx])) { $idx++ }
+        $e = $idx - 1
+        $segArr = New-Object string[] ($e - $s + 1)
+        for ($j = $s; $j -le $e; $j++) { $segArr[$j - $s] = $lines[$j] }
+        $segText = $segArr -join "`n"
+        foreach ($m in $tokenRe.Matches($segText)) {
+            $beforeMatch = $segText.Substring(0, $m.Index)
+            $l0 = $s
+            for ($ci = 0; $ci -lt $beforeMatch.Length; $ci++) { if ($beforeMatch[$ci] -eq "`n") { $l0++ } }
+            $mv = $m.Value
+            $k = 0
+            for ($ci = 0; $ci -lt $mv.Length; $ci++) { if ($mv[$ci] -eq "`n") { $k++ } }
+            if ($m.Groups[1].Success) {
+                if ($k -ge 1) {
+                    for ($li = $l0 + 1; $li -le ($l0 + $k) -and $li -lt $lines.Count; $li++) {
+                        $activeMask[$li] = $true
+                    }
+                }
+            } elseif ($m.Groups[5].Success) {
+                for ($li = $l0 + 1; $li -le ($l0 + $k) -and $li -lt $lines.Count; $li++) {
+                    $activeMask[$li] = $true
+                }
+                $lastNl = $beforeMatch.LastIndexOf("`n", [System.StringComparison]::Ordinal)
+                $c0 = if ($lastNl -lt 0) { $m.Index } else { $m.Index - $lastNl - 1 }
+                if ([string]::IsNullOrWhiteSpace($lines[$l0].Substring(0, $c0))) {
+                    $activeMask[$l0] = $true
+                }
+                if ((-not $mv.EndsWith('-->', [System.StringComparison]::Ordinal)) -and ($unclosedCommentIdx -lt 0)) {
+                    $unclosedCommentIdx = $l0
+                }
+            }
+        }
+    }
 
     $hashLine = "- **Code + Tasks SHA-256**: $hex"
     $existingIdxs = New-Object System.Collections.Generic.List[int]
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ((-not $fenceMask[$i]) -and $lines[$i] -match '(?i)^-\s*\*\*Code \+ Tasks SHA-256\*\*:') {
+        if ((-not $activeMask[$i]) -and $lines[$i] -match '(?i)^-\s*\*\*Code \+ Tasks SHA-256\*\*:') {
             $existingIdxs.Add($i)
         }
     }
@@ -2113,14 +2306,14 @@ function Set-AutoloopImpactReportHash {
     } else {
         $targetIdx = -1
         for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ((-not $fenceMask[$i]) -and $lines[$i] -match '(?i)^-\s*\*\*Target Files\*\*:') { $targetIdx = $i; break }
+            if ((-not $activeMask[$i]) -and $lines[$i] -match '(?i)^-\s*\*\*Target Files\*\*:') { $targetIdx = $i; break }
         }
         if ($targetIdx -ge 0) {
             $lines.Insert($targetIdx + 1, $hashLine)
         } else {
             $snapIdx = -1
             for ($i = 0; $i -lt $lines.Count; $i++) {
-                if ((-not $fenceMask[$i]) -and $lines[$i] -match '(?i)^##\s+Snapshot & Scope Metadata\s*$') { $snapIdx = $i; break }
+                if ((-not $activeMask[$i]) -and $lines[$i] -match '(?i)^##\s+Snapshot & Scope Metadata\s*$') { $snapIdx = $i; break }
             }
             if ($snapIdx -ge 0) {
                 if (($snapIdx + 1 -lt $lines.Count) -and [string]::IsNullOrWhiteSpace($lines[$snapIdx + 1])) {
@@ -2134,7 +2327,7 @@ function Set-AutoloopImpactReportHash {
             } else {
                 $hIdx = -1
                 for ($i = 0; $i -lt $lines.Count; $i++) {
-                    if ((-not $fenceMask[$i]) -and $lines[$i] -match '^#\s+') { $hIdx = $i; break }
+                    if ((-not $activeMask[$i]) -and $lines[$i] -match '^#\s+') { $hIdx = $i; break }
                 }
                 if ($hIdx -ge 0) {
                     $ins = New-Object System.Collections.Generic.List[string]
@@ -2156,23 +2349,32 @@ function Set-AutoloopImpactReportHash {
                         }
                         $lines.InsertRange($hIdx + 1, [string[]]$ins.ToArray())
                     }
-                } elseif ($unclosedFenceIdx -ge 0) {
-                    $ins = New-Object System.Collections.Generic.List[string]
-                    if (($unclosedFenceIdx -gt 0) -and (-not [string]::IsNullOrWhiteSpace($lines[$unclosedFenceIdx - 1]))) {
-                        $ins.Add('')
-                    }
-                    $ins.Add('## Snapshot & Scope Metadata')
-                    $ins.Add('')
-                    $ins.Add($hashLine)
-                    $ins.Add('')
-                    $lines.InsertRange($unclosedFenceIdx, [string[]]$ins.ToArray())
                 } else {
-                    if (($lines.Count -gt 0) -and (-not [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1]))) {
-                        $lines.Add('')
+                    $earliestUnclosedIdx = if ($unclosedFenceIdx -ge 0 -and $unclosedCommentIdx -ge 0) {
+                        [Math]::Min($unclosedFenceIdx, $unclosedCommentIdx)
+                    } elseif ($unclosedFenceIdx -ge 0) {
+                        $unclosedFenceIdx
+                    } else {
+                        $unclosedCommentIdx
                     }
-                    $lines.Add('## Snapshot & Scope Metadata')
-                    $lines.Add('')
-                    $lines.Add($hashLine)
+                    if ($earliestUnclosedIdx -ge 0) {
+                        $ins = New-Object System.Collections.Generic.List[string]
+                        if (($earliestUnclosedIdx -gt 0) -and (-not [string]::IsNullOrWhiteSpace($lines[$earliestUnclosedIdx - 1]))) {
+                            $ins.Add('')
+                        }
+                        $ins.Add('## Snapshot & Scope Metadata')
+                        $ins.Add('')
+                        $ins.Add($hashLine)
+                        $ins.Add('')
+                        $lines.InsertRange($earliestUnclosedIdx, [string[]]$ins.ToArray())
+                    } else {
+                        if (($lines.Count -gt 0) -and (-not [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1]))) {
+                            $lines.Add('')
+                        }
+                        $lines.Add('## Snapshot & Scope Metadata')
+                        $lines.Add('')
+                        $lines.Add($hashLine)
+                    }
                 }
             }
         }
@@ -2266,45 +2468,102 @@ const tasksFull = path.isAbsolute(tasksIn) ? path.resolve(tasksIn) : path.resolv
 const impactReportFull = path.join(path.dirname(tasksFull), "impact-report.md");
 const impactReportNorm = impactReportFull.replace(/\\/g, "/");
 
-const rawTasks = fs.readFileSync(tasksFull, "utf8").replace(/^\uFEFF/, "");
+const rawTasks = fs.readFileSync(tasksFull, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 let openParallelCount = 0;
-for (const line of rawTasks.split(/\r?\n/)) {
+for (const line of rawTasks.split("\n")) {
   if (/^\s*-\s*\[\s*\]\s+(?:.*\s)?\[P\](?:\s|$)/.test(line)) {
     openParallelCount++;
   }
 }
 
-const impactExists = fs.existsSync(impactReportFull) && fs.statSync(impactReportFull).isFile();
-let recordedHash = null;
-if (impactExists) {
-  const rawImp = fs.readFileSync(impactReportFull, "utf8").replace(/^\uFEFF/, "");
-  const nonFencedLines = [];
-  let inFence = false, fenceChar = "", fenceLen = 0;
-  for (const ln of rawImp.split(/\r?\n/)) {
+const getCodeMask = (mdLines) => {
+  const codeMask = new Array(mdLines.length).fill(false);
+  let inFence = false, fenceChar = "", fenceLen = 0, fenceStartIdx = -1, fenceCloseMaxIndent = 3;
+  let listFenceMaxIndent = 3;
+  for (let i = 0; i < mdLines.length; i++) {
+    const ln = mdLines[i];
     if (!inFence) {
-      const fm = ln.match(/^ {0,3}(`{3,})[^`]*$/) || ln.match(/^ {0,3}(~{3,})/);
-      if (fm) {
-        inFence = true;
-        fenceChar = fm[1][0];
-        fenceLen = fm[1].length;
+      let leadSpaces = 0;
+      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
+      const isBlank = ln.trim() === "";
+      if (!isBlank) {
+        const lm = ln.match(/^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)/);
+        if (lm) {
+          listFenceMaxIndent = Math.min(lm[1].length + 3, 7);
+        } else if (leadSpaces < listFenceMaxIndent - 3) {
+          listFenceMaxIndent = 3;
+        }
+      }
+      if (!ln.startsWith("\t") && leadSpaces <= listFenceMaxIndent) {
+        const rest = ln.slice(leadSpaces);
+        const fm = rest.match(/^(`{3,})[^`]*$/) || rest.match(/^(~{3,})/);
+        if (fm) {
+          inFence = true;
+          fenceChar = fm[1][0];
+          fenceLen = fm[1].length;
+          fenceStartIdx = i;
+          fenceCloseMaxIndent = Math.max(3, listFenceMaxIndent);
+          codeMask[i] = true;
+          continue;
+        }
+      }
+      if (!isBlank && /^(?: {4,}|\t)/.test(ln)) {
+        codeMask[i] = true;
         continue;
       }
-      if (/^(?: {4,}|\t)/.test(ln)) continue;
-      nonFencedLines.push(ln);
     } else {
-      const cm = ln.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
-        inFence = false; fenceChar = ""; fenceLen = 0;
+      codeMask[i] = true;
+      let leadSpaces = 0;
+      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
+      const rest = ln.slice(leadSpaces);
+      if (leadSpaces <= fenceCloseMaxIndent && !rest.startsWith("\t")) {
+        const cm = rest.match(/^(`{3,}|~{3,})[ \t]*$/);
+        if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
+          inFence = false; fenceChar = ""; fenceLen = 0; fenceStartIdx = -1; fenceCloseMaxIndent = 3;
+        }
       }
     }
   }
-  const nonFencedImp = nonFencedLines.join("\n");
-  let m = nonFencedImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im);
-  if (!m) {
-    const nonFencedNoCode = nonFencedLines.map((ln) => ln.replace(/(`+)(?:(?!\1).)*?\1/g, "")).join("\n");
-    m = nonFencedNoCode.match(/<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->/i);
+  return { codeMask, unclosedFenceIdx: inFence ? fenceStartIdx : -1 };
+};
+
+const countNl = (s) => {
+  let c = 0;
+  for (let j = 0; j < s.length; j++) if (s.charCodeAt(j) === 10) c++;
+  return c;
+};
+
+const impactExists = fs.existsSync(impactReportFull) && fs.statSync(impactReportFull).isFile();
+let recordedHash = null;
+if (impactExists) {
+  let normImp = fs.readFileSync(impactReportFull, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (normImp.endsWith("\n")) normImp = normImp.slice(0, -1);
+  const impLines = normImp.length > 0 ? normImp.split("\n") : [];
+  const { codeMask } = getCodeMask(impLines);
+  const tokenRe = /((`+)(?:(?!\2)[\s\S])*?\2)|(<!--\s*speckit-graph-impact-sha256:\s*([0-9a-fA-F]{64})\s*-->)|(<!--[\s\S]*?(?:-->|$))/gi;
+  const legacyHashes = [];
+  const maskedSegments = [];
+  let idx = 0;
+  while (idx < impLines.length) {
+    if (codeMask[idx]) { idx++; continue; }
+    const s = idx;
+    while (idx < impLines.length && !codeMask[idx]) idx++;
+    const e = idx - 1;
+    const segText = impLines.slice(s, e + 1).join("\n");
+    tokenRe.lastIndex = 0;
+    const maskedSeg = segText.replace(tokenRe, (m, g1, g2, g3, g4) => {
+      if (g3 !== undefined) legacyHashes.push(g4.toLowerCase());
+      return "\n".repeat(countNl(m));
+    });
+    maskedSegments.push(maskedSeg);
   }
-  if (m) recordedHash = m[1].toLowerCase();
+  const maskedImp = maskedSegments.join("\n");
+  const m = maskedImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im);
+  if (m) {
+    recordedHash = m[1].toLowerCase();
+  } else if (legacyHashes.length > 0) {
+    recordedHash = legacyHashes[0];
+  }
 }
 
 const currentHash = String(ws.code_tasks_sha256);
@@ -2377,42 +2636,93 @@ tasks_full = os.path.abspath(tasks_in) if os.path.isabs(tasks_in) else os.path.a
 impact_report_full = os.path.join(os.path.dirname(tasks_full), "impact-report.md")
 impact_report_norm = impact_report_full.replace("\\", "/")
 
-with open(tasks_full, "r", encoding="utf-8-sig") as fh:
-    raw_tasks = fh.read()
+with open(tasks_full, "rb") as fh:
+    raw_tasks_bytes = fh.read()
+if raw_tasks_bytes.startswith(b"\xef\xbb\xbf"):
+    raw_tasks_bytes = raw_tasks_bytes[3:]
+raw_tasks = raw_tasks_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 open_parallel_count = 0
-for line in re.split(r"\r?\n", raw_tasks):
+for line in raw_tasks.split("\n"):
     if re.match(r"^\s*-\s*\[\s*\]\s+(?:.*\s)?\[P\](?:\s|$)", line):
         open_parallel_count += 1
+
+def get_code_mask(md_lines):
+    code_mask = [False] * len(md_lines)
+    in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
+    list_fence_max_indent = 3
+    for i, ln in enumerate(md_lines):
+        if not in_fence:
+            lead_spaces = len(ln) - len(ln.lstrip(" "))
+            is_blank = (ln.strip() == "")
+            if not is_blank:
+                lm = re.match(r"^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)", ln)
+                if lm:
+                    list_fence_max_indent = min(len(lm.group(1)) + 3, 7)
+                elif lead_spaces < (list_fence_max_indent - 3):
+                    list_fence_max_indent = 3
+            if not ln.startswith("\t") and lead_spaces <= list_fence_max_indent:
+                rest = ln[lead_spaces:]
+                fm = re.match(r"^(`{3,})[^`]*$", rest) or re.match(r"^(~{3,})", rest)
+                if fm:
+                    in_fence = True
+                    fence_char = fm.group(1)[0]
+                    fence_len = len(fm.group(1))
+                    fence_start_idx = i
+                    fence_close_max_indent = max(3, list_fence_max_indent)
+                    code_mask[i] = True
+                    continue
+            if not is_blank and re.match(r"^(?: {4,}|\t)", ln):
+                code_mask[i] = True
+                continue
+        else:
+            code_mask[i] = True
+            lead_spaces = len(ln) - len(ln.lstrip(" "))
+            rest = ln[lead_spaces:]
+            if lead_spaces <= fence_close_max_indent and not rest.startswith("\t"):
+                cm = re.match(r"^(`{3,}|~{3,})[ \t]*$", rest)
+                if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
+                    in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
+    return code_mask, (fence_start_idx if in_fence else -1)
 
 impact_exists = os.path.isfile(impact_report_full)
 recorded_hash = None
 if impact_exists:
-    with open(impact_report_full, "r", encoding="utf-8-sig") as fh:
-        raw_imp = fh.read()
-    non_fenced_lines = []
-    in_fence, fence_char, fence_len = False, "", 0
-    for ln in re.split(r"\r?\n", raw_imp):
-        if not in_fence:
-            fm = re.match(r"^ {0,3}(`{3,})[^`]*$", ln) or re.match(r"^ {0,3}(~{3,})", ln)
-            if fm:
-                in_fence = True
-                fence_char = fm.group(1)[0]
-                fence_len = len(fm.group(1))
-                continue
-            if re.match(r"^(?: {4,}|\t)", ln):
-                continue
-            non_fenced_lines.append(ln)
-        else:
-            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", ln)
-            if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
-                in_fence, fence_char, fence_len = False, "", 0
-    non_fenced_imp = "\n".join(non_fenced_lines)
-    m = re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", non_fenced_imp, re.I | re.M)
-    if not m:
-        non_fenced_no_code = "\n".join(re.sub(r"(`+)(?:(?!\1).)*?\1", "", ln) for ln in non_fenced_lines)
-        m = re.search(r"<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->", non_fenced_no_code, re.I)
+    with open(impact_report_full, "rb") as fh:
+        raw_imp_bytes = fh.read()
+    if raw_imp_bytes.startswith(b"\xef\xbb\xbf"):
+        raw_imp_bytes = raw_imp_bytes[3:]
+    norm_imp = raw_imp_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    if norm_imp.endswith("\n"):
+        norm_imp = norm_imp[:-1]
+    imp_lines = norm_imp.split("\n") if norm_imp else []
+    code_mask, _ = get_code_mask(imp_lines)
+    token_re = re.compile(
+        r"((`+)(?:(?!\2)[\s\S])*?\2)|(<!--\s*speckit-graph-impact-sha256:\s*([0-9a-fA-F]{64})\s*-->)|(<!--[\s\S]*?(?:-->|\Z))",
+        re.I,
+    )
+    legacy_hashes = []
+    masked_segments = []
+    idx = 0
+    while idx < len(imp_lines):
+        if code_mask[idx]:
+            idx += 1
+            continue
+        s = idx
+        while idx < len(imp_lines) and not code_mask[idx]:
+            idx += 1
+        e = idx - 1
+        seg_text = "\n".join(imp_lines[s:e + 1])
+        def _mask_tok(m):
+            if m.group(3) is not None:
+                legacy_hashes.append(m.group(4).lower())
+            return "\n" * m.group(0).count("\n")
+        masked_segments.append(token_re.sub(_mask_tok, seg_text))
+    masked_imp = "\n".join(masked_segments)
+    m = re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", masked_imp, re.I | re.M)
     if m:
         recorded_hash = m.group(1).lower()
+    elif legacy_hashes:
+        recorded_hash = legacy_hashes[0]
 
 current_hash = str(ws["code_tasks_sha256"])
 open_count = int(ws["open_count"])
@@ -2508,61 +2818,146 @@ if (!fs.existsSync(impFull) || !fs.statSync(impFull).isFile()) {
 let norm = fs.readFileSync(impFull, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 if (norm.endsWith("\n")) norm = norm.slice(0, -1);
 const rawLines = norm.length > 0 ? norm.split("\n") : [];
-const getFenceMask = (mdLines) => {
-  const mask = new Array(mdLines.length).fill(false);
-  let inFence = false, fenceChar = "", fenceLen = 0, fenceStartIdx = -1;
+const getCodeMask = (mdLines) => {
+  const codeMask = new Array(mdLines.length).fill(false);
+  let inFence = false, fenceChar = "", fenceLen = 0, fenceStartIdx = -1, fenceCloseMaxIndent = 3;
+  let listFenceMaxIndent = 3;
   for (let i = 0; i < mdLines.length; i++) {
     const ln = mdLines[i];
     if (!inFence) {
-      const fm = ln.match(/^ {0,3}(`{3,})[^`]*$/) || ln.match(/^ {0,3}(~{3,})/);
-      if (fm) {
-        inFence = true;
-        fenceChar = fm[1][0];
-        fenceLen = fm[1].length;
-        fenceStartIdx = i;
-        mask[i] = true;
-      } else if (/^(?: {4,}|\t)/.test(ln)) {
-        mask[i] = true;
+      let leadSpaces = 0;
+      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
+      const isBlank = ln.trim() === "";
+      if (!isBlank) {
+        const lm = ln.match(/^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)/);
+        if (lm) {
+          listFenceMaxIndent = Math.min(lm[1].length + 3, 7);
+        } else if (leadSpaces < listFenceMaxIndent - 3) {
+          listFenceMaxIndent = 3;
+        }
+      }
+      if (!ln.startsWith("\t") && leadSpaces <= listFenceMaxIndent) {
+        const rest = ln.slice(leadSpaces);
+        const fm = rest.match(/^(`{3,})[^`]*$/) || rest.match(/^(~{3,})/);
+        if (fm) {
+          inFence = true;
+          fenceChar = fm[1][0];
+          fenceLen = fm[1].length;
+          fenceStartIdx = i;
+          fenceCloseMaxIndent = Math.max(3, listFenceMaxIndent);
+          codeMask[i] = true;
+          continue;
+        }
+      }
+      if (!isBlank && /^(?: {4,}|\t)/.test(ln)) {
+        codeMask[i] = true;
+        continue;
       }
     } else {
-      mask[i] = true;
-      const cm = ln.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
-        inFence = false; fenceChar = ""; fenceLen = 0; fenceStartIdx = -1;
+      codeMask[i] = true;
+      let leadSpaces = 0;
+      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
+      const rest = ln.slice(leadSpaces);
+      if (leadSpaces <= fenceCloseMaxIndent && !rest.startsWith("\t")) {
+        const cm = rest.match(/^(`{3,}|~{3,})[ \t]*$/);
+        if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
+          inFence = false; fenceChar = ""; fenceLen = 0; fenceStartIdx = -1; fenceCloseMaxIndent = 3;
+        }
       }
     }
   }
-  return { mask, unclosedFenceIdx: inFence ? fenceStartIdx : -1 };
+  return { codeMask, unclosedFenceIdx: inFence ? fenceStartIdx : -1 };
 };
-const { mask: rawFenceMask } = getFenceMask(rawLines);
-const staleCommentRe = /^ {0,3}<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$/i;
-const inlineCommentRe = /((`+)(?:(?!\2).)*?\2)|\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->/gi;
+const countNl = (s) => {
+  let c = 0;
+  for (let j = 0; j < s.length; j++) if (s.charCodeAt(j) === 10) c++;
+  return c;
+};
+const tokenRe = /((`+)(?:(?!\2)[\s\S])*?\2)|(<!--\s*speckit-graph-impact-sha256:\s*([0-9a-fA-F]{64})\s*-->)|(<!--[\s\S]*?(?:-->|$))/gi;
+const sentinel = "\x00SPECKIT_STAMP_DEL\x00";
+const sentinelStripRe = /[ \t]*\x00SPECKIT_STAMP_DEL\x00/g;
+
+const { codeMask: rawCodeMask } = getCodeMask(rawLines);
 const lines = [];
-for (let i = 0; i < rawLines.length; i++) {
-  const ln = rawLines[i];
-  if (rawFenceMask[i]) {
-    lines.push(ln);
+let idx = 0;
+while (idx < rawLines.length) {
+  if (rawCodeMask[idx]) {
+    lines.push(rawLines[idx]);
+    idx++;
+    continue;
+  }
+  const s = idx;
+  while (idx < rawLines.length && !rawCodeMask[idx]) idx++;
+  const e = idx - 1;
+  const segLines = rawLines.slice(s, e + 1);
+  const segText = segLines.join("\n");
+  let hasLegacy = false;
+  tokenRe.lastIndex = 0;
+  const replaced = segText.replace(tokenRe, (m, g1, g2, g3) => {
+    if (g3 !== undefined) {
+      hasLegacy = true;
+      return sentinel;
+    }
+    return m;
+  });
+  if (!hasLegacy) {
+    for (const sl of segLines) lines.push(sl);
   } else {
-    if (staleCommentRe.test(ln)) continue;
-    lines.push(ln.replace(inlineCommentRe, (m, codeSpan) => (codeSpan !== undefined ? codeSpan : "")));
+    for (const rl of replaced.split("\n")) {
+      if (rl.includes(sentinel)) {
+        const stripped = rl.replace(sentinelStripRe, "");
+        if (stripped.trim() !== "") lines.push(stripped);
+      } else {
+        lines.push(rl);
+      }
+    }
   }
 }
-const { mask: fenceMask, unclosedFenceIdx } = getFenceMask(lines);
+
+const { codeMask, unclosedFenceIdx } = getCodeMask(lines);
+const activeMask = codeMask.slice();
+let unclosedCommentIdx = -1;
+idx = 0;
+while (idx < lines.length) {
+  if (codeMask[idx]) { idx++; continue; }
+  const s = idx;
+  while (idx < lines.length && !codeMask[idx]) idx++;
+  const e = idx - 1;
+  const segText = lines.slice(s, e + 1).join("\n");
+  tokenRe.lastIndex = 0;
+  let m;
+  while ((m = tokenRe.exec(segText)) !== null) {
+    const beforeMatch = segText.slice(0, m.index);
+    const l0 = s + countNl(beforeMatch);
+    const k = countNl(m[0]);
+    if (m[1] !== undefined) {
+      if (k >= 1) {
+        for (let li = l0 + 1; li <= l0 + k && li < lines.length; li++) activeMask[li] = true;
+      }
+    } else if (m[5] !== undefined) {
+      for (let li = l0 + 1; li <= l0 + k && li < lines.length; li++) activeMask[li] = true;
+      const lastNl = beforeMatch.lastIndexOf("\n");
+      const c0 = lastNl < 0 ? m.index : m.index - lastNl - 1;
+      if (lines[l0].slice(0, c0).trim() === "") activeMask[l0] = true;
+      if (!m[0].endsWith("-->") && unclosedCommentIdx < 0) unclosedCommentIdx = l0;
+    }
+  }
+}
 const hashLine = `- **Code + Tasks SHA-256**: ${hex}`;
 
 const existingIdxs = [];
 for (let i = 0; i < lines.length; i++) {
-  if (!fenceMask[i] && /^-\s*\*\*Code \+ Tasks SHA-256\*\*:/i.test(lines[i])) existingIdxs.push(i);
+  if (!activeMask[i] && /^-\s*\*\*Code \+ Tasks SHA-256\*\*:/i.test(lines[i])) existingIdxs.push(i);
 }
 if (existingIdxs.length > 0) {
   lines[existingIdxs[0]] = hashLine;
   for (let k = existingIdxs.length - 1; k >= 1; k--) lines.splice(existingIdxs[k], 1);
 } else {
-  const targetIdx = lines.findIndex((ln, i) => !fenceMask[i] && /^-\s*\*\*Target Files\*\*:/i.test(ln));
+  const targetIdx = lines.findIndex((ln, i) => !activeMask[i] && /^-\s*\*\*Target Files\*\*:/i.test(ln));
   if (targetIdx >= 0) {
     lines.splice(targetIdx + 1, 0, hashLine);
   } else {
-    const snapIdx = lines.findIndex((ln, i) => !fenceMask[i] && /^##\s+Snapshot & Scope Metadata\s*$/i.test(ln));
+    const snapIdx = lines.findIndex((ln, i) => !activeMask[i] && /^##\s+Snapshot & Scope Metadata\s*$/i.test(ln));
     if (snapIdx >= 0) {
       if (snapIdx + 1 < lines.length && lines[snapIdx + 1].trim() === "") {
         lines.splice(snapIdx + 2, 0, hashLine);
@@ -2572,7 +2967,7 @@ if (existingIdxs.length > 0) {
         lines.push("", hashLine);
       }
     } else {
-      const hIdx = lines.findIndex((ln, i) => !fenceMask[i] && /^#\s+/.test(ln));
+      const hIdx = lines.findIndex((ln, i) => !activeMask[i] && /^#\s+/.test(ln));
       if (hIdx >= 0) {
         const ins = [];
         if (hIdx + 1 < lines.length && lines[hIdx + 1].trim() === "") {
@@ -2584,14 +2979,19 @@ if (existingIdxs.length > 0) {
           if (hIdx + 1 < lines.length && lines[hIdx + 1].trim() !== "") ins.push("");
           lines.splice(hIdx + 1, 0, ...ins);
         }
-      } else if (unclosedFenceIdx >= 0) {
-        const ins = [];
-        if (unclosedFenceIdx > 0 && lines[unclosedFenceIdx - 1].trim() !== "") ins.push("");
-        ins.push("## Snapshot & Scope Metadata", "", hashLine, "");
-        lines.splice(unclosedFenceIdx, 0, ...ins);
       } else {
-        if (lines.length > 0 && lines[lines.length - 1].trim() !== "") lines.push("");
-        lines.push("## Snapshot & Scope Metadata", "", hashLine);
+        const earliestUnclosedIdx = (unclosedFenceIdx >= 0 && unclosedCommentIdx >= 0)
+          ? Math.min(unclosedFenceIdx, unclosedCommentIdx)
+          : (unclosedFenceIdx >= 0 ? unclosedFenceIdx : unclosedCommentIdx);
+        if (earliestUnclosedIdx >= 0) {
+          const ins = [];
+          if (earliestUnclosedIdx > 0 && lines[earliestUnclosedIdx - 1].trim() !== "") ins.push("");
+          ins.push("## Snapshot & Scope Metadata", "", hashLine, "");
+          lines.splice(earliestUnclosedIdx, 0, ...ins);
+        } else {
+          if (lines.length > 0 && lines[lines.length - 1].trim() !== "") lines.push("");
+          lines.push("## Snapshot & Scope Metadata", "", hashLine);
+        }
       }
     }
   }
@@ -2617,56 +3017,136 @@ if not os.path.isfile(imp_full):
     sys.stdout.write(json.dumps({"stamped": False, "impact_report_path": imp_norm, "code_tasks_sha256": hex_val}) + "\n")
     sys.exit(0)
 
-with open(imp_full, "r", encoding="utf-8-sig") as fh:
-    raw = fh.read()
-norm = raw.replace("\r\n", "\n").replace("\r", "\n")
+with open(imp_full, "rb") as fh:
+    raw_bytes = fh.read()
+if raw_bytes.startswith(b"\xef\xbb\xbf"):
+    raw_bytes = raw_bytes[3:]
+norm = raw_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 if norm.endswith("\n"):
     norm = norm[:-1]
 raw_lines = norm.split("\n") if norm else []
-def get_fence_mask(md_lines):
-    mask = [False] * len(md_lines)
-    in_fence, fence_char, fence_len, fence_start_idx = False, "", 0, -1
+
+def get_code_mask(md_lines):
+    code_mask = [False] * len(md_lines)
+    in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
+    list_fence_max_indent = 3
     for i, ln in enumerate(md_lines):
         if not in_fence:
-            fm = re.match(r"^ {0,3}(`{3,})[^`]*$", ln) or re.match(r"^ {0,3}(~{3,})", ln)
-            if fm:
-                in_fence = True
-                fence_char = fm.group(1)[0]
-                fence_len = len(fm.group(1))
-                fence_start_idx = i
-                mask[i] = True
-            elif re.match(r"^(?: {4,}|\t)", ln):
-                mask[i] = True
+            lead_spaces = len(ln) - len(ln.lstrip(" "))
+            is_blank = (ln.strip() == "")
+            if not is_blank:
+                lm = re.match(r"^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)", ln)
+                if lm:
+                    list_fence_max_indent = min(len(lm.group(1)) + 3, 7)
+                elif lead_spaces < (list_fence_max_indent - 3):
+                    list_fence_max_indent = 3
+            if not ln.startswith("\t") and lead_spaces <= list_fence_max_indent:
+                rest = ln[lead_spaces:]
+                fm = re.match(r"^(`{3,})[^`]*$", rest) or re.match(r"^(~{3,})", rest)
+                if fm:
+                    in_fence = True
+                    fence_char = fm.group(1)[0]
+                    fence_len = len(fm.group(1))
+                    fence_start_idx = i
+                    fence_close_max_indent = max(3, list_fence_max_indent)
+                    code_mask[i] = True
+                    continue
+            if not is_blank and re.match(r"^(?: {4,}|\t)", ln):
+                code_mask[i] = True
+                continue
         else:
-            mask[i] = True
-            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", ln)
-            if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
-                in_fence, fence_char, fence_len, fence_start_idx = False, "", 0, -1
-    return mask, (fence_start_idx if in_fence else -1)
+            code_mask[i] = True
+            lead_spaces = len(ln) - len(ln.lstrip(" "))
+            rest = ln[lead_spaces:]
+            if lead_spaces <= fence_close_max_indent and not rest.startswith("\t"):
+                cm = re.match(r"^(`{3,}|~{3,})[ \t]*$", rest)
+                if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
+                    in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
+    return code_mask, (fence_start_idx if in_fence else -1)
 
-raw_fence_mask, _ = get_fence_mask(raw_lines)
-stale_comment_re = re.compile(r"^ {0,3}<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$", re.I)
-inline_comment_re = re.compile(r"((`+)(?:(?!\2).)*?\2)|\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->", re.I)
+token_re = re.compile(
+    r"((`+)(?:(?!\2)[\s\S])*?\2)|(<!--\s*speckit-graph-impact-sha256:\s*([0-9a-fA-F]{64})\s*-->)|(<!--[\s\S]*?(?:-->|\Z))",
+    re.I,
+)
+sentinel = "\x00SPECKIT_STAMP_DEL\x00"
+sentinel_strip_re = re.compile(r"[ \t]*\x00SPECKIT_STAMP_DEL\x00")
+
+raw_code_mask, _ = get_code_mask(raw_lines)
 lines = []
-for i, ln in enumerate(raw_lines):
-    if raw_fence_mask[i]:
-        lines.append(ln)
-    elif not stale_comment_re.match(ln):
-        lines.append(inline_comment_re.sub(lambda m: m.group(1) if m.group(1) is not None else "", ln))
-fence_mask, unclosed_fence_idx = get_fence_mask(lines)
+idx = 0
+while idx < len(raw_lines):
+    if raw_code_mask[idx]:
+        lines.append(raw_lines[idx])
+        idx += 1
+        continue
+    s = idx
+    while idx < len(raw_lines) and not raw_code_mask[idx]:
+        idx += 1
+    e = idx - 1
+    seg_lines = raw_lines[s:e + 1]
+    seg_text = "\n".join(seg_lines)
+    has_legacy = [False]
+    def _strip_legacy(m):
+        if m.group(3) is not None:
+            has_legacy[0] = True
+            return sentinel
+        return m.group(0)
+    replaced = token_re.sub(_strip_legacy, seg_text)
+    if not has_legacy[0]:
+        lines.extend(seg_lines)
+    else:
+        for rl in replaced.split("\n"):
+            if sentinel in rl:
+                stripped = sentinel_strip_re.sub("", rl)
+                if stripped.strip() != "":
+                    lines.append(stripped)
+            else:
+                lines.append(rl)
+
+code_mask, unclosed_fence_idx = get_code_mask(lines)
+active_mask = list(code_mask)
+unclosed_comment_idx = -1
+idx = 0
+while idx < len(lines):
+    if code_mask[idx]:
+        idx += 1
+        continue
+    s = idx
+    while idx < len(lines) and not code_mask[idx]:
+        idx += 1
+    e = idx - 1
+    seg_text = "\n".join(lines[s:e + 1])
+    for m in token_re.finditer(seg_text):
+        before_match = seg_text[:m.start()]
+        l0 = s + before_match.count("\n")
+        k = m.group(0).count("\n")
+        if m.group(1) is not None:
+            if k >= 1:
+                for li in range(l0 + 1, min(l0 + k + 1, len(lines))):
+                    active_mask[li] = True
+        elif m.group(5) is not None:
+            for li in range(l0 + 1, min(l0 + k + 1, len(lines))):
+                active_mask[li] = True
+            last_nl = before_match.rfind("\n")
+            c0 = m.start() if last_nl < 0 else (m.start() - last_nl - 1)
+            if lines[l0][:c0].strip() == "":
+                active_mask[l0] = True
+            if not m.group(0).endswith("-->") and unclosed_comment_idx < 0:
+                unclosed_comment_idx = l0
+
 hash_line = f"- **Code + Tasks SHA-256**: {hex_val}"
 
-existing_idxs = [i for i, ln in enumerate(lines) if not fence_mask[i] and re.match(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:", ln, re.I)]
+existing_idxs = [i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:", ln, re.I)]
 if existing_idxs:
     lines[existing_idxs[0]] = hash_line
     for k in reversed(existing_idxs[1:]):
         del lines[k]
 else:
-    target_idx = next((i for i, ln in enumerate(lines) if not fence_mask[i] and re.match(r"^-\s*\*\*Target Files\*\*:", ln, re.I)), -1)
+    target_idx = next((i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^-\s*\*\*Target Files\*\*:", ln, re.I)), -1)
     if target_idx >= 0:
         lines.insert(target_idx + 1, hash_line)
     else:
-        snap_idx = next((i for i, ln in enumerate(lines) if not fence_mask[i] and re.match(r"^##\s+Snapshot & Scope Metadata\s*$", ln, re.I)), -1)
+        snap_idx = next((i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^##\s+Snapshot & Scope Metadata\s*$", ln, re.I)), -1)
         if snap_idx >= 0:
             if snap_idx + 1 < len(lines) and lines[snap_idx + 1].strip() == "":
                 lines.insert(snap_idx + 2, hash_line)
@@ -2675,7 +3155,7 @@ else:
             else:
                 lines.extend(["", hash_line])
         else:
-            h_idx = next((i for i, ln in enumerate(lines) if not fence_mask[i] and re.match(r"^#\s+", ln)), -1)
+            h_idx = next((i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^#\s+", ln)), -1)
             if h_idx >= 0:
                 ins = []
                 if h_idx + 1 < len(lines) and lines[h_idx + 1].strip() == "":
@@ -2688,16 +3168,22 @@ else:
                     if h_idx + 1 < len(lines) and lines[h_idx + 1].strip() != "":
                         ins.append("")
                     lines[h_idx + 1:h_idx + 1] = ins
-            elif unclosed_fence_idx >= 0:
-                ins = []
-                if unclosed_fence_idx > 0 and lines[unclosed_fence_idx - 1].strip() != "":
-                    ins.append("")
-                ins.extend(["## Snapshot & Scope Metadata", "", hash_line, ""])
-                lines[unclosed_fence_idx:unclosed_fence_idx] = ins
             else:
-                if lines and lines[-1].strip() != "":
-                    lines.append("")
-                lines.extend(["## Snapshot & Scope Metadata", "", hash_line])
+                earliest_unclosed_idx = (
+                    min(unclosed_fence_idx, unclosed_comment_idx)
+                    if (unclosed_fence_idx >= 0 and unclosed_comment_idx >= 0)
+                    else (unclosed_fence_idx if unclosed_fence_idx >= 0 else unclosed_comment_idx)
+                )
+                if earliest_unclosed_idx >= 0:
+                    ins = []
+                    if earliest_unclosed_idx > 0 and lines[earliest_unclosed_idx - 1].strip() != "":
+                        ins.append("")
+                    ins.extend(["## Snapshot & Scope Metadata", "", hash_line, ""])
+                    lines[earliest_unclosed_idx:earliest_unclosed_idx] = ins
+                else:
+                    if lines and lines[-1].strip() != "":
+                        lines.append("")
+                    lines.extend(["## Snapshot & Scope Metadata", "", hash_line])
 
 with open(imp_full, "w", encoding="utf-8", newline="\n") as fh:
     fh.write("\n".join(lines) + "\n")

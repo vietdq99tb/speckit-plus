@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.5`)
+# SpecKit Graph Protocol Reference (`v1.6.6`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -251,11 +251,13 @@ function Resolve-SpecKitGraphPath {
         if ([System.IO.Path]::IsPathRooted($gpTrim)) {
             $candFull = [System.IO.Path]::GetFullPath($gpTrim)
         } else {
+            $cwdFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath '.'))
             $repoCand = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($repoFull, $gpTrim))
             $cwdCand = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $gpTrim))
+            $allowCwdFallback = (Test-SpecKitGraphStrictlyInside -ChildPath $repoFull -ParentPath $cwdFull -IsWin $isWin) -and (Test-SpecKitGraphStrictlyInside -ChildPath $cwdCand -ParentPath $repoFull -IsWin $isWin)
             if ([System.IO.File]::Exists($repoCand) -or [System.IO.Directory]::Exists($repoCand)) {
                 $candFull = $repoCand
-            } elseif ([System.IO.File]::Exists($cwdCand) -or [System.IO.Directory]::Exists($cwdCand)) {
+            } elseif ($allowCwdFallback -and ([System.IO.File]::Exists($cwdCand) -or [System.IO.Directory]::Exists($cwdCand))) {
                 $candFull = $cwdCand
             } else {
                 $candFull = $repoCand
@@ -357,22 +359,23 @@ function Resolve-SpecKitGraphInferredRepoRoot {
         $cur = $parent
     }
 
-    $cur = [System.IO.Path]::GetDirectoryName($gp)
-    $prev = $gp
+    $cwdFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath '.'))
+    $graphInsideCwd = Test-SpecKitGraphStrictlyInside -ChildPath $graphAbs -ParentPath $cwdFull -IsWin $isWin
+
+    $cur = $gp
     for ($lvl = 0; $lvl -lt 2; $lvl++) {
-        if ([string]::IsNullOrEmpty($cur) -or (Test-SpecKitGraphPathsEqual -PathA $cur -PathB $prev -IsWin $isWin)) { break }
+        if ([string]::IsNullOrEmpty($cur)) { break }
         $parentOfCur = [System.IO.Path]::GetDirectoryName($cur)
         if ([string]::IsNullOrEmpty($parentOfCur) -or (Test-SpecKitGraphPathsEqual -PathA $parentOfCur -PathB $cur -IsWin $isWin)) { break }
+        if ($graphInsideCwd -and (Test-SpecKitGraphStrictlyInside -ChildPath $cwdFull -ParentPath $cur -IsWin $isWin)) { break }
         if ([System.IO.Directory]::Exists([System.IO.Path]::Combine($cur, 'specs'))) {
             return $cur
         }
-        $prev = $cur
         $cur = $parentOfCur
     }
 
-    $cwdFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath '.'))
     $rawTrim = if ($null -ne $RawGraphPath) { $RawGraphPath.Trim() } else { '' }
-    if (-not [string]::IsNullOrEmpty($rawTrim) -and (-not [System.IO.Path]::IsPathRooted($rawTrim)) -and (Test-SpecKitGraphStrictlyInside -ChildPath $graphAbs -ParentPath $cwdFull -IsWin $isWin)) {
+    if (-not [string]::IsNullOrEmpty($rawTrim) -and (-not [System.IO.Path]::IsPathRooted($rawTrim)) -and $graphInsideCwd) {
         return $cwdFull
     }
 
@@ -965,9 +968,9 @@ function Remove-SpecKitGraphNegatedTests {
     param([AllowEmptyString()][string]$NormText)
     if ([string]::IsNullOrWhiteSpace($NormText)) { return '' }
     $s = [regex]::Replace($NormText, '\bspecs/[^\s`]+|\bspec\.md\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:(?:do|does|did)\s+not|don''?t)\s+(?:(?:add|write|include|run|create|implement|author|build|cover)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|will\s+not\s+be\s+(?:added|written|included|implemented|created|run|needed|required)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting|avoid|avoiding)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:(?:do|does|did|will|would|should|must|can)\s+not|cannot|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)''?t)\s+(?:(?:(?:be\s+)?(?:adding|writing|including|running|creating|implementing|authoring|building|covering)|(?:add|write|include|run|create|implement|author|build|cover))\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:are|were|is|was)n''?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)''?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b', '')
     return $s
 }
 
@@ -1017,7 +1020,8 @@ function Test-SpecKitGraphOpenTaskCoversMissingTest {
     $ntClean = Remove-SpecKitGraphNegatedTests -NormText $NormLine
     $tEsc = [regex]::Escape($tLow)
     $testIntentRe = '(?i)\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b'
-    $actionVerbRe = '(?i)(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust)(?![a-z0-9_./-])'
+    $actionVerbRe = '(?i)(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust|patch|configure|document|build|extend|add|create|introduce|clean|format|lint|optimize|move|split|merge|wrap|unwrap|hook|integrate|connect|enable|disable|bump|upgrade|downgrade|revert|restore|handle|support|allow|enforce|restrict|guard|log)(?![a-z0-9_./-])'
+    $seqClauseRe = '(?i)(?:,\s*|\s+)\b(?:then|also)\s+(?!(?:for|in|on|of|to|with|the|both|all)\b)[a-z]{3,}\b(?![./_-])'
     $tPattern = "(?i)(?<![a-z0-9_./-])$tEsc(?![a-z0-9_./-])"
     foreach ($clause in ([regex]::Split($ntClean, ';|\s+(?:\u2014|--)\s+'))) {
         $intentMatches = [regex]::Matches($clause, $testIntentRe)
@@ -1027,32 +1031,58 @@ function Test-SpecKitGraphOpenTaskCoversMissingTest {
         foreach ($intentMatch in $intentMatches) {
             foreach ($tm in $tMatches) {
                 if ($tm.Index -ge $intentMatch.Index) {
-                    $prefixBefore = $clause.Substring(0, $tm.Index)
-                    $foreignBefore = New-Object System.Collections.Generic.List[string]
-                    foreach ($ap in (Get-SpecKitGraphLinePathTokens -NormText $prefixBefore).items) {
+                    $beforeIntent = $clause.Substring(0, $intentMatch.Index)
+                    $foreignBeforeIntent = New-Object System.Collections.Generic.List[string]
+                    foreach ($ap in (Get-SpecKitGraphLinePathTokens -NormText $beforeIntent).items) {
                         if ($ap -ne $tLow -and ((-not (Test-SpecKitGraphTestFile $ap)) -or (-not (Test-SpecKitGraphTestFileMatchesTarget -TestPath $ap -TargetPath $tLow)))) {
-                            $foreignBefore.Add($ap)
+                            $foreignBeforeIntent.Add($ap)
                         }
                     }
-                    if ($foreignBefore.Count -eq 0) { return $true }
+                    $spanFromIntent = $clause.Substring($intentMatch.Index, $tm.Index - $intentMatch.Index)
+                    $foreignBetween = New-Object System.Collections.Generic.List[string]
+                    foreach ($ap in (Get-SpecKitGraphLinePathTokens -NormText $spanFromIntent).items) {
+                        if ($ap -ne $tLow -and ((-not (Test-SpecKitGraphTestFile $ap)) -or (-not (Test-SpecKitGraphTestFileMatchesTarget -TestPath $ap -TargetPath $tLow)))) {
+                            $foreignBetween.Add($ap)
+                        }
+                    }
                     $intentEnd = $intentMatch.Index + $intentMatch.Length
                     $afterIntentToTarget = if ($tm.Index -gt $intentEnd) { $clause.Substring($intentEnd, $tm.Index - $intentEnd) } else { '' }
-                    $prefixLow = $prefixBefore.Replace('\', '/').ToLowerInvariant()
-                    $lastForeignEnd = 0
-                    foreach ($fp in $foreignBefore) {
-                        $fIdx = $prefixLow.LastIndexOf($fp, [System.StringComparison]::Ordinal)
-                        if ($fIdx -ge 0) {
-                            $fEnd = $fIdx + $fp.Length
-                            if ($fEnd -gt $lastForeignEnd) { $lastForeignEnd = $fEnd }
+                    if ($foreignBetween.Count -gt 0) {
+                        $spanLow = $spanFromIntent.Replace('\', '/').ToLowerInvariant()
+                        $lastRelEnd = 0
+                        foreach ($fp in $foreignBetween) {
+                            $fIdx = $spanLow.LastIndexOf($fp, [System.StringComparison]::Ordinal)
+                            if ($fIdx -ge 0) {
+                                $fEnd = $fIdx + $fp.Length
+                                if ($fEnd -gt $lastRelEnd) { $lastRelEnd = $fEnd }
+                            }
                         }
-                    }
-                    if ($lastForeignEnd -gt $tm.Index) { $lastForeignEnd = $tm.Index }
-                    $afterForeignToTarget = $clause.Substring($lastForeignEnd, $tm.Index - $lastForeignEnd)
-                    if ([regex]::IsMatch($afterIntentToTarget, $actionVerbRe) -or [regex]::IsMatch($afterForeignToTarget, $actionVerbRe) -or $afterForeignToTarget.Contains(')')) {
-                        continue
+                        $lastForeignEnd = $intentMatch.Index + $lastRelEnd
+                        if ($lastForeignEnd -gt $tm.Index) { $lastForeignEnd = $tm.Index }
+                        $afterForeignToTarget = $clause.Substring($lastForeignEnd, $tm.Index - $lastForeignEnd)
+                        if ([regex]::IsMatch($afterForeignToTarget, $actionVerbRe) -or [regex]::IsMatch($afterForeignToTarget, $seqClauseRe) -or $afterForeignToTarget.Contains(')')) {
+                            continue
+                        }
+                    } elseif ($foreignBeforeIntent.Count -gt 0) {
+                        if ([regex]::IsMatch($afterIntentToTarget, $actionVerbRe) -or [regex]::IsMatch($afterIntentToTarget, $seqClauseRe) -or $afterIntentToTarget.Contains(')')) {
+                            continue
+                        }
                     }
                     return $true
                 } else {
+                    $tmEnd = $tm.Index + $tm.Length
+                    $betweenTargetAndIntent = if ($intentMatch.Index -gt $tmEnd) { $clause.Substring($tmEnd, $intentMatch.Index - $tmEnd) } else { '' }
+                    $betweenForeign = New-Object System.Collections.Generic.List[string]
+                    $betweenHasTestFile = $false
+                    foreach ($ap in (Get-SpecKitGraphLinePathTokens -NormText $betweenTargetAndIntent).items) {
+                        if ($ap -ne $tLow -and ((-not (Test-SpecKitGraphTestFile $ap)) -or (-not (Test-SpecKitGraphTestFileMatchesTarget -TestPath $ap -TargetPath $tLow)))) {
+                            $betweenForeign.Add($ap)
+                            if (Test-SpecKitGraphTestFile $ap) { $betweenHasTestFile = $true }
+                        }
+                    }
+                    if ($betweenHasTestFile -or ($betweenForeign.Count -gt 0 -and ([regex]::IsMatch($betweenTargetAndIntent, $actionVerbRe) -or [regex]::IsMatch($betweenTargetAndIntent, $seqClauseRe)))) {
+                        continue
+                    }
                     $afterIntent = $clause.Substring($intentMatch.Index)
                     $otherPaths = 0
                     foreach ($ap in (Get-SpecKitGraphLinePathTokens -NormText $afterIntent).items) {
@@ -3558,11 +3588,13 @@ def resolve_graph_path(repo_root=".", graph_path="", graphify_out=None):
         if os.path.isabs(gp_trim):
             cand_full = os.path.abspath(gp_trim)
         else:
+            cwd_full = os.path.abspath(".")
             repo_cand = os.path.abspath(os.path.join(repo_full, gp_trim))
             cwd_cand = os.path.abspath(gp_trim)
+            allow_cwd_fallback = is_strictly_inside(repo_full, cwd_full, is_win) and is_strictly_inside(cwd_cand, repo_full, is_win)
             if os.path.exists(repo_cand):
                 cand_full = repo_cand
-            elif os.path.exists(cwd_cand):
+            elif allow_cwd_fallback and os.path.exists(cwd_cand):
                 cand_full = cwd_cand
             else:
                 cand_full = repo_cand
@@ -3637,22 +3669,24 @@ def infer_repo_root(graph_full_path, raw_graph_path=""):
             break
         cur = parent
 
-    cur = os.path.dirname(gp)
-    prev = gp
+    cwd_full = os.path.abspath(".")
+    graph_inside_cwd = is_strictly_inside(graph_abs, cwd_full, is_win)
+
+    cur = gp
     for _ in range(2):
-        if not cur or paths_equal(cur, prev, is_win):
+        if not cur:
             break
         parent_of_cur = os.path.dirname(cur)
         if not parent_of_cur or paths_equal(parent_of_cur, cur, is_win):
             break
+        if graph_inside_cwd and is_strictly_inside(cwd_full, cur, is_win):
+            break
         if os.path.isdir(os.path.join(cur, "specs")):
             return cur
-        prev = cur
         cur = parent_of_cur
 
-    cwd_full = os.path.abspath(".")
     raw_trim = str(raw_graph_path).strip() if raw_graph_path else ""
-    if raw_trim and (not os.path.isabs(raw_trim)) and is_strictly_inside(graph_abs, cwd_full, is_win):
+    if raw_trim and (not os.path.isabs(raw_trim)) and graph_inside_cwd:
         return cwd_full
 
     gp_parent = os.path.dirname(gp)
@@ -4097,9 +4131,9 @@ def strip_negated_tests(norm_text):
     if not norm_text:
         return ""
     s = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", norm_text)
-    s = re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:(?:add|write|include|run|create|implement|author|build|cover)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|will\s+not\s+be\s+(?:added|written|included|implemented|created|run|needed|required)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting|avoid|avoiding)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:(?:do|does|did|will|would|should|must|can)\s+not|cannot|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)'?t)\s+(?:(?:(?:be\s+)?(?:adding|writing|including|running|creating|implementing|authoring|building|covering)|(?:add|write|include|run|create|implement|author|build|cover))\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:are|were|is|was)n'?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)'?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b", "", s, flags=re.IGNORECASE)
     return s
 
 def test_file_matches_target(test_path, target_path):
@@ -4136,7 +4170,11 @@ def open_task_covers_missing_test(norm_line, source_ref, target_file):
         re.IGNORECASE,
     )
     action_verb_re = re.compile(
-        r"(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust)(?![a-z0-9_./-])",
+        r"(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust|patch|configure|document|build|extend|add|create|introduce|clean|format|lint|optimize|move|split|merge|wrap|unwrap|hook|integrate|connect|enable|disable|bump|upgrade|downgrade|revert|restore|handle|support|allow|enforce|restrict|guard|log)(?![a-z0-9_./-])",
+        re.IGNORECASE,
+    )
+    seq_clause_re = re.compile(
+        r"(?:,\s*|\s+)\b(?:then|also)\s+(?!(?:for|in|on|of|to|with|the|both|all)\b)[a-z]{3,}\b(?![./_-])",
         re.IGNORECASE,
     )
     t_re = re.compile(rf"(?<![a-z0-9_./-]){t_esc}(?![a-z0-9_./-])", re.IGNORECASE)
@@ -4154,27 +4192,37 @@ def open_task_covers_missing_test(norm_line, source_ref, target_file):
         for intent_match in intent_matches:
             for tm in t_matches:
                 if tm.start() >= intent_match.start():
-                    prefix_before = clause[:tm.start()]
-                    foreign_before = [ap for ap in extract_line_path_tokens(prefix_before) if is_foreign_path(ap)]
-                    if not foreign_before:
-                        return True
+                    before_intent = clause[:intent_match.start()]
+                    foreign_before_intent = [ap for ap in extract_line_path_tokens(before_intent) if is_foreign_path(ap)]
+                    span_from_intent = clause[intent_match.start():tm.start()]
+                    foreign_between = [ap for ap in extract_line_path_tokens(span_from_intent) if is_foreign_path(ap)]
                     intent_end = intent_match.end()
                     after_intent_to_target = clause[intent_end:tm.start()] if tm.start() > intent_end else ""
-                    prefix_low = prefix_before.replace("\\", "/").lower()
-                    last_foreign_end = 0
-                    for fp in foreign_before:
-                        f_idx = prefix_low.rfind(fp)
-                        if f_idx >= 0:
-                            f_end = f_idx + len(fp)
-                            if f_end > last_foreign_end:
-                                last_foreign_end = f_end
-                    if last_foreign_end > tm.start():
-                        last_foreign_end = tm.start()
-                    after_foreign_to_target = clause[last_foreign_end:tm.start()]
-                    if action_verb_re.search(after_intent_to_target) or action_verb_re.search(after_foreign_to_target) or (")" in after_foreign_to_target):
-                        continue
+                    if foreign_between:
+                        span_low = span_from_intent.replace("\\", "/").lower()
+                        last_rel_end = 0
+                        for fp in foreign_between:
+                            f_idx = span_low.rfind(fp)
+                            if f_idx >= 0:
+                                f_end = f_idx + len(fp)
+                                if f_end > last_rel_end:
+                                    last_rel_end = f_end
+                        last_foreign_end = min(intent_match.start() + last_rel_end, tm.start())
+                        after_foreign_to_target = clause[last_foreign_end:tm.start()]
+                        if action_verb_re.search(after_foreign_to_target) or seq_clause_re.search(after_foreign_to_target) or (")" in after_foreign_to_target):
+                            continue
+                    elif foreign_before_intent:
+                        if action_verb_re.search(after_intent_to_target) or seq_clause_re.search(after_intent_to_target) or (")" in after_intent_to_target):
+                            continue
                     return True
                 else:
+                    tm_end = tm.end()
+                    between_target_and_intent = clause[tm_end:intent_match.start()] if intent_match.start() > tm_end else ""
+                    between_foreign = [ap for ap in extract_line_path_tokens(between_target_and_intent) if is_foreign_path(ap)]
+                    if any(is_test_file(bp) for bp in between_foreign) or (
+                        between_foreign and (action_verb_re.search(between_target_and_intent) or seq_clause_re.search(between_target_and_intent))
+                    ):
+                        continue
                     after_intent = clause[intent_match.start():]
                     other_paths = [ap for ap in extract_line_path_tokens(after_intent) if is_foreign_path(ap)]
                     if not other_paths:
@@ -5886,10 +5934,12 @@ function resolveGraphPath(repoRoot = ".", graphPath = "", graphifyOut = undefine
     if (path.isAbsolute(gpTrim)) {
       candFull = path.resolve(gpTrim);
     } else {
+      const cwdFull = path.resolve(".");
       const repoCand = path.resolve(repoFull, gpTrim);
       const cwdCand = path.resolve(gpTrim);
+      const allowCwdFallback = isStrictlyInside(repoFull, cwdFull, isWin) && isStrictlyInside(cwdCand, repoFull, isWin);
       if (isFile(repoCand) || isDir(repoCand)) candFull = repoCand;
-      else if (isFile(cwdCand) || isDir(cwdCand)) candFull = cwdCand;
+      else if (allowCwdFallback && (isFile(cwdCand) || isDir(cwdCand))) candFull = cwdCand;
       else candFull = repoCand;
     }
     const candNorm = cleanFullPosix(candFull);
@@ -5966,20 +6016,21 @@ function inferRepoRoot(graphFullPath, rawGraphPath = "") {
     cur = parent;
   }
 
-  cur = path.dirname(gp);
-  let prev = gp;
+  const cwdFull = path.resolve(".");
+  const graphInsideCwd = isStrictlyInside(graphAbs, cwdFull, isWin);
+
+  cur = gp;
   for (let lvl = 0; lvl < 2; lvl++) {
-    if (!cur || pathsEqual(cur, prev, isWin)) break;
+    if (!cur) break;
     const parentOfCur = path.dirname(cur);
     if (!parentOfCur || pathsEqual(parentOfCur, cur, isWin)) break;
+    if (graphInsideCwd && isStrictlyInside(cwdFull, cur, isWin)) break;
     if (isDir(path.join(cur, "specs"))) return cur;
-    prev = cur;
     cur = parentOfCur;
   }
 
-  const cwdFull = path.resolve(".");
   const rawTrim = rawGraphPath ? String(rawGraphPath).trim() : "";
-  if (rawTrim && !path.isAbsolute(rawTrim) && isStrictlyInside(graphAbs, cwdFull, isWin)) {
+  if (rawTrim && !path.isAbsolute(rawTrim) && graphInsideCwd) {
     return cwdFull;
   }
 
@@ -6373,9 +6424,9 @@ function extractLinePathTokens(normText) {
 function stripNegatedTests(normText) {
   if (!normText) return "";
   let s = normText.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
-  s = s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b/gi, "");
-  s = s.replace(/\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:(?:add|write|include|run|create|implement|author|build|cover)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b/gi, "");
-  s = s.replace(/\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|will\s+not\s+be\s+(?:added|written|included|implemented|created|run|needed|required)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b/gi, "");
+  s = s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting|avoid|avoiding)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b/gi, "");
+  s = s.replace(/\b(?:(?:do|does|did|will|would|should|must|can)\s+not|cannot|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)'?t)\s+(?:(?:(?:be\s+)?(?:adding|writing|including|running|creating|implementing|authoring|building|covering)|(?:add|write|include|run|create|implement|author|build|cover))\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b/gi, "");
+  s = s.replace(/\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:are|were|is|was)n'?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)'?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b/gi, "");
   return s;
 }
 
@@ -6406,7 +6457,8 @@ function openTaskCoversMissingTest(normLine, sourceRef, targetFile) {
   const ntClean = stripNegatedTests(normLine);
   const tEsc = escRe(tLow);
   const testIntentRe = /\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b/gi;
-  const actionVerbRe = /(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust)(?![a-z0-9_./-])/i;
+  const actionVerbRe = /(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust|patch|configure|document|build|extend|add|create|introduce|clean|format|lint|optimize|move|split|merge|wrap|unwrap|hook|integrate|connect|enable|disable|bump|upgrade|downgrade|revert|restore|handle|support|allow|enforce|restrict|guard|log)(?![a-z0-9_./-])/i;
+  const seqClauseRe = /(?:,\s*|\s+)\b(?:then|also)\s+(?!(?:for|in|on|of|to|with|the|both|all)\b)[a-z]{3,}\b(?![./_-])/i;
   const tRe = new RegExp(`(?<![a-z0-9_./-])${tEsc}(?![a-z0-9_./-])`, "gi");
   const isForeignPath = (ap) => ap !== tLow && (!isTestFile(ap) || !testFileMatchesTarget(ap, tLow));
   for (const clause of ntClean.split(/;|\s+(?:\u2014|--)\s+/)) {
@@ -6417,27 +6469,43 @@ function openTaskCoversMissingTest(normLine, sourceRef, targetFile) {
     for (const intentMatch of intentMatches) {
       for (const tm of tMatches) {
         if (tm.index >= intentMatch.index) {
-          const prefixBefore = clause.slice(0, tm.index);
-          const foreignBefore = extractLinePathTokens(prefixBefore).filter(isForeignPath);
-          if (foreignBefore.length === 0) return true;
+          const beforeIntent = clause.slice(0, intentMatch.index);
+          const foreignBeforeIntent = extractLinePathTokens(beforeIntent).filter(isForeignPath);
+          const spanFromIntent = clause.slice(intentMatch.index, tm.index);
+          const foreignBetween = extractLinePathTokens(spanFromIntent).filter(isForeignPath);
           const intentEnd = intentMatch.index + intentMatch[0].length;
           const afterIntentToTarget = tm.index > intentEnd ? clause.slice(intentEnd, tm.index) : "";
-          const prefixLow = prefixBefore.replace(/\\/g, "/").toLowerCase();
-          let lastForeignEnd = 0;
-          for (const fp of foreignBefore) {
-            const fIdx = prefixLow.lastIndexOf(fp);
-            if (fIdx >= 0) {
-              const fEnd = fIdx + fp.length;
-              if (fEnd > lastForeignEnd) lastForeignEnd = fEnd;
+          if (foreignBetween.length > 0) {
+            const spanLow = spanFromIntent.replace(/\\/g, "/").toLowerCase();
+            let lastRelEnd = 0;
+            for (const fp of foreignBetween) {
+              const fIdx = spanLow.lastIndexOf(fp);
+              if (fIdx >= 0) {
+                const fEnd = fIdx + fp.length;
+                if (fEnd > lastRelEnd) lastRelEnd = fEnd;
+              }
             }
-          }
-          if (lastForeignEnd > tm.index) lastForeignEnd = tm.index;
-          const afterForeignToTarget = clause.slice(lastForeignEnd, tm.index);
-          if (actionVerbRe.test(afterIntentToTarget) || actionVerbRe.test(afterForeignToTarget) || afterForeignToTarget.includes(")")) {
-            continue;
+            const lastForeignEnd = Math.min(intentMatch.index + lastRelEnd, tm.index);
+            const afterForeignToTarget = clause.slice(lastForeignEnd, tm.index);
+            if (actionVerbRe.test(afterForeignToTarget) || seqClauseRe.test(afterForeignToTarget) || afterForeignToTarget.includes(")")) {
+              continue;
+            }
+          } else if (foreignBeforeIntent.length > 0) {
+            if (actionVerbRe.test(afterIntentToTarget) || seqClauseRe.test(afterIntentToTarget) || afterIntentToTarget.includes(")")) {
+              continue;
+            }
           }
           return true;
         } else {
+          const tmEnd = tm.index + tm[0].length;
+          const betweenTargetAndIntent = intentMatch.index > tmEnd ? clause.slice(tmEnd, intentMatch.index) : "";
+          const betweenForeign = extractLinePathTokens(betweenTargetAndIntent).filter(isForeignPath);
+          if (
+            betweenForeign.some((bp) => isTestFile(bp)) ||
+            (betweenForeign.length > 0 && (actionVerbRe.test(betweenTargetAndIntent) || seqClauseRe.test(betweenTargetAndIntent)))
+          ) {
+            continue;
+          }
           const afterIntent = clause.slice(intentMatch.index);
           const otherPaths = extractLinePathTokens(afterIntent).filter(isForeignPath);
           if (otherPaths.length === 0) return true;
@@ -8112,7 +8180,7 @@ speckit_graph_hooks() {
 
 ---
 
-## E. Project-Level Hooks Schema & Helper Contract (`v1.6.5`)
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.6`)
 
 ### E.1 Canonical Spec Kit `v1.5.1` `.specify/extensions.yml` Entries
 

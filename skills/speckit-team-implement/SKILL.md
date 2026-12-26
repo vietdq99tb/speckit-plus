@@ -6,7 +6,7 @@ metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
   source_base: "templates/commands/implement.md"
-  version: "1.6.5"
+  version: "1.6.6"
 ---
 
 ## User Input

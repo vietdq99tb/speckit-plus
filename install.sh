@@ -178,6 +178,10 @@ if [[ -d "${GRAPH_DEST_DIR}" ]]; then
   HAD_EXISTING_GRAPH=true
 fi
 
+[ -d "${BASE_DIR}" ] && chmod u+w "${BASE_DIR}" 2>/dev/null || true
+SKILLS_PARENT="$(dirname "${SKILLS_DIR}")"
+[ -d "${SKILLS_PARENT}" ] && chmod u+w "${SKILLS_PARENT}" 2>/dev/null || true
+[ -d "${SKILLS_DIR}" ] && chmod u+w "${SKILLS_DIR}" 2>/dev/null || true
 mkdir -p "${SKILLS_DIR}"
 
 for skill_path in "${REPO_ROOT}/skills/"speckit-*; do
@@ -188,6 +192,7 @@ for skill_path in "${REPO_ROOT}/skills/"speckit-*; do
       *) echo "[SKIP] Core skill preserved: ${skill_name}"; continue ;;
     esac
   fi
+  [ -e "${SKILLS_DIR}/${skill_name}" ] && chmod -R u+w "${SKILLS_DIR}/${skill_name}" 2>/dev/null || true
   rm -rf "${SKILLS_DIR:?}/${skill_name}"
   cp -R "${skill_path}" "${SKILLS_DIR}/${skill_name}"
   chmod -R u+w "${SKILLS_DIR}/${skill_name}"
@@ -197,18 +202,21 @@ done
 
 if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   BRIDGE_DIR="${BASE_DIR}/plugins/speckit-bridge"
+  [ -d "${BASE_DIR}/plugins" ] && chmod u+w "${BASE_DIR}/plugins" 2>/dev/null || true
+  [ -e "${BRIDGE_DIR}" ] && chmod -R u+w "${BRIDGE_DIR}" 2>/dev/null || true
   mkdir -p "${BRIDGE_DIR}/rules" "${BRIDGE_DIR}/assets"
   if [[ ! -f "${REPO_ROOT}/assets/logo.svg" ]]; then
     echo "Error: Bridge logo file not found: ${REPO_ROOT}/assets/logo.svg" >&2
     exit 1
   fi
+  rm -f "${BRIDGE_DIR}/assets/logo.svg" "${BRIDGE_DIR}/plugin.json" "${BRIDGE_DIR}/rules/AGENTS.md"
   cp "${REPO_ROOT}/assets/logo.svg" "${BRIDGE_DIR}/assets/logo.svg"
   cat > "${BRIDGE_DIR}/plugin.json" <<'EOF'
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.5",
+  "version": "1.6.6",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -224,13 +232,19 @@ EOF
   normalize_utf8_lf "${BRIDGE_DIR}"
   echo "[OK] Installed Antigravity bridge plugin -> ${BRIDGE_DIR}"
 elif [[ "${TARGET}" == "claude" ]]; then
+  [ -d "${BASE_DIR}/rules" ] && chmod u+w "${BASE_DIR}/rules" 2>/dev/null || true
   mkdir -p "${BASE_DIR}/rules"
+  [ -e "${BASE_DIR}/rules/speckit-bridge.md" ] && chmod u+w "${BASE_DIR}/rules/speckit-bridge.md" 2>/dev/null || true
+  rm -f "${BASE_DIR}/rules/speckit-bridge.md"
   cp "${REPO_ROOT}/rules/AGENTS.md" "${BASE_DIR}/rules/speckit-bridge.md"
   chmod u+w "${BASE_DIR}/rules/speckit-bridge.md"
   normalize_utf8_lf "${BASE_DIR}/rules/speckit-bridge.md"
   echo "[OK] Installed Claude Code bridge rule -> ${BASE_DIR}/rules/speckit-bridge.md"
 elif [[ "${TARGET}" == "cursor" ]]; then
+  [ -d "${BASE_DIR}/rules" ] && chmod u+w "${BASE_DIR}/rules" 2>/dev/null || true
   mkdir -p "${BASE_DIR}/rules"
+  [ -e "${BASE_DIR}/rules/speckit-bridge.mdc" ] && chmod u+w "${BASE_DIR}/rules/speckit-bridge.mdc" 2>/dev/null || true
+  rm -f "${BASE_DIR}/rules/speckit-bridge.mdc"
   CURSOR_BODY_TMP="${BASE_DIR}/rules/.speckit-bridge.body.tmp.$$"
   trap 'rm -f "${CURSOR_BODY_TMP:-}"' EXIT
   cp "${REPO_ROOT}/rules/AGENTS.md" "${CURSOR_BODY_TMP}"
@@ -240,6 +254,7 @@ elif [[ "${TARGET}" == "cursor" ]]; then
     printf '%s\n' "---" "description: SpecKit Plus Workflow Bridge Rules" "alwaysApply: true" "---" ""
     cat "${CURSOR_BODY_TMP}"
   } > "${BASE_DIR}/rules/speckit-bridge.mdc"
+  chmod u+w "${BASE_DIR}/rules/speckit-bridge.mdc"
   rm -f "${CURSOR_BODY_TMP}"
   trap - EXIT
   normalize_utf8_lf "${BASE_DIR}/rules/speckit-bridge.mdc"
@@ -250,7 +265,10 @@ else
   else
     AGENTS_FILE="${WORKSPACE_PATH}/AGENTS.md"
   fi
-  mkdir -p "$(dirname "${AGENTS_FILE}")"
+  AGENTS_PARENT="$(dirname "${AGENTS_FILE}")"
+  [ -d "${AGENTS_PARENT}" ] && chmod u+w "${AGENTS_PARENT}" 2>/dev/null || true
+  mkdir -p "${AGENTS_PARENT}"
+  [ -e "${AGENTS_FILE}" ] && chmod u+w "${AGENTS_FILE}" 2>/dev/null || true
   if [[ -n "${PY_RT}" ]]; then
     BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
     AGENTS_TARGET_PATH="${AGENTS_FILE}"
@@ -330,6 +348,9 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   else
     GRAPH_VERB="Upgraded existing"
   fi
+  GRAPH_PARENT="$(dirname "${GRAPH_DEST_DIR}")"
+  [ -d "${GRAPH_PARENT}" ] && chmod u+w "${GRAPH_PARENT}" 2>/dev/null || true
+  [ -e "${GRAPH_DEST_DIR}" ] && chmod -R u+w "${GRAPH_DEST_DIR}" 2>/dev/null || true
   if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
     mkdir -p "${BASE_DIR}/plugins"
     rm -rf "${GRAPH_DEST_DIR:?}"
@@ -350,4 +371,4 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   fi
 fi
 
-echo "SpecKit Plus v1.6.5 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.6 installation complete for target '${TARGET}'!"
