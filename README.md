@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.6.4`)
+# SpecKit Plus (`v1.6.5`)
 
 > 🌐 **Language / Ngôn ngữ:** **English** | [Tiếng Việt](./README.vi.md)
 
@@ -34,7 +34,7 @@
 6. **Synced with GitHub Spec Kit `v1.5.1`**
    - **Citation-First Canonical Field Constraints & Drift Analysis**: `/speckit-tasks` cites canonical `data-model.md` `Entity.field` definitions (including type-encoded constraints) instead of duplicating unchanged constraint prose; `/speckit-analyze` sets `SPECIFY_FEATURE_NO_PERSIST=1` (upstream `#5851`) so one-off `SPECIFY_FEATURE_DIRECTORY` overrides never mutate `.specify/feature.json`, audits constrained-field citations (`Constrained-Field Coverage` table), and flags missing/unresolved citations or contradictory task constraints as `HIGH` (upstream `#5458`); `/speckit-team-implement` and `/speckit-autoloop` pass/verify cited `data-model.md` constraints across Workers and Reviewers.
    - **Spec-Required Checklist Guard**: `/speckit-checklist` enforces `-RequireSpec` / `--require-spec` across PowerShell, Bash, and Python setup scripts and loads `plan.md` directly as a required context artifact (upstream `#5785`).
-   - **Explicit Skill Version Provenance**: All 9 bundled core skills include `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.4"` alongside `metadata.author` and `metadata.source` (upstream `#5456`), clearly distinguishing SpecKit Plus-enhanced bundles from untouched upstream cores managed via `-AddonOnly` / `--addon-only`.
+   - **Explicit Skill Version Provenance**: All 9 bundled core skills include `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.5"` alongside `metadata.author` and `metadata.source` (upstream `#5456`), clearly distinguishing SpecKit Plus-enhanced bundles from untouched upstream cores managed via `-AddonOnly` / `--addon-only`.
    - **Full 3-Runtime Script Support (`ps` / `sh` / `py`) & PowerShell 7+ (`pwsh`) Readiness**: Every skill resolves `.specify/scripts/powershell/`, `.specify/scripts/bash/`, and `.specify/scripts/python/` (`--script py`), and documents Spec Kit `v1.5.1`'s deprecation of Windows PowerShell 5.1 (upstream `#5662`, `#5788`, `#5789`).
    - **UTF-8 BOM Tolerance, Strict LF Normalization, PS 5.1 Direct SHA-256 & Literal Bracketed-Path Safety**: Installers (`install.ps1` / `install.sh`) normalize all installed skill, rule, and plugin text files to strict BOM-free UTF-8 LF (with `assets/logo.svg` bundled into `speckit-bridge`), validate `-WorkspacePath` / `--workspace-path`, tolerate UTF-8 BOM inputs and literal bracketed directory paths (e.g., `proj[v1.6]`), and compute SHA-256 directly via `[System.Security.Cryptography.SHA256]::Create()` without utility module-autoload failures under inherited PowerShell 7 `PSModulePath`.
 
@@ -77,7 +77,7 @@ flowchart TD
 
 ## Included Components
 
-### SpecKit Plus Extensions (`v1.6.4`)
+### SpecKit Plus Extensions (`v1.6.5`)
 | Component | Purpose |
 | :--- | :--- |
 | **`speckit-discuss`** | Interactive `Agent <-> User` Socratic discovery grounded in the repo, `constitution.md`, and optional `graph-context.md` Reuse Maps; saves indexed briefs with concrete Section 7 archive paths and binds `<FEATURE_DIR>/discussion.md`. |
@@ -103,7 +103,7 @@ flowchart TD
 ```
 
 ### Bundled Core Spec Kit Skills (UTF-8 without BOM, Cross-OS `.ps1` / `.sh` / `.py`)
-Includes BOM-free UTF-8 SpecKit Plus-enhanced copies of the 9 core Spec Kit skills (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — synced with **`specify-cli v1.5.1`** with `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.4"`, `SPECIFY_FEATURE_NO_PERSIST=1` read-only analysis guard, citation-first `tasks`/`analyze` field constraints, and `checklist --require-spec`), each upgraded for **cross-OS PowerShell (`.ps1`), macOS/Linux/Git Bash (`.sh`), and Python (`.py`)** auto-bootstrap, `.specify/scripts/` runtime detection, and bridge handoff alignment.
+Includes BOM-free UTF-8 SpecKit Plus-enhanced copies of the 9 core Spec Kit skills (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — synced with **`specify-cli v1.5.1`** with `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.5"`, `SPECIFY_FEATURE_NO_PERSIST=1` read-only analysis guard, citation-first `tasks`/`analyze` field constraints, and `checklist --require-spec`), each upgraded for **cross-OS PowerShell (`.ps1`), macOS/Linux/Git Bash (`.sh`), and Python (`.py`)** auto-bootstrap, `.specify/scripts/` runtime detection, and bridge handoff alignment.
 > **Tip:** If you prefer `specify-cli` (`v1.5.1+`) to manage the 9 unmodified upstream core skills per project/version, install with `-AddonOnly` / `--addon-only` so **SpecKit Plus** leaves core skills untouched and installs only the 4 Plus skills + Bridge Rule (which bridges all workflows automatically)!
 
 ---

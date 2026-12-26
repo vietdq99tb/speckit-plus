@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.4`)
+# SpecKit Graph Protocol Reference (`v1.6.5`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -298,22 +298,90 @@ function Resolve-SpecKitGraphRepoOrCwdPath {
     if ([System.IO.Path]::IsPathRooted($trimmed)) {
         return [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $trimmed))
     }
-    $repoCand = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($RepoFull, $trimmed))
+    $isWin = Test-SpecKitGraphIsWindows
+    $repoBase = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $RepoFull))
+    $cwdFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath '.'))
+    $repoCand = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($repoBase, $trimmed))
     $cwdCand = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $trimmed))
+    $allowCwdFallback = (Test-SpecKitGraphStrictlyInside -ChildPath $repoBase -ParentPath $cwdFull -IsWin $isWin) -and (Test-SpecKitGraphStrictlyInside -ChildPath $cwdCand -ParentPath $repoBase -IsWin $isWin)
     if ($ForOutput) {
         $repoParent = [System.IO.Path]::GetDirectoryName($repoCand)
         if ([System.IO.File]::Exists($repoCand) -or (-not [string]::IsNullOrEmpty($repoParent) -and [System.IO.Directory]::Exists($repoParent))) {
             return $repoCand
         }
-        $cwdParent = [System.IO.Path]::GetDirectoryName($cwdCand)
-        if ([System.IO.File]::Exists($cwdCand) -or (-not [string]::IsNullOrEmpty($cwdParent) -and [System.IO.Directory]::Exists($cwdParent))) {
+        if ($allowCwdFallback) {
             return $cwdCand
         }
         return $repoCand
     }
     if ([System.IO.File]::Exists($repoCand)) { return $repoCand }
-    if ([System.IO.File]::Exists($cwdCand)) { return $cwdCand }
+    if ($allowCwdFallback -and [System.IO.File]::Exists($cwdCand)) { return $cwdCand }
     return $repoCand
+}
+
+function Resolve-SpecKitGraphInferredRepoRoot {
+    param(
+        [Parameter(Mandatory = $true)][string]$GraphFullPath,
+        [AllowEmptyString()][string]$RawGraphPath = ''
+    )
+    $isWin = Test-SpecKitGraphIsWindows
+    $graphAbs = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $GraphFullPath))
+    $gp = [System.IO.Path]::GetDirectoryName($graphAbs)
+    if ([string]::IsNullOrEmpty($gp)) { return $graphAbs }
+
+    $gpName = [System.IO.Path]::GetFileName($gp)
+    if (-not [string]::IsNullOrEmpty($gpName) -and $gpName.ToLowerInvariant() -eq 'graphify-out') {
+        $gParent = [System.IO.Path]::GetDirectoryName($gp)
+        if (-not [string]::IsNullOrEmpty($gParent)) { return $gParent }
+    }
+
+    if ([System.IO.Directory]::Exists($gp) -and $null -ne (Get-Command git -ErrorAction SilentlyContinue)) {
+        $topRes = Invoke-SpecKitGraphGitSafe -RepoDir $gp -GitArgs @('rev-parse', '--show-toplevel')
+        if ($topRes.ExitCode -eq 0 -and $topRes.Lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($topRes.Lines[0])) {
+            $gitTop = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath ($topRes.Lines[0].Trim())))
+            if ([System.IO.Directory]::Exists($gitTop) -and (Test-SpecKitGraphStrictlyInside -ChildPath $graphAbs -ParentPath $gitTop -IsWin $isWin)) {
+                return $gitTop
+            }
+        }
+    }
+
+    $cur = $gp
+    while (-not [string]::IsNullOrEmpty($cur)) {
+        $gitMarker = [System.IO.Path]::Combine($cur, '.git')
+        $specifyMarker = [System.IO.Path]::Combine($cur, '.specify')
+        if ([System.IO.Directory]::Exists($gitMarker) -or [System.IO.File]::Exists($gitMarker) -or [System.IO.Directory]::Exists($specifyMarker)) {
+            return $cur
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($cur)
+        if ([string]::IsNullOrEmpty($parent) -or (Test-SpecKitGraphPathsEqual -PathA $parent -PathB $cur -IsWin $isWin)) { break }
+        $cur = $parent
+    }
+
+    $cur = [System.IO.Path]::GetDirectoryName($gp)
+    $prev = $gp
+    for ($lvl = 0; $lvl -lt 2; $lvl++) {
+        if ([string]::IsNullOrEmpty($cur) -or (Test-SpecKitGraphPathsEqual -PathA $cur -PathB $prev -IsWin $isWin)) { break }
+        $parentOfCur = [System.IO.Path]::GetDirectoryName($cur)
+        if ([string]::IsNullOrEmpty($parentOfCur) -or (Test-SpecKitGraphPathsEqual -PathA $parentOfCur -PathB $cur -IsWin $isWin)) { break }
+        if ([System.IO.Directory]::Exists([System.IO.Path]::Combine($cur, 'specs'))) {
+            return $cur
+        }
+        $prev = $cur
+        $cur = $parentOfCur
+    }
+
+    $cwdFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath '.'))
+    $rawTrim = if ($null -ne $RawGraphPath) { $RawGraphPath.Trim() } else { '' }
+    if (-not [string]::IsNullOrEmpty($rawTrim) -and (-not [System.IO.Path]::IsPathRooted($rawTrim)) -and (Test-SpecKitGraphStrictlyInside -ChildPath $graphAbs -ParentPath $cwdFull -IsWin $isWin)) {
+        return $cwdFull
+    }
+
+    $gpParent = [System.IO.Path]::GetDirectoryName($gp)
+    if (-not [string]::IsNullOrEmpty($gpParent) -and (Test-SpecKitGraphPathsEqual -PathA $gpParent -PathB $cwdFull -IsWin $isWin)) {
+        return $cwdFull
+    }
+
+    return $gp
 }
 
 function Get-SpecKitGraphGitDrift {
@@ -342,12 +410,7 @@ function Get-SpecKitGraphGitDrift {
 
     $resolvedRoot = $RepoRoot
     if ([string]::IsNullOrWhiteSpace($resolvedRoot)) {
-        $gParent = [System.IO.Path]::GetDirectoryName($resolvedGraph)
-        if (-not [string]::IsNullOrEmpty($gParent) -and ([System.IO.Path]::GetFileName($gParent).ToLowerInvariant() -eq 'graphify-out')) {
-            $resolvedRoot = [System.IO.Path]::GetDirectoryName($gParent)
-        } else {
-            $resolvedRoot = $gParent
-        }
+        $resolvedRoot = Resolve-SpecKitGraphInferredRepoRoot -GraphFullPath $resolvedGraph -RawGraphPath $GraphFullPath
     }
     if ([string]::IsNullOrWhiteSpace($resolvedRoot)) { return $emptyResult }
     $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $resolvedRoot))
@@ -589,15 +652,10 @@ function Invoke-SpecKitGraphLocalScout {
     if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
         $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $RepoRoot))
     } else {
-        $gp = [System.IO.Path]::GetDirectoryName($graphFull)
-        if (-not [string]::IsNullOrEmpty($gp) -and ([System.IO.Path]::GetFileName($gp).ToLowerInvariant() -eq 'graphify-out')) {
-            $repoFull = [System.IO.Path]::GetDirectoryName($gp)
-        } else {
-            $repoFull = $gp
-        }
+        $repoFull = Resolve-SpecKitGraphInferredRepoRoot -GraphFullPath $graphFull -RawGraphPath $GraphPath
     }
     $parsed = Read-SpecKitGraphParsed -GraphFullPath $graphFull
-    $drift = Get-SpecKitGraphGitDrift -RepoRoot $RepoRoot -GraphFullPath $graphFull -GraphCommit ([string]$parsed.graph_commit)
+    $drift = Get-SpecKitGraphGitDrift -RepoRoot $repoFull -GraphFullPath $graphFull -GraphCommit ([string]$parsed.graph_commit)
 
     $queryTokens = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrWhiteSpace($Query)) {
@@ -907,9 +965,9 @@ function Remove-SpecKitGraphNegatedTests {
     param([AllowEmptyString()][string]$NormText)
     if ([string]::IsNullOrWhiteSpace($NormText)) { return '' }
     $s = [regex]::Replace($NormText, '\bspecs/[^\s`]+|\bspec\.md\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:(?:do|does|did)\s+not|don''?t)\s+(?:add|write|include|run|create|implement|author|build)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\s+(?:are\s+|were\s+|will\s+be\s+)?(?:not\s+(?:added|written|included|implemented|created|run|needed|required)|excluded|omitted|skipped|deferred|pending|tbd)\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:(?:do|does|did)\s+not|don''?t)\s+(?:(?:add|write|include|run|create|implement|author|build|cover)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|will\s+not\s+be\s+(?:added|written|included|implemented|created|run|needed|required)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b', '')
     return $s
 }
 
@@ -954,32 +1012,58 @@ function Test-SpecKitGraphOpenTaskCoversMissingTest {
     $tLow = (ConvertTo-SpecKitGraphPosixPath $TargetFile).ToLowerInvariant()
     if ([string]::IsNullOrEmpty($tLow)) { return $false }
     $sLow = if (-not [string]::IsNullOrWhiteSpace($SourceRef)) { $SourceRef.Replace('\', '/').ToLowerInvariant() } else { "impact:test:$tLow" }
-    if (-not [string]::IsNullOrEmpty($sLow) -and $NormLine.Contains($sLow)) { return $true }
+    if (-not [string]::IsNullOrEmpty($sLow) -and $NormLine.Replace('\', '/').ToLowerInvariant().Contains($sLow)) { return $true }
 
     $ntClean = Remove-SpecKitGraphNegatedTests -NormText $NormLine
     $tEsc = [regex]::Escape($tLow)
     $testIntentRe = '(?i)\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b'
+    $actionVerbRe = '(?i)(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust)(?![a-z0-9_./-])'
     $tPattern = "(?i)(?<![a-z0-9_./-])$tEsc(?![a-z0-9_./-])"
     foreach ($clause in ([regex]::Split($ntClean, ';|\s+(?:\u2014|--)\s+'))) {
-        $intentMatch = [regex]::Match($clause, $testIntentRe)
-        if (-not $intentMatch.Success) { continue }
+        $intentMatches = [regex]::Matches($clause, $testIntentRe)
+        if ($intentMatches.Count -eq 0) { continue }
         $tMatches = [regex]::Matches($clause, $tPattern)
         if ($tMatches.Count -eq 0) { continue }
-        $firstIntentIdx = $intentMatch.Index
-        $hasAtOrAfter = $false
-        foreach ($tm in $tMatches) {
-            if ($tm.Index -ge $firstIntentIdx) { $hasAtOrAfter = $true; break }
+        foreach ($intentMatch in $intentMatches) {
+            foreach ($tm in $tMatches) {
+                if ($tm.Index -ge $intentMatch.Index) {
+                    $prefixBefore = $clause.Substring(0, $tm.Index)
+                    $foreignBefore = New-Object System.Collections.Generic.List[string]
+                    foreach ($ap in (Get-SpecKitGraphLinePathTokens -NormText $prefixBefore).items) {
+                        if ($ap -ne $tLow -and ((-not (Test-SpecKitGraphTestFile $ap)) -or (-not (Test-SpecKitGraphTestFileMatchesTarget -TestPath $ap -TargetPath $tLow)))) {
+                            $foreignBefore.Add($ap)
+                        }
+                    }
+                    if ($foreignBefore.Count -eq 0) { return $true }
+                    $intentEnd = $intentMatch.Index + $intentMatch.Length
+                    $afterIntentToTarget = if ($tm.Index -gt $intentEnd) { $clause.Substring($intentEnd, $tm.Index - $intentEnd) } else { '' }
+                    $prefixLow = $prefixBefore.Replace('\', '/').ToLowerInvariant()
+                    $lastForeignEnd = 0
+                    foreach ($fp in $foreignBefore) {
+                        $fIdx = $prefixLow.LastIndexOf($fp, [System.StringComparison]::Ordinal)
+                        if ($fIdx -ge 0) {
+                            $fEnd = $fIdx + $fp.Length
+                            if ($fEnd -gt $lastForeignEnd) { $lastForeignEnd = $fEnd }
+                        }
+                    }
+                    if ($lastForeignEnd -gt $tm.Index) { $lastForeignEnd = $tm.Index }
+                    $afterForeignToTarget = $clause.Substring($lastForeignEnd, $tm.Index - $lastForeignEnd)
+                    if ([regex]::IsMatch($afterIntentToTarget, $actionVerbRe) -or [regex]::IsMatch($afterForeignToTarget, $actionVerbRe) -or $afterForeignToTarget.Contains(')')) {
+                        continue
+                    }
+                    return $true
+                } else {
+                    $afterIntent = $clause.Substring($intentMatch.Index)
+                    $otherPaths = 0
+                    foreach ($ap in (Get-SpecKitGraphLinePathTokens -NormText $afterIntent).items) {
+                        if ($ap -ne $tLow -and ((-not (Test-SpecKitGraphTestFile $ap)) -or (-not (Test-SpecKitGraphTestFileMatchesTarget -TestPath $ap -TargetPath $tLow)))) {
+                            $otherPaths++
+                        }
+                    }
+                    if ($otherPaths -eq 0) { return $true }
+                }
+            }
         }
-        if ($hasAtOrAfter) { return $true }
-        $afterIntent = $clause.Substring($firstIntentIdx)
-        $afterPaths = (Get-SpecKitGraphLinePathTokens -NormText $afterIntent).items
-        $otherCodePaths = 0
-        foreach ($ap in $afterPaths) {
-            if ($ap -eq $tLow) { continue }
-            if (Test-SpecKitGraphTestFile $ap) { continue }
-            $otherCodePaths++
-        }
-        if ($otherCodePaths -eq 0) { return $true }
     }
 
     $stem = [System.IO.Path]::GetFileNameWithoutExtension($tLow)
@@ -1326,12 +1410,7 @@ function Invoke-SpecKitGraphLocalImpact {
     if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
         $repoFull = [System.IO.Path]::GetFullPath((Resolve-SpecKitGraphLiteralPath $RepoRoot))
     } else {
-        $gp = [System.IO.Path]::GetDirectoryName($graphFull)
-        if (-not [string]::IsNullOrEmpty($gp) -and ([System.IO.Path]::GetFileName($gp).ToLowerInvariant() -eq 'graphify-out')) {
-            $repoFull = [System.IO.Path]::GetDirectoryName($gp)
-        } else {
-            $repoFull = $gp
-        }
+        $repoFull = Resolve-SpecKitGraphInferredRepoRoot -GraphFullPath $graphFull -RawGraphPath $GraphPath
     }
     $drift = Get-SpecKitGraphGitDrift -RepoRoot $repoFull -GraphFullPath $graphFull -GraphCommit ([string]$parsed.graph_commit)
 
@@ -3509,21 +3588,78 @@ def resolve_repo_or_cwd_path(path_arg, repo_full, for_output=False):
     trimmed = str(path_arg).strip()
     if os.path.isabs(trimmed):
         return os.path.abspath(trimmed)
-    repo_cand = os.path.abspath(os.path.join(repo_full, trimmed))
+    is_win = (os.name == "nt")
+    repo_base = os.path.abspath(repo_full)
+    cwd_full = os.path.abspath(".")
+    repo_cand = os.path.abspath(os.path.join(repo_base, trimmed))
     cwd_cand = os.path.abspath(trimmed)
+    allow_cwd_fallback = is_strictly_inside(repo_base, cwd_full, is_win) and is_strictly_inside(cwd_cand, repo_base, is_win)
     if for_output:
         repo_parent = os.path.dirname(repo_cand)
         if os.path.isfile(repo_cand) or (repo_parent and os.path.isdir(repo_parent)):
             return repo_cand
-        cwd_parent = os.path.dirname(cwd_cand)
-        if os.path.isfile(cwd_cand) or (cwd_parent and os.path.isdir(cwd_parent)):
+        if allow_cwd_fallback:
             return cwd_cand
         return repo_cand
     if os.path.isfile(repo_cand):
         return repo_cand
-    if os.path.isfile(cwd_cand):
+    if allow_cwd_fallback and os.path.isfile(cwd_cand):
         return cwd_cand
     return repo_cand
+
+def infer_repo_root(graph_full_path, raw_graph_path=""):
+    is_win = (os.name == "nt")
+    graph_abs = os.path.abspath(graph_full_path)
+    gp = os.path.dirname(graph_abs)
+    if not gp:
+        return graph_abs
+
+    if os.path.basename(gp).lower() == "graphify-out":
+        g_parent = os.path.dirname(gp)
+        if g_parent and not paths_equal(g_parent, gp, is_win):
+            return g_parent
+
+    if os.path.isdir(gp):
+        rc_top, top_lines = run_git(gp, ["rev-parse", "--show-toplevel"])
+        if rc_top == 0 and top_lines and top_lines[0].strip():
+            git_top = os.path.abspath(top_lines[0].strip())
+            if os.path.isdir(git_top) and is_strictly_inside(graph_abs, git_top, is_win):
+                return git_top
+
+    cur = gp
+    while cur:
+        git_marker = os.path.join(cur, ".git")
+        specify_marker = os.path.join(cur, ".specify")
+        if os.path.isdir(git_marker) or os.path.isfile(git_marker) or os.path.isdir(specify_marker):
+            return cur
+        parent = os.path.dirname(cur)
+        if not parent or paths_equal(parent, cur, is_win):
+            break
+        cur = parent
+
+    cur = os.path.dirname(gp)
+    prev = gp
+    for _ in range(2):
+        if not cur or paths_equal(cur, prev, is_win):
+            break
+        parent_of_cur = os.path.dirname(cur)
+        if not parent_of_cur or paths_equal(parent_of_cur, cur, is_win):
+            break
+        if os.path.isdir(os.path.join(cur, "specs")):
+            return cur
+        prev = cur
+        cur = parent_of_cur
+
+    cwd_full = os.path.abspath(".")
+    raw_trim = str(raw_graph_path).strip() if raw_graph_path else ""
+    if raw_trim and (not os.path.isabs(raw_trim)) and is_strictly_inside(graph_abs, cwd_full, is_win):
+        return cwd_full
+
+    gp_parent = os.path.dirname(gp)
+    if gp_parent and not paths_equal(gp_parent, gp, is_win) and paths_equal(gp_parent, cwd_full, is_win):
+        return cwd_full
+
+    return gp
 
 def cmd_resolve_path(repo_fs, graph_raw, graphify_out_raw):
     print(resolve_graph_path(repo_fs or ".", graph_raw or "", graphify_out_raw))
@@ -3540,8 +3676,7 @@ def get_git_drift(repo_root, graph_full_path, graph_commit):
 
     resolved = repo_root
     if not resolved or not str(resolved).strip():
-        gp = os.path.dirname(os.path.abspath(resolved_graph))
-        resolved = os.path.dirname(gp) if os.path.basename(gp).lower() == "graphify-out" else gp
+        resolved = infer_repo_root(resolved_graph, graph_full_path)
     if not resolved or not os.path.isdir(resolved):
         return empty
     rc, lines = run_git(resolved, ["rev-parse", "--is-inside-work-tree"])
@@ -3727,10 +3862,9 @@ def cmd_local_scout(graph_fs, graph_disp, repo_fs, query, out_fs, top_limit_s, t
     graph_resolved = resolve_graph_path(r_hint, graph_fs)
     repo_full = os.path.abspath(repo_fs) if (repo_fs and str(repo_fs).strip()) else ""
     if not repo_full:
-        gp = os.path.dirname(os.path.abspath(graph_resolved))
-        repo_full = os.path.dirname(gp) if os.path.basename(gp).lower() == "graphify-out" else gp
+        repo_full = infer_repo_root(graph_resolved, graph_fs)
     parsed = parse_graph(graph_resolved)
-    drift = get_git_drift(repo_fs, graph_resolved, parsed["graph_commit"])
+    drift = get_git_drift(repo_full, graph_resolved, parsed["graph_commit"])
 
     q_tokens = []
     if query and query.strip():
@@ -3963,9 +4097,9 @@ def strip_negated_tests(norm_text):
     if not norm_text:
         return ""
     s = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", norm_text)
-    s = re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:add|write|include|run|create|implement|author|build)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\s+(?:are\s+|were\s+|will\s+be\s+)?(?:not\s+(?:added|written|included|implemented|created|run|needed|required)|excluded|omitted|skipped|deferred|pending|tbd)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:(?:add|write|include|run|create|implement|author|build|cover)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|will\s+not\s+be\s+(?:added|written|included|implemented|created|run|needed|required)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b", "", s, flags=re.IGNORECASE)
     return s
 
 def test_file_matches_target(test_path, target_path):
@@ -3993,7 +4127,7 @@ def open_task_covers_missing_test(norm_line, source_ref, target_file):
     if not t_low:
         return False
     s_low = source_ref.replace("\\", "/").lower() if (source_ref and source_ref.strip()) else f"impact:test:{t_low}"
-    if s_low and s_low in norm_line:
+    if s_low and s_low in norm_line.replace("\\", "/").lower():
         return True
     nt_clean = strip_negated_tests(norm_line)
     t_esc = re.escape(t_low)
@@ -4001,24 +4135,50 @@ def open_task_covers_missing_test(norm_line, source_ref, target_file):
         r"\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b",
         re.IGNORECASE,
     )
+    action_verb_re = re.compile(
+        r"(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust)(?![a-z0-9_./-])",
+        re.IGNORECASE,
+    )
     t_re = re.compile(rf"(?<![a-z0-9_./-]){t_esc}(?![a-z0-9_./-])", re.IGNORECASE)
+
+    def is_foreign_path(ap):
+        return ap != t_low and ((not is_test_file(ap)) or (not test_file_matches_target(ap, t_low)))
+
     for clause in re.split(r";|\s+(?:\u2014|--)\s+", nt_clean):
-        intent_match = test_intent_re.search(clause)
-        if not intent_match:
+        intent_matches = list(test_intent_re.finditer(clause))
+        if not intent_matches:
             continue
         t_matches = list(t_re.finditer(clause))
         if not t_matches:
             continue
-        first_intent_idx = intent_match.start()
-        if any(m.start() >= first_intent_idx for m in t_matches):
-            return True
-        after_intent = clause[first_intent_idx:]
-        other_code_paths = [
-            ap for ap in extract_line_path_tokens(after_intent)
-            if ap != t_low and not is_test_file(ap)
-        ]
-        if not other_code_paths:
-            return True
+        for intent_match in intent_matches:
+            for tm in t_matches:
+                if tm.start() >= intent_match.start():
+                    prefix_before = clause[:tm.start()]
+                    foreign_before = [ap for ap in extract_line_path_tokens(prefix_before) if is_foreign_path(ap)]
+                    if not foreign_before:
+                        return True
+                    intent_end = intent_match.end()
+                    after_intent_to_target = clause[intent_end:tm.start()] if tm.start() > intent_end else ""
+                    prefix_low = prefix_before.replace("\\", "/").lower()
+                    last_foreign_end = 0
+                    for fp in foreign_before:
+                        f_idx = prefix_low.rfind(fp)
+                        if f_idx >= 0:
+                            f_end = f_idx + len(fp)
+                            if f_end > last_foreign_end:
+                                last_foreign_end = f_end
+                    if last_foreign_end > tm.start():
+                        last_foreign_end = tm.start()
+                    after_foreign_to_target = clause[last_foreign_end:tm.start()]
+                    if action_verb_re.search(after_intent_to_target) or action_verb_re.search(after_foreign_to_target) or (")" in after_foreign_to_target):
+                        continue
+                    return True
+                else:
+                    after_intent = clause[intent_match.start():]
+                    other_paths = [ap for ap in extract_line_path_tokens(after_intent) if is_foreign_path(ap)]
+                    if not other_paths:
+                        return True
     stem = os.path.splitext(t_low.split("/")[-1])[0]
     if not stem:
         return False
@@ -4272,8 +4432,7 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
     parsed = parse_graph(graph_resolved)
     repo_full = os.path.abspath(repo_fs) if (repo_fs and str(repo_fs).strip()) else ""
     if not repo_full:
-        gp = os.path.dirname(os.path.abspath(graph_resolved))
-        repo_full = os.path.dirname(gp) if os.path.basename(gp).lower() == "graphify-out" else gp
+        repo_full = infer_repo_root(graph_resolved, graph_fs)
     drift = get_git_drift(repo_full, graph_resolved, parsed["graph_commit"])
     graph_code_files = {cn["source_file"] for cn in parsed["code_nodes"]}
     graph_code_by_lower = {}
@@ -5761,18 +5920,75 @@ function resolveRepoOrCwdPath(pathArg, repoFull, forOutput = false) {
   if (path.isAbsolute(trimmed)) {
     return path.resolve(trimmed);
   }
-  const repoCand = path.resolve(repoFull, trimmed);
+  const isWin = process.platform === "win32";
+  const repoBase = path.resolve(repoFull);
+  const cwdFull = path.resolve(".");
+  const repoCand = path.resolve(repoBase, trimmed);
   const cwdCand = path.resolve(trimmed);
+  const allowCwdFallback = isStrictlyInside(repoBase, cwdFull, isWin) && isStrictlyInside(cwdCand, repoBase, isWin);
   if (forOutput) {
     const repoParent = path.dirname(repoCand);
     if (isFile(repoCand) || (repoParent && isDir(repoParent))) return repoCand;
-    const cwdParent = path.dirname(cwdCand);
-    if (isFile(cwdCand) || (cwdParent && isDir(cwdParent))) return cwdCand;
+    if (allowCwdFallback) return cwdCand;
     return repoCand;
   }
   if (isFile(repoCand)) return repoCand;
-  if (isFile(cwdCand)) return cwdCand;
+  if (allowCwdFallback && isFile(cwdCand)) return cwdCand;
   return repoCand;
+}
+
+function inferRepoRoot(graphFullPath, rawGraphPath = "") {
+  const isWin = process.platform === "win32";
+  const graphAbs = path.resolve(graphFullPath);
+  const gp = path.dirname(graphAbs);
+  if (!gp) return graphAbs;
+
+  if (path.basename(gp).toLowerCase() === "graphify-out") {
+    const gParent = path.dirname(gp);
+    if (gParent && !pathsEqual(gParent, gp, isWin)) return gParent;
+  }
+
+  if (isDir(gp)) {
+    const topRes = runGit(gp, ["rev-parse", "--show-toplevel"]);
+    if (topRes.code === 0 && topRes.lines.length && topRes.lines[0].trim()) {
+      const gitTop = path.resolve(topRes.lines[0].trim());
+      if (isDir(gitTop) && isStrictlyInside(graphAbs, gitTop, isWin)) return gitTop;
+    }
+  }
+
+  let cur = gp;
+  while (cur) {
+    const gitMarker = path.join(cur, ".git");
+    const specifyMarker = path.join(cur, ".specify");
+    if (isDir(gitMarker) || isFile(gitMarker) || isDir(specifyMarker)) return cur;
+    const parent = path.dirname(cur);
+    if (!parent || pathsEqual(parent, cur, isWin)) break;
+    cur = parent;
+  }
+
+  cur = path.dirname(gp);
+  let prev = gp;
+  for (let lvl = 0; lvl < 2; lvl++) {
+    if (!cur || pathsEqual(cur, prev, isWin)) break;
+    const parentOfCur = path.dirname(cur);
+    if (!parentOfCur || pathsEqual(parentOfCur, cur, isWin)) break;
+    if (isDir(path.join(cur, "specs"))) return cur;
+    prev = cur;
+    cur = parentOfCur;
+  }
+
+  const cwdFull = path.resolve(".");
+  const rawTrim = rawGraphPath ? String(rawGraphPath).trim() : "";
+  if (rawTrim && !path.isAbsolute(rawTrim) && isStrictlyInside(graphAbs, cwdFull, isWin)) {
+    return cwdFull;
+  }
+
+  const gpParent = path.dirname(gp);
+  if (gpParent && !pathsEqual(gpParent, gp, isWin) && pathsEqual(gpParent, cwdFull, isWin)) {
+    return cwdFull;
+  }
+
+  return gp;
 }
 
 function cmdResolvePath(repoFs, graphRaw, graphifyOutRaw) {
@@ -5793,8 +6009,7 @@ function getGitDrift(repoRoot, graphFullPath, graphCommit) {
 
   let resolved = repoRoot;
   if (!resolved || !String(resolved).trim()) {
-    const gp = path.dirname(path.resolve(resolvedGraph));
-    resolved = path.basename(gp).toLowerCase() === "graphify-out" ? path.dirname(gp) : gp;
+    resolved = inferRepoRoot(resolvedGraph, graphFullPath);
   }
   if (!isDir(resolved)) return empty;
   const inside = runGit(resolved, ["rev-parse", "--is-inside-work-tree"]);
@@ -5954,11 +6169,10 @@ function cmdLocalScout(graphFs, graphDisp, repoFs, query, outFs, topLimitS, topi
   const graphResolved = resolveGraphPath(rHint, graphFs);
   let repoFull = (repoFs && String(repoFs).trim()) ? path.resolve(repoFs) : "";
   if (!repoFull) {
-    const gp = path.dirname(path.resolve(graphResolved));
-    repoFull = path.basename(gp).toLowerCase() === "graphify-out" ? path.dirname(gp) : gp;
+    repoFull = inferRepoRoot(graphResolved, graphFs);
   }
   const parsed = parseGraph(graphResolved);
-  const drift = getGitDrift(repoFs, graphResolved, parsed.graph_commit);
+  const drift = getGitDrift(repoFull, graphResolved, parsed.graph_commit);
 
   const qTokens = [];
   if (query && query.trim()) {
@@ -6159,9 +6373,9 @@ function extractLinePathTokens(normText) {
 function stripNegatedTests(normText) {
   if (!normText) return "";
   let s = normText.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
-  s = s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b/gi, "");
-  s = s.replace(/\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:add|write|include|run|create|implement|author|build)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\b/gi, "");
-  s = s.replace(/\b(?:unit\s+|integration\s+|e2e\s+|automated\s+)?(?:tests?|testing)\s+(?:are\s+|were\s+|will\s+be\s+)?(?:not\s+(?:added|written|included|implemented|created|run|needed|required)|excluded|omitted|skipped|deferred|pending|tbd)\b/gi, "");
+  s = s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b/gi, "");
+  s = s.replace(/\b(?:(?:do|does|did)\s+not|don'?t)\s+(?:(?:add|write|include|run|create|implement|author|build|cover)\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b/gi, "");
+  s = s.replace(/\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|will\s+not\s+be\s+(?:added|written|included|implemented|created|run|needed|required)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b/gi, "");
   return s;
 }
 
@@ -6188,21 +6402,48 @@ function openTaskCoversMissingTest(normLine, sourceRef, targetFile) {
   const tLow = normPosix(targetFile).toLowerCase();
   if (!tLow) return false;
   const sLow = (sourceRef && sourceRef.trim()) ? sourceRef.replace(/\\/g, "/").toLowerCase() : `impact:test:${tLow}`;
-  if (sLow && normLine.includes(sLow)) return true;
+  if (sLow && normLine.replace(/\\/g, "/").toLowerCase().includes(sLow)) return true;
   const ntClean = stripNegatedTests(normLine);
   const tEsc = escRe(tLow);
-  const testIntentRe = /\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b/i;
+  const testIntentRe = /\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b/gi;
+  const actionVerbRe = /(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust)(?![a-z0-9_./-])/i;
   const tRe = new RegExp(`(?<![a-z0-9_./-])${tEsc}(?![a-z0-9_./-])`, "gi");
+  const isForeignPath = (ap) => ap !== tLow && (!isTestFile(ap) || !testFileMatchesTarget(ap, tLow));
   for (const clause of ntClean.split(/;|\s+(?:\u2014|--)\s+/)) {
-    const intentMatch = testIntentRe.exec(clause);
-    if (!intentMatch) continue;
+    const intentMatches = Array.from(clause.matchAll(testIntentRe));
+    if (!intentMatches.length) continue;
     const tMatches = Array.from(clause.matchAll(tRe));
     if (!tMatches.length) continue;
-    const firstIntentIdx = intentMatch.index;
-    if (tMatches.some((m) => m.index >= firstIntentIdx)) return true;
-    const afterIntent = clause.slice(firstIntentIdx);
-    const otherCodePaths = extractLinePathTokens(afterIntent).filter((ap) => ap !== tLow && !isTestFile(ap));
-    if (otherCodePaths.length === 0) return true;
+    for (const intentMatch of intentMatches) {
+      for (const tm of tMatches) {
+        if (tm.index >= intentMatch.index) {
+          const prefixBefore = clause.slice(0, tm.index);
+          const foreignBefore = extractLinePathTokens(prefixBefore).filter(isForeignPath);
+          if (foreignBefore.length === 0) return true;
+          const intentEnd = intentMatch.index + intentMatch[0].length;
+          const afterIntentToTarget = tm.index > intentEnd ? clause.slice(intentEnd, tm.index) : "";
+          const prefixLow = prefixBefore.replace(/\\/g, "/").toLowerCase();
+          let lastForeignEnd = 0;
+          for (const fp of foreignBefore) {
+            const fIdx = prefixLow.lastIndexOf(fp);
+            if (fIdx >= 0) {
+              const fEnd = fIdx + fp.length;
+              if (fEnd > lastForeignEnd) lastForeignEnd = fEnd;
+            }
+          }
+          if (lastForeignEnd > tm.index) lastForeignEnd = tm.index;
+          const afterForeignToTarget = clause.slice(lastForeignEnd, tm.index);
+          if (actionVerbRe.test(afterIntentToTarget) || actionVerbRe.test(afterForeignToTarget) || afterForeignToTarget.includes(")")) {
+            continue;
+          }
+          return true;
+        } else {
+          const afterIntent = clause.slice(intentMatch.index);
+          const otherPaths = extractLinePathTokens(afterIntent).filter(isForeignPath);
+          if (otherPaths.length === 0) return true;
+        }
+      }
+    }
   }
   const stem = path.parse(tLow.split("/").pop()).name;
   if (!stem) return false;
@@ -6446,8 +6687,7 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
   const parsed = parseGraph(graphResolved);
   let repoFull = (repoFs && String(repoFs).trim()) ? path.resolve(repoFs) : "";
   if (!repoFull) {
-    const gp = path.dirname(path.resolve(graphResolved));
-    repoFull = path.basename(gp).toLowerCase() === "graphify-out" ? path.dirname(gp) : gp;
+    repoFull = inferRepoRoot(graphResolved, graphFs);
   }
   const drift = getGitDrift(repoFull, graphResolved, parsed.graph_commit);
   const graphCodeFiles = new Set(parsed.code_nodes.map((cn) => cn.source_file));
@@ -7763,7 +8003,7 @@ speckit_graph_code_tasks_sha256() {
   _speckit_graph_detect_runtime || return 1
   local tasks_fs="" repo_fs=""
   if [ -n "${1:-}" ]; then
-    tasks_fs="$(_speckit_graph_fs_path "$1")"
+    tasks_fs="$(_speckit_graph_maybe_fs_path "$1")"
   fi
   if [ -n "${2:-}" ]; then
     repo_fs="$(_speckit_graph_fs_path "$2")"
@@ -7872,7 +8112,7 @@ speckit_graph_hooks() {
 
 ---
 
-## E. Project-Level Hooks Schema & Helper Contract (`v1.6.4`)
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.5`)
 
 ### E.1 Canonical Spec Kit `v1.5.1` `.specify/extensions.yml` Entries
 

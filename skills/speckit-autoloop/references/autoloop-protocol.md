@@ -1,4 +1,4 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.4`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.5`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), zero-token graph impact cache & stamp helpers (`Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash` / `autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.6.4",
+  "version": "1.6.5",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -1025,7 +1025,7 @@ function Initialize-AutoloopState {
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumedGraph = ([bool]$Graph) -or ($null -ne $existing.graph_enabled -and [bool]$existing.graph_enabled)
             $resumed = [ordered]@{
-                version                    = '1.6.4'
+                version                    = '1.6.5'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
@@ -1047,7 +1047,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.6.4'
+        version                    = '1.6.5'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
@@ -1215,7 +1215,7 @@ function Step-AutoloopState {
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $graphEnabled = if ($null -ne $st.graph_enabled) { [bool]$st.graph_enabled } else { $false }
     $updated = [ordered]@{
-        version                    = '1.6.4'
+        version                    = '1.6.5'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
@@ -1371,7 +1371,7 @@ if (fs.existsSync(sp) && !reset) {
     const hasOpen = openCnt > 0;
     const keepConfirm = exStatus === "awaiting_confirmation" && !fpChanged && !hasOpen;
     const resumed = {
-      version: "1.6.4",
+      version: "1.6.5",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1393,7 +1393,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.6.4",
+  version: "1.6.5",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1474,7 +1474,7 @@ if os.path.isfile(sp) and not reset:
         has_open = open_cnt > 0
         keep_confirm = (ex_status == "awaiting_confirmation") and (not fp_changed) and (not has_open)
         resumed = {
-            "version": "1.6.4",
+            "version": "1.6.5",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1496,7 +1496,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.6.4",
+    "version": "1.6.5",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1677,7 +1677,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.6.4",
+  version: "1.6.5",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1813,7 +1813,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.6.4",
+    "version": "1.6.5",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
@@ -1931,25 +1931,29 @@ function Get-AutoloopGraphImpactDecision {
         $inFence = $false; $fenceChar = ''; $fenceLen = 0
         foreach ($ln in ($rawImp -split "`r?`n")) {
             if (-not $inFence) {
-                if ($ln -match '^\s*(`{3,})[^`]*$' -or $ln -match '^\s*(~{3,})') {
+                if ($ln -match '^ {0,3}(`{3,})[^`]*$' -or $ln -match '^ {0,3}(~{3,})') {
                     $fs = $matches[1]
                     $inFence = $true
                     $fenceChar = $fs.Substring(0, 1)
                     $fenceLen = $fs.Length
                     continue
                 }
+                if ($ln -match '^(?: {4,}|\t)') { continue }
                 $nonFencedLines.Add($ln)
             } else {
-                $trimmed = $ln.Trim()
-                if ($trimmed.Length -ge $fenceLen -and $trimmed -eq ($fenceChar * $trimmed.Length)) {
-                    $inFence = $false; $fenceChar = ''; $fenceLen = 0
+                if ($ln -match '^ {0,3}(`{3,}|~{3,})[ \t]*$') {
+                    $closeTok = $matches[1]
+                    if ($closeTok.Substring(0, 1) -ceq $fenceChar -and $closeTok.Length -ge $fenceLen) {
+                        $inFence = $false; $fenceChar = ''; $fenceLen = 0
+                    }
                 }
             }
         }
         $nonFencedImp = ($nonFencedLines.ToArray() -join "`n")
         $hm = [regex]::Match($nonFencedImp, '(?im)^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b')
         if (-not $hm.Success) {
-            $hm = [regex]::Match($nonFencedImp, '(?i)<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->')
+            $nonFencedNoCode = (@($nonFencedLines.ToArray() | ForEach-Object { [regex]::Replace($_, '(`+)(?:(?!\1).)*?\1', '') }) -join "`n")
+            $hm = [regex]::Match($nonFencedNoCode, '(?i)<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->')
         }
         if ($hm.Success) {
             $recordedHash = $hm.Groups[1].Value.ToLowerInvariant()
@@ -2045,31 +2049,40 @@ function Set-AutoloopImpactReportHash {
 
     function Get-AutoloopMdFenceMask([System.Collections.Generic.List[string]]$MdLines) {
         $mask = New-Object bool[] $MdLines.Count
-        $inFence = $false; $fenceChar = ''; $fenceLen = 0
+        $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1
         for ($i = 0; $i -lt $MdLines.Count; $i++) {
             $ln = $MdLines[$i]
             if (-not $inFence) {
-                if ($ln -match '^\s*(`{3,})[^`]*$' -or $ln -match '^\s*(~{3,})') {
+                if ($ln -match '^ {0,3}(`{3,})[^`]*$' -or $ln -match '^ {0,3}(~{3,})') {
                     $fs = $matches[1]
                     $inFence = $true
                     $fenceChar = $fs.Substring(0, 1)
                     $fenceLen = $fs.Length
+                    $fenceStartIdx = $i
+                    $mask[$i] = $true
+                } elseif ($ln -match '^(?: {4,}|\t)') {
                     $mask[$i] = $true
                 }
             } else {
                 $mask[$i] = $true
-                $trimmed = $ln.Trim()
-                if ($trimmed.Length -ge $fenceLen -and $trimmed -eq ($fenceChar * $trimmed.Length)) {
-                    $inFence = $false; $fenceChar = ''; $fenceLen = 0
+                if ($ln -match '^ {0,3}(`{3,}|~{3,})[ \t]*$') {
+                    $closeTok = $matches[1]
+                    if ($closeTok.Substring(0, 1) -ceq $fenceChar -and $closeTok.Length -ge $fenceLen) {
+                        $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1
+                    }
                 }
             }
         }
-        return ,$mask
+        return [pscustomobject]@{
+            Mask             = $mask
+            UnclosedFenceIdx = if ($inFence) { $fenceStartIdx } else { -1 }
+        }
     }
 
-    $rawFenceMask = Get-AutoloopMdFenceMask $lines
-    $staleCommentPattern = '(?i)^\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$'
-    $inlineCommentPattern = '(?i)\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->'
+    $rawFenceInfo = Get-AutoloopMdFenceMask $lines
+    $rawFenceMask = $rawFenceInfo.Mask
+    $staleCommentPattern = '(?i)^ {0,3}<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$'
+    $inlineCommentPattern = '(?i)((`+)(?:(?!\2).)*?\2)|\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->'
     $cleanedLines = New-Object System.Collections.Generic.List[string]
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $ln = $lines[$i]
@@ -2077,11 +2090,13 @@ function Set-AutoloopImpactReportHash {
             $cleanedLines.Add($ln)
         } else {
             if ($ln -match $staleCommentPattern) { continue }
-            $cleanedLines.Add([regex]::Replace($ln, $inlineCommentPattern, ''))
+            $cleanedLines.Add([regex]::Replace($ln, $inlineCommentPattern, { param($m) if ($m.Groups[1].Success) { $m.Groups[1].Value } else { '' } }))
         }
     }
     $lines = $cleanedLines
-    $fenceMask = Get-AutoloopMdFenceMask $lines
+    $fenceInfo = Get-AutoloopMdFenceMask $lines
+    $fenceMask = $fenceInfo.Mask
+    $unclosedFenceIdx = $fenceInfo.UnclosedFenceIdx
 
     $hashLine = "- **Code + Tasks SHA-256**: $hex"
     $existingIdxs = New-Object System.Collections.Generic.List[int]
@@ -2141,6 +2156,16 @@ function Set-AutoloopImpactReportHash {
                         }
                         $lines.InsertRange($hIdx + 1, [string[]]$ins.ToArray())
                     }
+                } elseif ($unclosedFenceIdx -ge 0) {
+                    $ins = New-Object System.Collections.Generic.List[string]
+                    if (($unclosedFenceIdx -gt 0) -and (-not [string]::IsNullOrWhiteSpace($lines[$unclosedFenceIdx - 1]))) {
+                        $ins.Add('')
+                    }
+                    $ins.Add('## Snapshot & Scope Metadata')
+                    $ins.Add('')
+                    $ins.Add($hashLine)
+                    $ins.Add('')
+                    $lines.InsertRange($unclosedFenceIdx, [string[]]$ins.ToArray())
                 } else {
                     if (($lines.Count -gt 0) -and (-not [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1]))) {
                         $lines.Add('')
@@ -2257,24 +2282,28 @@ if (impactExists) {
   let inFence = false, fenceChar = "", fenceLen = 0;
   for (const ln of rawImp.split(/\r?\n/)) {
     if (!inFence) {
-      const fm = ln.match(/^\s*(`{3,})[^`]*$/) || ln.match(/^\s*(~{3,})/);
+      const fm = ln.match(/^ {0,3}(`{3,})[^`]*$/) || ln.match(/^ {0,3}(~{3,})/);
       if (fm) {
         inFence = true;
         fenceChar = fm[1][0];
         fenceLen = fm[1].length;
         continue;
       }
+      if (/^(?: {4,}|\t)/.test(ln)) continue;
       nonFencedLines.push(ln);
     } else {
-      const trimmed = ln.trim();
-      if (trimmed.length >= fenceLen && trimmed === fenceChar.repeat(trimmed.length)) {
+      const cm = ln.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
         inFence = false; fenceChar = ""; fenceLen = 0;
       }
     }
   }
   const nonFencedImp = nonFencedLines.join("\n");
-  const m = nonFencedImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im)
-    || nonFencedImp.match(/<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->/i);
+  let m = nonFencedImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im);
+  if (!m) {
+    const nonFencedNoCode = nonFencedLines.map((ln) => ln.replace(/(`+)(?:(?!\1).)*?\1/g, "")).join("\n");
+    m = nonFencedNoCode.match(/<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->/i);
+  }
   if (m) recordedHash = m[1].toLowerCase();
 }
 
@@ -2364,22 +2393,24 @@ if impact_exists:
     in_fence, fence_char, fence_len = False, "", 0
     for ln in re.split(r"\r?\n", raw_imp):
         if not in_fence:
-            fm = re.match(r"^\s*(`{3,})[^`]*$", ln) or re.match(r"^\s*(~{3,})", ln)
+            fm = re.match(r"^ {0,3}(`{3,})[^`]*$", ln) or re.match(r"^ {0,3}(~{3,})", ln)
             if fm:
                 in_fence = True
                 fence_char = fm.group(1)[0]
                 fence_len = len(fm.group(1))
                 continue
+            if re.match(r"^(?: {4,}|\t)", ln):
+                continue
             non_fenced_lines.append(ln)
         else:
-            stripped = ln.strip()
-            if len(stripped) >= fence_len and stripped == fence_char * len(stripped):
+            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", ln)
+            if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
                 in_fence, fence_char, fence_len = False, "", 0
     non_fenced_imp = "\n".join(non_fenced_lines)
-    m = (
-        re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", non_fenced_imp, re.I | re.M)
-        or re.search(r"<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->", non_fenced_imp, re.I)
-    )
+    m = re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", non_fenced_imp, re.I | re.M)
+    if not m:
+        non_fenced_no_code = "\n".join(re.sub(r"(`+)(?:(?!\1).)*?\1", "", ln) for ln in non_fenced_lines)
+        m = re.search(r"<!--\s*speckit-graph-impact-sha256:\s*([0-9a-f]{64})\s*-->", non_fenced_no_code, re.I)
     if m:
         recorded_hash = m.group(1).lower()
 
@@ -2479,30 +2510,33 @@ if (norm.endsWith("\n")) norm = norm.slice(0, -1);
 const rawLines = norm.length > 0 ? norm.split("\n") : [];
 const getFenceMask = (mdLines) => {
   const mask = new Array(mdLines.length).fill(false);
-  let inFence = false, fenceChar = "", fenceLen = 0;
+  let inFence = false, fenceChar = "", fenceLen = 0, fenceStartIdx = -1;
   for (let i = 0; i < mdLines.length; i++) {
     const ln = mdLines[i];
     if (!inFence) {
-      const fm = ln.match(/^\s*(`{3,})[^`]*$/) || ln.match(/^\s*(~{3,})/);
+      const fm = ln.match(/^ {0,3}(`{3,})[^`]*$/) || ln.match(/^ {0,3}(~{3,})/);
       if (fm) {
         inFence = true;
         fenceChar = fm[1][0];
         fenceLen = fm[1].length;
+        fenceStartIdx = i;
+        mask[i] = true;
+      } else if (/^(?: {4,}|\t)/.test(ln)) {
         mask[i] = true;
       }
     } else {
       mask[i] = true;
-      const trimmed = ln.trim();
-      if (trimmed.length >= fenceLen && trimmed === fenceChar.repeat(trimmed.length)) {
-        inFence = false; fenceChar = ""; fenceLen = 0;
+      const cm = ln.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
+        inFence = false; fenceChar = ""; fenceLen = 0; fenceStartIdx = -1;
       }
     }
   }
-  return mask;
+  return { mask, unclosedFenceIdx: inFence ? fenceStartIdx : -1 };
 };
-const rawFenceMask = getFenceMask(rawLines);
-const staleCommentRe = /^\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$/i;
-const inlineCommentRe = /\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->/gi;
+const { mask: rawFenceMask } = getFenceMask(rawLines);
+const staleCommentRe = /^ {0,3}<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$/i;
+const inlineCommentRe = /((`+)(?:(?!\2).)*?\2)|\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->/gi;
 const lines = [];
 for (let i = 0; i < rawLines.length; i++) {
   const ln = rawLines[i];
@@ -2510,10 +2544,10 @@ for (let i = 0; i < rawLines.length; i++) {
     lines.push(ln);
   } else {
     if (staleCommentRe.test(ln)) continue;
-    lines.push(ln.replace(inlineCommentRe, ""));
+    lines.push(ln.replace(inlineCommentRe, (m, codeSpan) => (codeSpan !== undefined ? codeSpan : "")));
   }
 }
-const fenceMask = getFenceMask(lines);
+const { mask: fenceMask, unclosedFenceIdx } = getFenceMask(lines);
 const hashLine = `- **Code + Tasks SHA-256**: ${hex}`;
 
 const existingIdxs = [];
@@ -2550,6 +2584,11 @@ if (existingIdxs.length > 0) {
           if (hIdx + 1 < lines.length && lines[hIdx + 1].trim() !== "") ins.push("");
           lines.splice(hIdx + 1, 0, ...ins);
         }
+      } else if (unclosedFenceIdx >= 0) {
+        const ins = [];
+        if (unclosedFenceIdx > 0 && lines[unclosedFenceIdx - 1].trim() !== "") ins.push("");
+        ins.push("## Snapshot & Scope Metadata", "", hashLine, "");
+        lines.splice(unclosedFenceIdx, 0, ...ins);
       } else {
         if (lines.length > 0 && lines[lines.length - 1].trim() !== "") lines.push("");
         lines.push("## Snapshot & Scope Metadata", "", hashLine);
@@ -2586,32 +2625,35 @@ if norm.endswith("\n"):
 raw_lines = norm.split("\n") if norm else []
 def get_fence_mask(md_lines):
     mask = [False] * len(md_lines)
-    in_fence, fence_char, fence_len = False, "", 0
+    in_fence, fence_char, fence_len, fence_start_idx = False, "", 0, -1
     for i, ln in enumerate(md_lines):
         if not in_fence:
-            fm = re.match(r"^\s*(`{3,})[^`]*$", ln) or re.match(r"^\s*(~{3,})", ln)
+            fm = re.match(r"^ {0,3}(`{3,})[^`]*$", ln) or re.match(r"^ {0,3}(~{3,})", ln)
             if fm:
                 in_fence = True
                 fence_char = fm.group(1)[0]
                 fence_len = len(fm.group(1))
+                fence_start_idx = i
+                mask[i] = True
+            elif re.match(r"^(?: {4,}|\t)", ln):
                 mask[i] = True
         else:
             mask[i] = True
-            stripped = ln.strip()
-            if len(stripped) >= fence_len and stripped == fence_char * len(stripped):
-                in_fence, fence_char, fence_len = False, "", 0
-    return mask
+            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", ln)
+            if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
+                in_fence, fence_char, fence_len, fence_start_idx = False, "", 0, -1
+    return mask, (fence_start_idx if in_fence else -1)
 
-raw_fence_mask = get_fence_mask(raw_lines)
-stale_comment_re = re.compile(r"^\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$", re.I)
-inline_comment_re = re.compile(r"\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->", re.I)
+raw_fence_mask, _ = get_fence_mask(raw_lines)
+stale_comment_re = re.compile(r"^ {0,3}<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->\s*$", re.I)
+inline_comment_re = re.compile(r"((`+)(?:(?!\2).)*?\2)|\s*<!--\s*speckit-graph-impact-sha256:\s*[0-9a-fA-F]{64}\s*-->", re.I)
 lines = []
 for i, ln in enumerate(raw_lines):
     if raw_fence_mask[i]:
         lines.append(ln)
     elif not stale_comment_re.match(ln):
-        lines.append(inline_comment_re.sub("", ln))
-fence_mask = get_fence_mask(lines)
+        lines.append(inline_comment_re.sub(lambda m: m.group(1) if m.group(1) is not None else "", ln))
+fence_mask, unclosed_fence_idx = get_fence_mask(lines)
 hash_line = f"- **Code + Tasks SHA-256**: {hex_val}"
 
 existing_idxs = [i for i, ln in enumerate(lines) if not fence_mask[i] and re.match(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:", ln, re.I)]
@@ -2646,6 +2688,12 @@ else:
                     if h_idx + 1 < len(lines) and lines[h_idx + 1].strip() != "":
                         ins.append("")
                     lines[h_idx + 1:h_idx + 1] = ins
+            elif unclosed_fence_idx >= 0:
+                ins = []
+                if unclosed_fence_idx > 0 and lines[unclosed_fence_idx - 1].strip() != "":
+                    ins.append("")
+                ins.extend(["## Snapshot & Scope Metadata", "", hash_line, ""])
+                lines[unclosed_fence_idx:unclosed_fence_idx] = ins
             else:
                 if lines and lines[-1].strip() != "":
                     lines.append("")

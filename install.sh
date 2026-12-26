@@ -190,6 +190,7 @@ for skill_path in "${REPO_ROOT}/skills/"speckit-*; do
   fi
   rm -rf "${SKILLS_DIR:?}/${skill_name}"
   cp -R "${skill_path}" "${SKILLS_DIR}/${skill_name}"
+  chmod -R u+w "${SKILLS_DIR}/${skill_name}"
   normalize_utf8_lf "${SKILLS_DIR}/${skill_name}"
   echo "[OK] Installed skill: ${skill_name} -> ${SKILLS_DIR}/${skill_name}"
 done
@@ -207,7 +208,7 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.4",
+  "version": "1.6.5",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -219,11 +220,13 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
 }
 EOF
   cp "${REPO_ROOT}/rules/AGENTS.md" "${BRIDGE_DIR}/rules/AGENTS.md"
+  chmod -R u+w "${BRIDGE_DIR}"
   normalize_utf8_lf "${BRIDGE_DIR}"
   echo "[OK] Installed Antigravity bridge plugin -> ${BRIDGE_DIR}"
 elif [[ "${TARGET}" == "claude" ]]; then
   mkdir -p "${BASE_DIR}/rules"
   cp "${REPO_ROOT}/rules/AGENTS.md" "${BASE_DIR}/rules/speckit-bridge.md"
+  chmod u+w "${BASE_DIR}/rules/speckit-bridge.md"
   normalize_utf8_lf "${BASE_DIR}/rules/speckit-bridge.md"
   echo "[OK] Installed Claude Code bridge rule -> ${BASE_DIR}/rules/speckit-bridge.md"
 elif [[ "${TARGET}" == "cursor" ]]; then
@@ -231,6 +234,7 @@ elif [[ "${TARGET}" == "cursor" ]]; then
   CURSOR_BODY_TMP="${BASE_DIR}/rules/.speckit-bridge.body.tmp.$$"
   trap 'rm -f "${CURSOR_BODY_TMP:-}"' EXIT
   cp "${REPO_ROOT}/rules/AGENTS.md" "${CURSOR_BODY_TMP}"
+  chmod u+w "${CURSOR_BODY_TMP}"
   normalize_utf8_lf "${CURSOR_BODY_TMP}"
   {
     printf '%s\n' "---" "description: SpecKit Plus Workflow Bridge Rules" "alwaysApply: true" "---" ""
@@ -330,6 +334,7 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
     mkdir -p "${BASE_DIR}/plugins"
     rm -rf "${GRAPH_DEST_DIR:?}"
     cp -R "${GRAPH_ADDON_DIR}" "${GRAPH_DEST_DIR}"
+    chmod -R u+w "${GRAPH_DEST_DIR}"
     normalize_utf8_lf "${GRAPH_DEST_DIR}"
     echo "[OK] ${GRAPH_VERB} Antigravity Graphify addon plugin -> ${GRAPH_DEST_DIR}"
   else
@@ -339,9 +344,10 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
     fi
     rm -rf "${GRAPH_DEST_DIR:?}"
     cp -R "${GRAPH_ADDON_DIR}/skills/speckit-graph" "${GRAPH_DEST_DIR}"
+    chmod -R u+w "${GRAPH_DEST_DIR}"
     normalize_utf8_lf "${GRAPH_DEST_DIR}"
     echo "[OK] ${GRAPH_VERB} optional Graphify skill: speckit-graph -> ${GRAPH_DEST_DIR}"
   fi
 fi
 
-echo "SpecKit Plus v1.6.4 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.5 installation complete for target '${TARGET}'!"
