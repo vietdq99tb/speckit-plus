@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.6"
+  version: "1.6.7"
 ---
 
 ## User Input
@@ -24,13 +24,13 @@ Act as a grounded **Thought Partner & Socratic Interviewer** between the user's 
 
 - **Read-Only During Exploration & Dialogue**: Do **NOT** create or modify `specs/`, application source code, or `.specify/` files while the discussion is still open and exploratory. Only write `.specify/discussions/...` (and `<FEATURE_DIR>/discussion.md` if refining an active feature) once the user confirms decisions or explicitly asks to save progress.
 - **Preserve Core Spec Kit Boundaries**: Never bypass or overwrite `spec.md`, `plan.md`, or `tasks.md` directly—this skill prepares high-clarity context so the official `/speckit-*` commands produce first-time-right artifacts.
-- **Constitution Awareness**: If `.specify/memory/constitution.md` exists, treat its `MUST` principles as active guardrails during discussion and flag any user idea that would conflict with it (offering either a compliant alternative or a deferred `/speckit-constitution` amendment).
+- **Constitution Awareness & Governance Extraction**: Inspect `.specify/memory/constitution.md` and classify it as `active` (populated governance) vs `absent_or_template` (missing or still containing unfilled `[ALL_CAPS_IDENTIFIER]` placeholders). Treat active `MUST` principles as binding guardrails, flag conflicts (offering a compliant alternative or a `/speckit-constitution` amendment), AND actively detect project-wide non-negotiable engineering/architectural/security/testing rules emerging in the dialogue that should initialize or update `.specify/memory/constitution.md` before feature specification.
 - **Multi-Provider Subagent Support**: Keep the conversation direct (`Agent <-> User`). If answering a question requires broad repo scouting, delegate a fast read-only explorer subagent if your AI runtime supports subagents (`invoke_subagent` with `research` in Antigravity, `Task`/`Explore` in Claude Code, etc.), or perform a concise targeted file search directly. If the user asks mid-discussion for multiple agents to debate each other, escalate smoothly to `/speckit-council`.
 
 ## Pre-Execution Checks (Non-Destructive)
 
 1. **Inspect existing Spec Kit context (if `.specify/` exists)**:
-   - Read `.specify/memory/constitution.md` if present (skip silently if absent or unfilled template).
+   - Read `.specify/memory/constitution.md` if present and classify its state as `active` (populated principles) or `absent_or_template` (missing or still containing unfilled `[ALL_CAPS_IDENTIFIER]` template placeholders).
    - Read `.specify/feature.json` if present to see if an active feature (`specs/<feature>/spec.md`, `plan.md`, `discussion.md`) is already in progress.
    - Check `.specify/discussions/index.json` and `.specify/discussions/latest.md` if continuing a prior discussion.
    - Read optional `<FEATURE_DIR>/graph-context.md` — or `.specify/discussions/graph-context-latest.md` **only when `Bound Feature: Unbound` and `Feature / Topic` matches the current topic** — if present for codebase touchpoint and Reuse Map context (skip silently if absent or bound to another feature).
@@ -95,9 +95,12 @@ Drive focused, high-signal turns until key decisions are resolved:
      | **B** | [Alternative approach] | [Benefit] | [Cost / complexity] |
      | **Custom** | [User-defined] | — | — |
 
-3. **Iterate Until Converged**:
+3. **Constitution & Governance Extraction Check**:
+   - Continuously evaluate whether agreed decisions establish **project-wide governance** rather than single-feature scope — e.g., cross-cutting `MUST`/`SHOULD` architectural boundaries, security/privacy/auth invariants, TDD/test-coverage gates, coding/observability/encoding standards, stack constraints, amendments to existing `constitution.md` principles, or foundational project principles when `.specify/memory/constitution.md` is `absent_or_template`.
+   - When cross-cutting rules surface, briefly confirm with the user whether they belong in `.specify/memory/constitution.md` (project-wide via `/speckit-constitution`) vs feature-only scope (`spec.md` / `plan.md`), and classify the resulting `Constitution Action` as `Create`, `Amend`, or `None`.
+4. **Iterate Until Converged**:
    - Incorporate each user answer, narrow remaining open questions, and summarize agreed points briefly.
-   - Stop asking questions as soon as the scope, core behavior, and key trade-offs are clear—or immediately when the user signals readiness (e.g., *"chốt"*, *"ok"*, *"lưu lại"*, *"tạo spec đi"*).
+   - Stop asking questions as soon as the scope, core behavior, constitution impact, and key trade-offs are clear—or immediately when the user signals readiness (e.g., *"chốt"*, *"ok"*, *"lưu lại"*, *"tạo spec đi"*).
 
 ### Phase 3: Persist Decision Brief & Per-Feature Binding
 
@@ -120,7 +123,7 @@ Once aligned:
    - Ensure `.specify/discussions/` directory exists.
 2. **Write the Decision Brief & Update Feature Binding**:
    - Generate a 2–4 word slug (e.g., `realtime-order-sync`) and timestamp `YYYYMMDD-HHMMSS`.
-   - Read [brief-template.md](./references/brief-template.md), replace the Section 7 archive path placeholder with the exact concrete archive path `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` (never `latest.md`), and write the completed brief to:
+   - Read [brief-template.md](./references/brief-template.md), populate Section 2 (`Constitution Status & Alignment`, `Constitution Action`: `None` | `Create` | `Amend`, and `Proposed Constitution Principles / Amendments`), replace all Section 7 archive path placeholders with the exact concrete archive path `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` (never `latest.md`; omit the Section 7 `/speckit-constitution` prompt when `Constitution Action` is `None`), and write the completed brief to:
      - `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` (permanent historical archive)
      - `.specify/discussions/latest.md` (latest brief convenience pointer)
    - **If this discussion refines an ALREADY EXISTING feature directory** `<FEATURE_DIR>` (e.g. `specs/002-checkout` before `/speckit-plan`):
@@ -175,14 +178,21 @@ Check if `.specify/extensions.yml` exists in the project root:
 
 ## Handoff & Next Actions
 
-Link the saved brief files (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and recommend the exact next Spec Kit command:
-- **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` path, noting that with `speckit-bridge` enabled, running `/speckit-specify` binds `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` automatically, and reusing an already-bound brief preserves the original feature's `index.json` link while appending a dedicated entry for `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`).
-- **Technical architecture for an existing `spec.md`** -> `/speckit-plan` (which automatically reads `<FEATURE_DIR>/discussion.md` Section 6).
-- **Project-wide rules / engineering principles** -> `/speckit-constitution`
+Link the saved brief files (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound), explicitly report the **`Constitution Action` verdict (`Create` | `Amend` | `None`)** in one clear line so the user knows `.specify/memory/constitution.md` was evaluated, and recommend the exact next Spec Kit command(s) in execution order:
+
+- **Case 1 — `Constitution Action` is `Create` or `Amend` AND feature/architecture work was also discussed (Mixed Governance + Feature/Plan)**:
+  - **Step 1 (Run First) -> `/speckit-constitution`**: Output the ready-to-run `/speckit-constitution` prompt from Section 7 using the concrete `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` path so project-wide principles are codified in `.specify/memory/constitution.md` *before* `spec.md` / `plan.md` are drafted (with `speckit-bridge` enabled, `/speckit-constitution` leaves the brief unbound in `index.json` so Step 2 still auto-loads and binds it).
+  - **Step 2 (Run Next) -> `/speckit-specify`** *(or `/speckit-plan` if refining an existing `spec.md`)*: Output its ready-to-run Section 7 prompt right below Step 1 (with `speckit-bridge` enabled, `/speckit-specify` binds `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` automatically, and reusing an already-bound brief preserves the original feature's `index.json` link while appending a dedicated entry for `<SPECIFY_FEATURE_DIRECTORY>/discussion.md`).
+- **Case 2 — `Constitution Action` is `Create` or `Amend` for a governance-only discussion (no feature scope)**:
+  - **Primary Next Command -> `/speckit-constitution`**: Output the ready-to-run `/speckit-constitution` prompt from Section 7 using `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` (do not emit an unnecessary `/speckit-specify` prompt).
+- **Case 3 — `Constitution Action` is `None` (Existing `.specify/memory/constitution.md` is active & compliant, all decisions are feature-scoped)**:
+  - Note in one line that `.specify/memory/constitution.md` was checked (`Constitution Action: None`, no update needed), omit the `/speckit-constitution` prompt, and recommend:
+    - **New feature / requirement** -> `/speckit-specify` (output the ready-to-run prompt from Section 7 using `.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md`, noting automatic `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` binding and original-feature preservation on reuse).
+    - **Technical architecture for an existing `spec.md`** -> `/speckit-plan` (automatically reads `<FEATURE_DIR>/discussion.md` Section 6).
 
 ## Done When
 
-- [ ] User's problem, scope, and critical trade-offs have been interactively explored and aligned
+- [ ] User's problem, scope, constitution impact (`Create` | `Amend` | `None`), and critical trade-offs have been interactively explored and aligned
 - [ ] Structured Decision Brief saved to `.specify/discussions/<timestamp>-<slug>.md`, `.specify/discussions/latest.md`, `.specify/discussions/index.json` (and `<FEATURE_DIR>/discussion.md` if bound to an existing feature)
 - [ ] Extension hooks (`before_discuss` / `after_discuss`) dispatched or skipped per Spec Kit rules
-- [ ] Clear Spec Kit handoff command presented to the user
+- [ ] Clear Spec Kit handoff command(s) presented in execution order (`/speckit-constitution` first when `Create`/`Amend`, then `/speckit-specify` or `/speckit-plan`)

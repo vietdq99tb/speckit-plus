@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.6`)
+# SpecKit Graph Protocol Reference (`v1.6.7`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -8180,7 +8180,7 @@ speckit_graph_hooks() {
 
 ---
 
-## E. Project-Level Hooks Schema & Helper Contract (`v1.6.6`)
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.7`)
 
 ### E.1 Canonical Spec Kit `v1.5.1` `.specify/extensions.yml` Entries
 

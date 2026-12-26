@@ -1,12 +1,23 @@
-# SpecKit Plus Workflow Bridge Rules (v1.6.6)
+# SpecKit Plus Workflow Bridge Rules (v1.6.7)
 
 Global rules bridging `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, `/speckit-autoloop`, and the 9 core `speckit-*` skills across sessions — operating seamlessly even when core `SKILL.md` files are kept as unmodified upstream copies via `-AddonOnly` / `--addon-only`.
 
-## Rule 1: Per-Feature Discussion Binding & Auto-Load in `/speckit-specify` and `/speckit-plan`
+## Rule 1: Discussion Brief Auto-Load & Per-Feature Binding across `/speckit-constitution`, `/speckit-specify`, and `/speckit-plan`
 
 Discussion briefs created by `/speckit-discuss` and `/speckit-council` live in `.specify/discussions/` (indexed in `.specify/discussions/index.json` with `.specify/discussions/latest.md` pointing to the newest brief) and are bound per feature via `<FEATURE_DIR>/discussion.md` and `feature_directory` in `.specify/discussions/index.json`. Never store or read brief paths in `.specify/feature.json`; persist only `"feature_directory"` in `.specify/feature.json`.
 
 **Path Normalization**: When comparing feature or brief paths against `.specify/discussions/index.json`, normalize both paths relative to the repository root by converting `\` to `/`, stripping any leading `./`, and stripping any trailing `/` (e.g., `.\specs\003-user-auth\` -> `specs/003-user-auth`).
+
+- **On `/speckit-constitution`**:
+  1. **Resolve `CANDIDATE_BRIEF`**:
+     - **(a) Explicit brief path in `$ARGUMENTS`**: Scan `$ARGUMENTS` for an explicit brief path (e.g., `.specify/discussions/<timestamp>-<slug>.md`, `.specify/discussions/council-<timestamp>-<slug>.md`, `.specify/discussions/latest.md`, or `<dir>/discussion.md`, including inside Section 7 prompts such as `/speckit-constitution Read .specify/discussions/<ts>-<slug>.md ...`). Normalize separators (`\` -> `/`). If found and the file exists on disk, set `CANDIDATE_BRIEF` to that normalized path. If `$ARGUMENTS` explicitly names a brief path that does not exist on disk, report the missing file clearly rather than silently substituting a different brief.
+     - **(b) Else, latest unbound brief proposing constitution changes**: Check `.specify/discussions/index.json` for the newest entry with `feature_directory: null` whose `file` exists on disk (falling back to `.specify/discussions/latest.md` only when unbound) and inspect its Section 2 (`Constitution Action` and `Proposed Constitution Principles / Amendments`):
+       - **When `$ARGUMENTS` is empty**: If `Constitution Action` is `Create` or `Amend` (or Section 2 contains non-`None` proposed constitution principles/amendments), treat that governance content as valid input (informing the user in one line which brief path is being loaded). If `Constitution Action` is `None` (no governance changes proposed), do **not** inject feature requirements into `.specify/memory/constitution.md` — note in one line that `CANDIDATE_BRIEF` has `Constitution Action: None` and ask the user which project-wide principles to define/amend (or point to `/speckit-specify` if they intended to specify the feature).
+       - **When `$ARGUMENTS` is non-empty (without an explicit brief path)**: Inject Section 2's proposed principles alongside `$ARGUMENTS` only when `Constitution Action` is `Create` or `Amend` and the governance topic matches `$ARGUMENTS`; skip silently otherwise.
+  2. **Governance-Only Extraction & Non-Binding Invariant**:
+     - Extract **only** project-wide governance principles and amendments from `CANDIDATE_BRIEF` (Section 2 `Proposed Constitution Principles / Amendments` and project-wide governance decisions in Section 3); exclude feature-specific user stories, single-feature scope, and implementation tasks (`speckit-constitution` Scope Guard).
+     - **Never bind `CANDIDATE_BRIEF` to a `feature_directory`, never copy it to `<FEATURE_DIR>/discussion.md`, and never modify `.specify/feature.json` during `/speckit-constitution`** — keep `entries[].feature_directory` (`null` if unbound) and `- **Related Feature**:` untouched so that if `CANDIDATE_BRIEF` also contains feature requirements, a subsequent `/speckit-specify` automatically resolves, loads, and binds that same brief.
+     - **Post-Constitution Handoff**: When `CANDIDATE_BRIEF` remains unbound (`feature_directory: null`) and also defines concrete feature scope in Sections 1 & 4, include `/speckit-specify` (citing the concrete `CANDIDATE_BRIEF` archive path from Section 7) under `Next Actions` after updating `.specify/memory/constitution.md`, without invoking it automatically.
 
 - **On `/speckit-specify`**:
   1. **Resolve a single `CANDIDATE_BRIEF` variable**:

@@ -6,7 +6,7 @@ metadata:
   author: "github-spec-kit"
   source: "templates/commands/plan.md"
   version: "1.5.1"
-  speckit_plus_version: "1.6.6"
+  speckit_plus_version: "1.6.7"
 ---
 
 

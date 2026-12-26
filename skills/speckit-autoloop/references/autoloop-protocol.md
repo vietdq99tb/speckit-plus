@@ -1,4 +1,4 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.6`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.7`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), zero-token graph impact cache & stamp helpers (`Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash` / `autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.6.6",
+  "version": "1.6.7",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -1025,7 +1025,7 @@ function Initialize-AutoloopState {
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumedGraph = ([bool]$Graph) -or ($null -ne $existing.graph_enabled -and [bool]$existing.graph_enabled)
             $resumed = [ordered]@{
-                version                    = '1.6.6'
+                version                    = '1.6.7'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
@@ -1047,7 +1047,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.6.6'
+        version                    = '1.6.7'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
@@ -1215,7 +1215,7 @@ function Step-AutoloopState {
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $graphEnabled = if ($null -ne $st.graph_enabled) { [bool]$st.graph_enabled } else { $false }
     $updated = [ordered]@{
-        version                    = '1.6.6'
+        version                    = '1.6.7'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
@@ -1371,7 +1371,7 @@ if (fs.existsSync(sp) && !reset) {
     const hasOpen = openCnt > 0;
     const keepConfirm = exStatus === "awaiting_confirmation" && !fpChanged && !hasOpen;
     const resumed = {
-      version: "1.6.6",
+      version: "1.6.7",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1393,7 +1393,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.6.6",
+  version: "1.6.7",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1474,7 +1474,7 @@ if os.path.isfile(sp) and not reset:
         has_open = open_cnt > 0
         keep_confirm = (ex_status == "awaiting_confirmation") and (not fp_changed) and (not has_open)
         resumed = {
-            "version": "1.6.6",
+            "version": "1.6.7",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1496,7 +1496,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.6.6",
+    "version": "1.6.7",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1677,7 +1677,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.6.6",
+  version: "1.6.7",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1813,7 +1813,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.6.6",
+    "version": "1.6.7",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],

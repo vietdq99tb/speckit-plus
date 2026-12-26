@@ -14,7 +14,9 @@
 ## 2. Codebase & Constitution Context
 
 - **Existing Touchpoints / Reusable Assets**: [Key files, modules, services discovered by `council-explorer`, or "Greenfield"]
-- **Constitution Alignment**: [Confirmed compliant with `.specify/memory/constitution.md`, or list specific amendment needed]
+- **Constitution Status & Alignment**: [Active & compliant with `.specify/memory/constitution.md` | Missing / unfilled template | Conflict or amendment required (cite principle)]
+- **Constitution Action**: [`None` | `Create` | `Amend` — `Create` when `constitution.md` is missing/unfilled and project-wide rules were agreed; `Amend` when adding, revising, or removing project-wide `MUST`/`SHOULD` principles or governance rules; `None` when all agreed decisions are feature-scoped and compliant]
+- **Proposed Constitution Principles / Amendments**: [`None` — or declarative `MUST`/`SHOULD` project-wide principles, rationale, and suggested `MAJOR`/`MINOR`/`PATCH` semver bump for `/speckit-constitution`]
 
 ## 3. Agreed Decisions & Trade-offs
 
@@ -56,6 +58,11 @@
 - **Accepted Residual Trade-offs**: [Known trade-offs consciously accepted by the user]
 
 ## 7. Spec-Ready Handoff Prompts
+
+- **For Project Constitution (`/speckit-constitution` — run FIRST when `Constitution Action` is `Create` or `Amend`; omit when `None`)**:
+  ```text
+  /speckit-constitution Read .specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md (Section 2: Proposed Constitution Principles / Amendments, and project-wide governance decisions in Section 3) and create or amend .specify/memory/constitution.md for: [1-2 sentence summary of agreed project-wide MUST/SHOULD principles or governance updates].
+  ```
 
 - **For Feature Specification (`/speckit-specify` — uses Sections 1–5 only)**:
   ```text

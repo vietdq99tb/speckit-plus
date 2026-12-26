@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.6.6`)
+# SpecKit Plus (`v1.6.7`)
 
 > 🌐 **Language / Ngôn ngữ:** **English** | [Tiếng Việt](./README.vi.md)
 
@@ -9,10 +9,10 @@
 ## Key Capabilities
 
 1. **Top-of-Funnel Socratic Discovery & Adversarial Council** (`/speckit-discuss` & `/speckit-council`)
-   - Explore problem scope, real codebase constraints, and architectural trade-offs (recording both chosen and rejected options) *before* locking into `spec.md` and `plan.md`.
-   - Section 7 of every generated brief outputs concrete timestamped archive paths (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` or `council-<YYYYMMDD-HHMMSS>-<slug>.md`) rather than mutable `latest.md` pointers.
-2. **Per-Feature Discussion Binding Across Sessions** (`rules/AGENTS.md` + `<FEATURE_DIR>/discussion.md`)
-   - Briefs are archived in `.specify/discussions/`, indexed in `.specify/discussions/index.json`, and **automatically bound to each feature directory at `specs/<NNN-feature>/discussion.md`** (zero dependency on `.specify/feature.json`).
+   - Explore problem scope, real codebase constraints, **project-wide governance / constitution impact (`Constitution Action: None | Create | Amend`)**, and architectural trade-offs (recording both chosen and rejected options) *before* locking into `constitution.md`, `spec.md`, and `plan.md`.
+   - Section 2 explicitly records `Constitution Status & Alignment`, `Constitution Action`, and `Proposed Constitution Principles / Amendments`, while Section 7 outputs concrete timestamped archive paths (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` or `council-<YYYYMMDD-HHMMSS>-<slug>.md`) — recommending `/speckit-constitution` **first** before `/speckit-specify` / `/speckit-plan` whenever project-wide principles are created or amended.
+2. **Cross-Session Constitution & Per-Feature Discussion Binding** (`rules/AGENTS.md` + `<FEATURE_DIR>/discussion.md`)
+   - Briefs are archived in `.specify/discussions/`, indexed in `.specify/discussions/index.json`, auto-loaded (governance-only, **without** binding `feature_directory`) by `/speckit-constitution` when `Constitution Action` is `Create`/`Amend`, and **automatically bound to each feature directory at `specs/<NNN-feature>/discussion.md`** by `/speckit-specify` (zero dependency on `.specify/feature.json`).
    - `/speckit-specify` resolves a single unified `CANDIDATE_BRIEF` variable (explicit path in `$ARGUMENTS` → latest unbound entry in `index.json` → `latest.md`) across empty-arg derivation (accepting resolved brief input), generalized `<feature_dir>/discussion.md` and SHA-256/content/title+timestamp ownership detection (with exact path/feature matches taking precedence), Sections 1–5 injection (excluding Section 6 & `Council Debate Summary`), `<FEATURE_DIR>/discussion.md` binding, and `index.json` updates (preserving the original feature's `feature_directory` and appending a dedicated entry when reusing an already-bound brief).
    - Switching from Feature A to Feature B and returning to `/speckit-plan` on Feature A in a brand-new chat window deterministically resolves Feature A's brief using strict 3-tier priority (`<FEATURE_DIR>/discussion.md` → normalized `feature_directory` match in `index.json` → unbound `latest.md` matching `spec.md`) without cross-feature contamination.
 3. **Bottom-of-Funnel Multi-Agent Teamwork Execution** (`/speckit-team-implement`)
@@ -34,7 +34,7 @@
 6. **Synced with GitHub Spec Kit `v1.5.1`**
    - **Citation-First Canonical Field Constraints & Drift Analysis**: `/speckit-tasks` cites canonical `data-model.md` `Entity.field` definitions (including type-encoded constraints) instead of duplicating unchanged constraint prose; `/speckit-analyze` sets `SPECIFY_FEATURE_NO_PERSIST=1` (upstream `#5851`) so one-off `SPECIFY_FEATURE_DIRECTORY` overrides never mutate `.specify/feature.json`, audits constrained-field citations (`Constrained-Field Coverage` table), and flags missing/unresolved citations or contradictory task constraints as `HIGH` (upstream `#5458`); `/speckit-team-implement` and `/speckit-autoloop` pass/verify cited `data-model.md` constraints across Workers and Reviewers.
    - **Spec-Required Checklist Guard**: `/speckit-checklist` enforces `-RequireSpec` / `--require-spec` across PowerShell, Bash, and Python setup scripts and loads `plan.md` directly as a required context artifact (upstream `#5785`).
-   - **Explicit Skill Version Provenance**: All 9 bundled core skills include `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.6"` alongside `metadata.author` and `metadata.source` (upstream `#5456`), clearly distinguishing SpecKit Plus-enhanced bundles from untouched upstream cores managed via `-AddonOnly` / `--addon-only`.
+   - **Explicit Skill Version Provenance**: All 9 bundled core skills include `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.7"` alongside `metadata.author` and `metadata.source` (upstream `#5456`), clearly distinguishing SpecKit Plus-enhanced bundles from untouched upstream cores managed via `-AddonOnly` / `--addon-only`.
    - **Full 3-Runtime Script Support (`ps` / `sh` / `py`) & PowerShell 7+ (`pwsh`) Readiness**: Every skill resolves `.specify/scripts/powershell/`, `.specify/scripts/bash/`, and `.specify/scripts/python/` (`--script py`), and documents Spec Kit `v1.5.1`'s deprecation of Windows PowerShell 5.1 (upstream `#5662`, `#5788`, `#5789`).
    - **UTF-8 BOM Tolerance, Strict LF Normalization, PS 5.1 Direct SHA-256 & Literal Bracketed-Path Safety**: Installers (`install.ps1` / `install.sh`) normalize all installed skill, rule, and plugin text files to strict BOM-free UTF-8 LF (with `assets/logo.svg` bundled into `speckit-bridge`), validate `-WorkspacePath` / `--workspace-path`, tolerate UTF-8 BOM inputs and literal bracketed directory paths (e.g., `proj[v1.6]`), and compute SHA-256 directly via `[System.Security.Cryptography.SHA256]::Create()` without utility module-autoload failures under inherited PowerShell 7 `PSModulePath`.
 
@@ -48,6 +48,8 @@ flowchart TD
     Idea --> Council["/speckit-council<br/>(Explorer + Architect + Challenger Debate)"]
     Discuss --> Brief[".specify/discussions/index.json + latest.md"]
     Council --> Brief
+    Brief -.->|"Constitution Action: Create / Amend (Section 2)"| Constitution["/speckit-constitution (constitution.md)"]
+    Constitution -.->|"Unbound brief preserved"| Specify
     Brief -->|"Sections 1–5 + Bind specs/NNN/discussion.md"| Specify["/speckit-specify (spec.md)"]
     Specify --> Clarify["/speckit-clarify (Optional)"]
     Specify -.->|"Streamlined flow"| Plan["/speckit-plan (plan.md)"]
@@ -77,14 +79,14 @@ flowchart TD
 
 ## Included Components
 
-### SpecKit Plus Extensions (`v1.6.6`)
+### SpecKit Plus Extensions (`v1.6.7`)
 | Component | Purpose |
 | :--- | :--- |
-| **`speckit-discuss`** | Interactive `Agent <-> User` Socratic discovery grounded in the repo, `constitution.md`, and optional `graph-context.md` Reuse Maps; saves indexed briefs with concrete Section 7 archive paths and binds `<FEATURE_DIR>/discussion.md`. |
-| **`speckit-council`** | Multi-agent `Explorer + Architect + Challenger` (+ optional `council-product`) parallel investigation and cross-rebuttal council across Antigravity, Claude Code, Codex CLI, and Cursor (consuming optional read-only `graph-context.md` / `impact-report.md` evidence), with concrete Section 7 brief paths. |
+| **`speckit-discuss`** | Interactive `Agent <-> User` Socratic discovery grounded in the repo, `constitution.md` (`active` vs `absent_or_template`), and optional `graph-context.md` Reuse Maps; evaluates `Constitution Action` (`None \| Create \| Amend`), outputs concrete Section 7 prompts (`/speckit-constitution` first when needed, then `/speckit-specify`/`/speckit-plan`), and binds `<FEATURE_DIR>/discussion.md`. |
+| **`speckit-council`** | Multi-agent `Explorer + Architect + Challenger` (+ optional `council-product`) parallel investigation and cross-rebuttal council across Antigravity, Claude Code, Codex CLI, and Cursor (consuming optional read-only `graph-context.md` / `impact-report.md` evidence), surfacing `[GOVERNANCE / CONSTITUTION UPDATE]` impacts and concrete Section 7 prompts (`/speckit-constitution` first when `Create`/`Amend`). |
 | **`speckit-team-implement`** | Multi-agent Wave execution of `tasks.md` with cross-platform `.ps1`/`.sh`/`.py` detection, canonical `data-model.md` `Entity.field` constraint enforcement, optional `impact-report.md` `[P]` dependency-collision wave sequencing, `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD` review, direct `.NET` SHA-256 non-mutation verification, resumable `.specify/.team-implement-state.json` state, and independent `speckit-reviewer` verification. |
 | **`speckit-autoloop`** | 3-agent closed-loop controller (`Pure Loop Controller` + fresh `speckit-implementer` or `/speckit-team-implement` with `--team` + brand-new blind `speckit-converge-auditor`) with default 2-pass cold-start confirmation gate (`--fast` to opt out), `--graph` & `graphify-out/graph.json` auto-detection (`code_tasks_sha256` impact caching, loop `2+` `--team` + `>= 2` `[P]` gate, single post-convergence `sync`), Controller Build/Test Gate, SHA-256 audit non-mutation guard, 4-field `finding_signatures`, and 4 safety circuit breakers. |
-| **`rules/AGENTS.md`** | Workflow bridge rules (Rules 1–4): unified `CANDIDATE_BRIEF` resolution in `/speckit-specify`, 3-tier `/speckit-plan` brief resolution without `.specify/feature.json` coupling, `/speckit-converge` open `- [ ]` task deduplication, side-by-side `/speckit-implement`, `/speckit-team-implement`, and `/speckit-autoloop` recommendations, and tool-neutral optional consumption of `graph-context.md` & `impact-report.md` — operating seamlessly even when core skills stay unmodified via `-AddonOnly` / `--addon-only`. |
+| **`rules/AGENTS.md`** | Workflow bridge rules (Rules 1–4): governance-only non-binding brief auto-load in `/speckit-constitution`, unified `CANDIDATE_BRIEF` resolution in `/speckit-specify`, 3-tier `/speckit-plan` brief resolution without `.specify/feature.json` coupling, `/speckit-converge` open `- [ ]` task deduplication, side-by-side `/speckit-implement`, `/speckit-team-implement`, and `/speckit-autoloop` recommendations, and tool-neutral optional consumption of `graph-context.md` & `impact-report.md` — operating seamlessly even when core skills stay unmodified via `-AddonOnly` / `--addon-only`. |
 | **`addons/speckit-graph`** *(Optional)* | Opt-in Dual-Backend code-graph intelligence addon (`/speckit-graph` `scout`, `impact`, `sync`, Smart Auto-Select, plus project-level `hooks on \| off \| status` for `.specify/extensions.yml` backbone hooks `before_plan`, `after_tasks`, `after_converge`) across Hosted Graphify MCP and local `graphify-out/graph.json` without `mcp_config.json` collision; installed via `-WithGraphify` / `--with-graphify` and auto-upgraded on subsequent reinstalls when already present. |
 
 #### Quick Usage: Project Graph Hooks & Autoloop `--graph`
@@ -103,7 +105,7 @@ flowchart TD
 ```
 
 ### Bundled Core Spec Kit Skills (UTF-8 without BOM, Cross-OS `.ps1` / `.sh` / `.py`)
-Includes BOM-free UTF-8 SpecKit Plus-enhanced copies of the 9 core Spec Kit skills (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — synced with **`specify-cli v1.5.1`** with `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.6"`, `SPECIFY_FEATURE_NO_PERSIST=1` read-only analysis guard, citation-first `tasks`/`analyze` field constraints, and `checklist --require-spec`), each upgraded for **cross-OS PowerShell (`.ps1`), macOS/Linux/Git Bash (`.sh`), and Python (`.py`)** auto-bootstrap, `.specify/scripts/` runtime detection, and bridge handoff alignment.
+Includes BOM-free UTF-8 SpecKit Plus-enhanced copies of the 9 core Spec Kit skills (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — synced with **`specify-cli v1.5.1`** with `metadata.version: "1.5.1"` and `metadata.speckit_plus_version: "1.6.7"`, `SPECIFY_FEATURE_NO_PERSIST=1` read-only analysis guard, citation-first `tasks`/`analyze` field constraints, and `checklist --require-spec`), each upgraded for **cross-OS PowerShell (`.ps1`), macOS/Linux/Git Bash (`.sh`), and Python (`.py`)** auto-bootstrap, `.specify/scripts/` runtime detection, and bridge handoff alignment.
 > **Tip:** If you prefer `specify-cli` (`v1.5.1+`) to manage the 9 unmodified upstream core skills per project/version, install with `-AddonOnly` / `--addon-only` so **SpecKit Plus** leaves core skills untouched and installs only the 4 Plus skills + Bridge Rule (which bridges all workflows automatically)!
 
 ---

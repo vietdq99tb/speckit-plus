@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.6"
+  version: "1.6.7"
 ---
 
 ## User Input
@@ -24,7 +24,7 @@ Convene a **Multi-Agent Teamwork Council** where distinct specialist AI agents c
 
 - **Moderator Never Echoes Unchallenged Assumptions**: As Council Moderator, your job is to orchestrate genuine adversarial cross-examination among specialists, not single-perspective agreement.
 - **Read-Only Exploration During Debate**: Council subagents MUST NOT modify source code, `specs/`, or `tasks.md`. File writes are limited to saving the council synthesis under `.specify/discussions/` (and `<FEATURE_DIR>/discussion.md` when refining an active feature) once ready.
-- **Constitution Authority**: If `.specify/memory/constitution.md` exists, every specialist MUST treat its `MUST` principles as binding constraints; any proposal violating a `MUST` rule is flagged `CRITICAL` by the Challenger.
+- **Constitution Authority & Governance Extraction**: Classify `.specify/memory/constitution.md` as `active` (populated governance) vs `absent_or_template` (missing or still containing unfilled `[ALL_CAPS_IDENTIFIER]` placeholders). Every specialist MUST treat active `MUST` principles as binding constraints (violations flagged `CRITICAL` / `[BLOCKER]` by `council-challenger`), AND surface project-wide principles or amendments (`[GOVERNANCE / CONSTITUTION UPDATE]`) that should initialize or update `.specify/memory/constitution.md` via `/speckit-constitution`.
 - **Multi-Provider Orchestration Engine Selection**:
   - **Antigravity (Default Subagent Council)**: Use `define_subagent` + parallel `invoke_subagent` + `send_message` (keeps specialist conversations warm across rebuttal rounds). *Optional `--swarm` mode*: ONLY if `$ARGUMENTS` explicitly contains `--swarm` and the built-in `swarm` / `native_swarm` skill is available in your active skill list, load that skill and run the council on the shared Swarm Board.
   - **Claude Code / Codex CLI / Cursor / Other Subagent-Capable Harnesses**: Spawn parallel read-only specialist subagents/tasks (`Explorer`, `Architect`, `Challenger`) using the host's native subagent delegation tool, then run a second cross-critique subagent wave passing Round 1 outputs.
@@ -33,7 +33,7 @@ Convene a **Multi-Agent Teamwork Council** where distinct specialist AI agents c
 ## Pre-Execution Checks
 
 1. **Load Spec Kit Context (if `.specify/` exists)**:
-   - Read `.specify/memory/constitution.md` (if present).
+   - Read `.specify/memory/constitution.md` (if present) and note whether it is `active` or `absent_or_template` (missing or still containing unfilled `[ALL_CAPS_IDENTIFIER]` placeholders).
    - Read `.specify/feature.json` and active `spec.md` / `plan.md` / `discussion.md` (if debating a problem on an active feature).
    - Check for optional `<FEATURE_DIR>/graph-context.md` (or `.specify/discussions/graph-context-latest.md` **only when `Bound Feature: Unbound` and `Feature / Topic` matches the current topic**) and `<FEATURE_DIR>/impact-report.md` if present (skip silently if absent or bound to another feature).
 2. **Check for extension hooks (before council)**:
@@ -110,7 +110,8 @@ Synthesize the multi-agent debate into a clear, structured report for the user:
    | **Option A (Council Pick)** | ... | ... | ... | Low/Med/High |
    | **Option B** | ... | ... | ... | Low/Med/High |
 
-4. **Open Decisions for the User (Max 3)**: Targeted trade-off choices where human business/product judgment is required.
+4. **Constitution & Governance Impact**: Explicitly state **`Constitution Action: Create | Amend | None`** — summarizing any project-wide `MUST`/`SHOULD` engineering/security/architecture principles or constitution amendments surfaced by the debate (especially when `.specify/memory/constitution.md` is `absent_or_template`), or confirming compliance with no update needed (`None`).
+5. **Open Decisions for the User (Max 3)**: Targeted trade-off choices where human business/product judgment is required (including confirming whether cross-cutting rules should be codified project-wide in `constitution.md`).
 
 ### Step 5: Save Council Brief & Per-Feature Binding
 
@@ -132,7 +133,7 @@ When the user confirms their choice (or asks to save the council report immediat
        ```
 2. **Save Brief & Update Feature Index**:
    - Generate a 2–4 word slug (e.g., `realtime-order-sync`) and timestamp `YYYYMMDD-HHMMSS`.
-   - Read [council-brief-template.md](./references/council-brief-template.md), replace the Section 7 archive path placeholder with the exact concrete archive path `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (never `latest.md`), and write the completed Council Decision Brief to:
+   - Read [council-brief-template.md](./references/council-brief-template.md), populate Section 2 (`Constitution Status & Alignment`, `Constitution Action`: `None` | `Create` | `Amend`, and `Proposed Constitution Principles / Amendments`), replace all Section 7 archive path placeholders with the exact concrete archive path `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (never `latest.md`; omit the Section 7 `/speckit-constitution` prompt when `Constitution Action` is `None`), and write the completed Council Decision Brief to:
      - `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (permanent historical archive)
      - `.specify/discussions/latest.md` (convenience pointer)
    - **If debating architecture/scope for an ALREADY EXISTING feature directory** `<FEATURE_DIR>` (e.g. `specs/002-checkout` before `/speckit-plan`):
@@ -187,15 +188,22 @@ Check if `.specify/extensions.yml` exists in the project root:
 
 ## Handoff & Next Actions
 
-Link the saved brief files (`.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound) and provide exact **Next Actions**:
-- `/speckit-specify` (output the ready-to-run prompt from Section 7 of the saved brief using its concrete `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` path; with `speckit-bridge` enabled, `/speckit-specify` automatically copies the brief into `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` and preserves any original feature's `index.json` link by appending a dedicated entry when reusing an already-bound brief)
-- `/speckit-plan` (automatically loads `<FEATURE_DIR>/discussion.md` Section 6 & `Council Debate Summary` when `spec.md` already exists)
-- `/speckit-constitution` (if project-wide governance principles were decided)
+Link the saved brief files (`.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md`, `.specify/discussions/latest.md`, and `<FEATURE_DIR>/discussion.md` if bound), explicitly report the **`Constitution Action` verdict (`Create` | `Amend` | `None`)** in one clear line so the user knows `.specify/memory/constitution.md` was evaluated, and provide exact **Next Actions** in execution order:
+
+- **Case 1 — `Constitution Action` is `Create` or `Amend` AND feature/architecture work was also debated (Mixed Governance + Feature/Plan)**:
+  - **Step 1 (Run First) -> `/speckit-constitution`**: Output the ready-to-run `/speckit-constitution` prompt from Section 7 using `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` so project-wide principles are codified in `.specify/memory/constitution.md` *before* generating `spec.md` / `plan.md` (with `speckit-bridge` enabled, `/speckit-constitution` keeps the brief unbound in `index.json` so Step 2 still auto-loads and binds it).
+  - **Step 2 (Run Next) -> `/speckit-specify`** *(or `/speckit-plan` when `spec.md` already exists)*: Output its ready-to-run Section 7 prompt right below Step 1 (with `speckit-bridge` enabled, `/speckit-specify` automatically copies the brief into `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` and preserves any original feature's `index.json` link by appending a dedicated entry when reusing an already-bound brief; `/speckit-plan` automatically loads `<FEATURE_DIR>/discussion.md` Section 6 & `Council Debate Summary`).
+- **Case 2 — `Constitution Action` is `Create` or `Amend` for a governance-only council (no feature scope)**:
+  - **Primary Next Command -> `/speckit-constitution`**: Output the ready-to-run `/speckit-constitution` prompt from Section 7 using `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md` (do not emit an unnecessary `/speckit-specify` prompt).
+- **Case 3 — `Constitution Action` is `None` (Existing `.specify/memory/constitution.md` is active & compliant, all decisions are feature-scoped)**:
+  - Note in one line that `.specify/memory/constitution.md` was checked (`Constitution Action: None`, no update needed), omit the `/speckit-constitution` prompt, and recommend:
+    - `/speckit-specify` (output the ready-to-run prompt from Section 7 using `.specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md`, noting automatic `<SPECIFY_FEATURE_DIRECTORY>/discussion.md` binding and reuse preservation)
+    - `/speckit-plan` (automatically loads `<FEATURE_DIR>/discussion.md` Section 6 & `Council Debate Summary` when `spec.md` already exists)
 
 ## Done When
 
 - [ ] At least 3 distinct specialist perspectives investigated and cross-examined the problem over Round 1 + Round 2 rebuttal
-- [ ] User received a transparent synthesis of consensus, clashes, option matrix, and recommended verdict
+- [ ] User received a transparent synthesis of consensus, clashes, option matrix, constitution impact (`Create` | `Amend` | `None`), and recommended verdict
 - [ ] Council Decision Brief persisted to `.specify/discussions/council-<timestamp>-<slug>.md`, `.specify/discussions/latest.md`, `.specify/discussions/index.json` (and `<FEATURE_DIR>/discussion.md` if bound)
 - [ ] Extension hooks (`before_council` / `after_council`) dispatched or skipped per Spec Kit rules
-- [ ] Next Spec Kit pipeline command clearly offered
+- [ ] Next Spec Kit pipeline command(s) clearly offered in execution order (`/speckit-constitution` first when `Create`/`Amend`, then `/speckit-specify` or `/speckit-plan`)

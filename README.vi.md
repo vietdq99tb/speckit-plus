@@ -1,4 +1,4 @@
-# SpecKit Plus (`v1.6.6`)
+# SpecKit Plus (`v1.6.7`)
 
 > 🌐 **Ngôn ngữ / Language:** [English](./README.md) | **Tiếng Việt**
 
@@ -6,13 +6,13 @@
 
 ---
 
-## Điểm nhấn cốt lõi ở bản `v1.6.6`
+## Điểm nhấn cốt lõi ở bản `v1.6.7`
 
 1. **Thảo luận Socratic & Hội đồng Phản biện Đa Agent ở đầu phễu (`/speckit-discuss` & `/speckit-council`):**
-   - Khảo sát mã nguồn thực tế, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `spec.md` hay `plan.md`.
-   - Mục 7 của mọi biên bản ghi rõ đường dẫn lưu trữ cụ thể theo dấu thời gian (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` hoặc `council-<YYYYMMDD-HHMMSS>-<slug>.md`) thay vì trỏ gián tiếp qua `latest.md`.
-2. **Gắn Biên bản Thảo luận riêng theo từng Tính năng (`<FEATURE_DIR>/discussion.md` + `index.json`):**
-   - Mỗi biên bản được lưu lịch sử tại `.specify/discussions/`, đánh chỉ mục trong `.specify/discussions/index.json` và **tự động gắn cố định vào thư mục tính năng tại `specs/<NNN-feature>/discussion.md`** (không phụ thuộc khóa trong `.specify/feature.json`).
+   - Khảo sát mã nguồn thực tế, đánh giá **tác động hiến pháp dự án (`Constitution Action: None | Create | Amend`)**, phân tích đánh đổi (ghi lại cả phương án được chọn lẫn phương án bị loại) và phản biện chéo trước khi chốt thành `constitution.md`, `spec.md` hay `plan.md`.
+   - Mục 2 ghi rõ `Constitution Status & Alignment`, `Constitution Action` và `Proposed Constitution Principles / Amendments`; Mục 7 ghi rõ đường dẫn lưu trữ cụ thể theo dấu thời gian (`.specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md` hoặc `council-<YYYYMMDD-HHMMSS>-<slug>.md`) và chủ động gợi ý chạy `/speckit-constitution` **trước** `/speckit-specify` / `/speckit-plan` khi phát sinh nguyên tắc cấp dự án.
+2. **Nạp Hiến pháp & Gắn Biên bản Thảo luận riêng theo từng Tính năng (`<FEATURE_DIR>/discussion.md` + `index.json`):**
+   - Mỗi biên bản được lưu lịch sử tại `.specify/discussions/`, đánh chỉ mục trong `.specify/discussions/index.json`, được `/speckit-constitution` nạp riêng phần nguyên tắc quản trị (**không** gắn `feature_directory`) khi `Constitution Action` là `Create`/`Amend`, và **tự động gắn cố định vào thư mục tính năng tại `specs/<NNN-feature>/discussion.md`** khi chạy `/speckit-specify` (không phụ thuộc khóa trong `.specify/feature.json`).
    - `/speckit-specify` phân giải thống nhất biến `CANDIDATE_BRIEF` (đường dẫn chỉ định trong `$ARGUMENTS` → mục mới nhất có `feature_directory: null` trong `index.json` → `latest.md`), nhận diện chủ sở hữu cho cả `<feature_dir>/discussion.md` và đối chiếu SHA-256/nội dung/tiêu đề+timestamp (ưu tiên khớp chính xác đường dẫn/`feature_directory`), chấp nhận mô tả rút từ biên bản khi `$ARGUMENTS` rỗng, chèn Mục 1–5 (loại Mục 6 & `Council Debate Summary`), sao chép sang `<FEATURE_DIR>/discussion.md` và cập nhật `index.json` (bảo toàn `feature_directory` của tính năng gốc và thêm mới mục riêng khi tái sử dụng biên bản đã gắn tính năng).
    - Dù bạn bàn Tính năng A ➔ chuyển sang bàn Tính năng B ➔ mở cửa sổ chat mới chạy `/speckit-plan` cho Tính năng A, hệ thống vẫn nạp chính xác biên bản của Tính năng A theo 3 tầng ưu tiên (`<FEATURE_DIR>/discussion.md` → khớp `feature_directory` chuẩn hóa trong `index.json` → `latest.md` chưa gắn tính năng và khớp chủ đề `spec.md`) mà không bị trộn lẫn.
 3. **Thực thi Đa Agent Bền vững & Kiểm chứng Toàn vẹn (`/speckit-team-implement`):**
@@ -34,7 +34,7 @@
 6. **Đồng bộ đầy đủ GitHub Spec Kit `v1.5.1`:**
    - **Trích dẫn ràng buộc trường chuẩn từ `data-model.md` & Phân tích sai lệch:** `/speckit-tasks` trích dẫn trực tiếp `data-model.md` cùng `Entity.field` (bao gồm ràng buộc gắn trong kiểu dữ liệu) thay vì sao chép nguyên văn ràng buộc chưa đổi; `/speckit-analyze` thiết lập `SPECIFY_FEATURE_NO_PERSIST=1` (upstream `#5851`) để ghi đè `SPECIFY_FEATURE_DIRECTORY` một lần không bao giờ sửa `.specify/feature.json`, kiểm tra bảng bao phủ `Constrained-Field Coverage` và gắn mức `HIGH` cho trích dẫn thiếu/không phân giải được hoặc ràng buộc mâu thuẫn (upstream `#5458`); `/speckit-team-implement` và `/speckit-autoloop` truyền & đối chiếu đầy đủ ràng buộc `Entity.field` giữa Worker và Reviewer.
    - **Bắt buộc có `spec.md` trước khi tạo checklist:** `/speckit-checklist` bật cờ `-RequireSpec` / `--require-spec` trên cả PowerShell, Bash và Python, đồng thời nạp `plan.md` như tài liệu ngữ cảnh bắt buộc (upstream `#5785`).
-   - **Nguồn gốc phiên bản rõ ràng cho Skill (`metadata.version` & `speckit_plus_version`):** Toàn bộ 9 skill cốt lõi được gắn `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.6"` song hành cùng `metadata.author` và `metadata.source` (upstream `#5456`), phân tách minh bạch bản nâng cấp đóng gói sẵn với 9 skill gốc không chỉnh sửa khi dùng `-AddonOnly` / `--addon-only`.
+   - **Nguồn gốc phiên bản rõ ràng cho Skill (`metadata.version` & `speckit_plus_version`):** Toàn bộ 9 skill cốt lõi được gắn `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.7"` song hành cùng `metadata.author` và `metadata.source` (upstream `#5456`), phân tách minh bạch bản nâng cấp đóng gói sẵn với 9 skill gốc không chỉnh sửa khi dùng `-AddonOnly` / `--addon-only`.
    - **Hỗ trợ đủ 3 môi trường script (`ps` / `sh` / `py`) & Sẵn sàng PowerShell 7+ (`pwsh`):** Mọi skill tự động nhận diện `.specify/scripts/powershell/`, `.specify/scripts/bash/` và `.specify/scripts/python/` (`--script py`), đồng thời cập nhật cảnh báo ngừng hỗ trợ Windows PowerShell 5.1 ở bản minor kế tiếp của Spec Kit (upstream `#5662`, `#5788`, `#5789`).
    - **Chống lỗi UTF-8 BOM, Chuẩn hóa LF Tuyệt đối, SHA-256 trực tiếp trên PS 5.1 & Đường dẫn `[...]`:** Các bộ cài đặt (`install.ps1` / `install.sh`) chuẩn hóa toàn bộ file text cài đặt về UTF-8 không BOM thuần LF (kèm `assets/logo.svg` cho `speckit-bridge`), kiểm tra hợp lệ `-WorkspacePath` / `--workspace-path`, đọc an toàn tệp có UTF-8 BOM và đường dẫn chứa `[...]` (như `proj[v1.6]`), đồng thời tính SHA-256 trực tiếp qua `[System.Security.Cryptography.SHA256]::Create()` mà không phụ thuộc tự động nạp module dưới `PSModulePath` của PowerShell 7.
 
@@ -48,6 +48,8 @@ flowchart TD
     Idea --> Council["/speckit-council<br/>(Hội đồng AI: Explorer + Architect + Challenger)"]
     Discuss --> Brief[".specify/discussions/index.json + latest.md"]
     Council --> Brief
+    Brief -.->|"Constitution Action: Create / Amend (Mục 2)"| Constitution["/speckit-constitution (constitution.md)"]
+    Constitution -.->|"Giữ biên bản chưa gắn tính năng"| Specify
     Brief -->|"Mục 1–5 + Gắn vào specs/NNN/discussion.md"| Specify["/speckit-specify (spec.md)"]
     Specify --> Clarify["/speckit-clarify (Tùy chọn)"]
     Specify -.->|"Luồng rút gọn"| Plan["/speckit-plan (plan.md)"]
@@ -77,14 +79,14 @@ flowchart TD
 
 ## Danh sách Thành phần
 
-### 1. Bộ mở rộng SpecKit Plus (`v1.6.6`)
-| Thành phần | Vai trò & Nâng cấp trong `v1.6.6` |
+### 1. Bộ mở rộng SpecKit Plus (`v1.6.7`)
+| Thành phần | Vai trò & Nâng cấp trong `v1.6.7` |
 | :--- | :--- |
-| **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo, `constitution.md` và Reuse Map từ `graph-context.md` (nếu có); lưu chỉ mục `index.json`, ghi đường dẫn lưu cụ thể ở Mục 7 và gắn `<FEATURE_DIR>/discussion.md`. |
-| **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` (+ tùy chọn `council-product`) khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor, có nạp bằng chứng chỉ đọc `graph-context.md` / `impact-report.md` nếu có), ghi đường dẫn cụ thể ở Mục 7. |
+| **`/speckit-discuss`** | Đối thoại Socratic `Agent <-> User` bám sát repo, `constitution.md` (`active` vs `absent_or_template`) và Reuse Map từ `graph-context.md` (nếu có); đánh giá `Constitution Action` (`None \| Create \| Amend`), xuất prompt Mục 7 theo thứ tự (`/speckit-constitution` trước nếu cần, sau đó `/speckit-specify`/`/speckit-plan`), lưu `index.json` và gắn `<FEATURE_DIR>/discussion.md`. |
+| **`/speckit-council`** | Hội đồng `Explorer + Architect + Challenger` (+ tùy chọn `council-product`) khảo sát song song và phản biện chéo đa nền tảng AI (Antigravity, Claude Code, Codex CLI, Cursor, có nạp bằng chứng chỉ đọc `graph-context.md` / `impact-report.md` nếu có), phân tách `[GOVERNANCE / CONSTITUTION UPDATE]` và xuất prompt Mục 7 theo thứ tự (`/speckit-constitution` trước khi `Create`/`Amend`). |
 | **`/speckit-team-implement`** | Điều phối đa Agent thực thi `tasks.md` theo từng Wave: tự nhận diện `.ps1`/`.sh`/`.py`, truyền & kiểm định ràng buộc chuẩn `data-model.md` `Entity.field`, tách wave an toàn cho các cặp task `[P]` va chạm phụ thuộc trong `impact-report.md`, chụp `WAVE_BASE_SHA` + `git diff <WAVE_BASE_SHA> HEAD`, kiểm tra toàn vẹn bằng **SHA-256 `.NET`**, lưu/khôi phục `.specify/.team-implement-state.json` và kiểm định độc lập bởi `speckit-reviewer`. |
 | **`/speckit-autoloop`** | Bộ điều khiển vòng lặp khép kín **3-Agent** (`Pure Loop Controller` + `speckit-implementer` mới / `/speckit-team-implement` với `--team` + `speckit-converge-auditor` mù mới tinh) kèm **Cổng Xác nhận 2 lớp** mặc định (`--fast` để tắt), `--graph` & tự động phát hiện `graphify-out/graph.json` (cache SHA-256 `code_tasks_sha256`, cổng vòng `2+` `--team` + `>= 2` `[P]`, `sync` 1 lần sau hội tụ), cổng Build/Test, khóa SHA-256 chống sửa ngầm, chữ ký lỗi 4 trường và 4 cầu chì an toàn. |
-| **`rules/AGENTS.md`** | Cầu nối tự động (Quy tắc 1–4): phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge`, gợi ý song song `/speckit-implement`, `/speckit-team-implement`, `/speckit-autoloop`, và tiêu thụ tùy chọn trung lập `graph-context.md` & `impact-report.md` — hoạt động mượt ngay cả khi giữ nguyên 9 skill gốc qua `-AddonOnly` / `--addon-only`. |
+| **`rules/AGENTS.md`** | Cầu nối tự động (Quy tắc 1–4): nạp riêng nội dung quản trị không gắn tính năng ở `/speckit-constitution`, phân giải thống nhất `CANDIDATE_BRIEF` cho `/speckit-specify`, tra cứu 3 tầng cho `/speckit-plan` không phụ thuộc `.specify/feature.json`, chống nối trùng task `- [ ]` đang mở ở `/speckit-converge`, gợi ý song song `/speckit-implement`, `/speckit-team-implement`, `/speckit-autoloop`, và tiêu thụ tùy chọn trung lập `graph-context.md` & `impact-report.md` — hoạt động mượt ngay cả khi giữ nguyên 9 skill gốc qua `-AddonOnly` / `--addon-only`. |
 | **`addons/speckit-graph`** *(Tùy chọn)* | Gói addon đồ thị mã nguồn Dual-Backend (`/speckit-graph` `scout`, `impact`, `sync`, Smart Auto-Select và quản lý 3 hook xương sống cấp dự án `hooks on \| off \| status` cho `.specify/extensions.yml`: `before_plan`, `after_tasks`, `after_converge`) hỗ trợ Hosted Graphify MCP và `graphify-out/graph.json` cục bộ mà không kèm `mcp_config.json`; cài đặt qua `-WithGraphify` / `--with-graphify` và tự động nâng cấp khi chạy lại bộ cài nếu đã cài sẵn. |
 
 #### Sử dụng nhanh: Graph Hooks & Autoloop `--graph`
@@ -103,7 +105,7 @@ flowchart TD
 ```
 
 ### 2. Bộ 9 Skills cốt lõi từ GitHub Spec Kit (UTF-8 không BOM, Đa nền tảng `.ps1` / `.sh` / `.py`)
-Đóng gói kèm bản chuẩn UTF-8 **không BOM** nâng cấp cho SpecKit Plus của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — đồng bộ chuẩn **`specify-cli v1.5.1`** với `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.6"`, bảo vệ chỉ đọc `SPECIFY_FEATURE_NO_PERSIST=1` ở `analyze`, trích dẫn ràng buộc `data-model.md` ở `tasks`/`analyze` và `checklist --require-spec`), hỗ trợ **đồng thời `.ps1` (PowerShell), `.sh` (macOS/Linux/Git Bash) và `.py` (Python)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
+Đóng gói kèm bản chuẩn UTF-8 **không BOM** nâng cấp cho SpecKit Plus của 9 skill lõi (`constitution`, `specify`, `clarify`, `checklist`, `plan`, `tasks`, `analyze`, `implement`, `converge` — đồng bộ chuẩn **`specify-cli v1.5.1`** với `metadata.version: "1.5.1"` và `metadata.speckit_plus_version: "1.6.7"`, bảo vệ chỉ đọc `SPECIFY_FEATURE_NO_PERSIST=1` ở `analyze`, trích dẫn ràng buộc `data-model.md` ở `tasks`/`analyze` và `checklist --require-spec`), hỗ trợ **đồng thời `.ps1` (PowerShell), `.sh` (macOS/Linux/Git Bash) và `.py` (Python)** từ auto-bootstrap đến thực thi script trong `.specify/scripts/`, tương thích 100% với `Codex CLI`, `Claude Code`, `Cursor` và `Antigravity`.
 > **Mẹo khuyên dùng:** Nếu máy bạn đã cài `specify-cli` (`v1.5.1+`) và muốn giữ nguyên 9 skill lõi gốc của GitHub không chỉnh sửa, hãy dùng cờ `-AddonOnly` / `--addon-only` khi cài đặt để chỉ cài 4 skill Plus + Cầu nối (`rules/AGENTS.md` vẫn kết nối toàn bộ quy trình tự động)!
 
 ---
