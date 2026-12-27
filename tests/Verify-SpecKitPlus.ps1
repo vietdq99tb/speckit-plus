@@ -136,6 +136,12 @@ function Assert-FileUtf8NoBomLf {
     Assert-True (-not $hasBom) "$Context UTF-8 BOM found in: $LiteralPath"
     $hasCr = ([Array]::IndexOf($bytes, [byte]13) -ge 0)
     Assert-True (-not $hasCr) "$Context CR/CRLF byte found in: $LiteralPath"
+    $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    try {
+        [void]$strictUtf8.GetString($bytes)
+    } catch {
+        Assert-True $false "$Context Invalid UTF-8 byte sequence in: $LiteralPath ($($_.Exception.Message))"
+    }
 }
 
 function Assert-DirTextFilesUtf8NoBomLf {
@@ -1542,9 +1548,9 @@ try {
     Assert-True $threwOther "v1.4.0: active running state for another feature throws unless -Reset is passed"
 
     # ------------------------------------------------------------------
-    # v1.5.1 / v1.6.7: Upstream Spec Kit v1.5.1 sync, BOM tolerance & bracketed paths
+    # v1.5.1 / v1.6.8: Upstream Spec Kit v1.5.1 sync, BOM tolerance & bracketed paths
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] v1.5.1 / v1.6.7: Core skills sync, BOM tolerance & bracketed-path tests ==="
+    Write-Host "=== [PS1] v1.5.1 / v1.6.8: Core skills sync, BOM tolerance & bracketed-path tests ==="
     $coreSkillChecks = @(
         @{ Name = 'speckit-analyze';      Source = 'templates/commands/analyze.md';      PyScript = 'check_prerequisites.py --json --require-spec --require-tasks --include-tasks' },
         @{ Name = 'speckit-checklist';    Source = 'templates/commands/checklist.md';    PyScript = 'check_prerequisites.py --json --require-spec --template checklist-template' },
@@ -1558,7 +1564,7 @@ try {
     )
     foreach ($cs in $coreSkillChecks) {
         $csText = [System.IO.File]::ReadAllText((Join-Path $RepoRoot ("skills\" + $cs.Name + "\SKILL.md")), $Utf8NoBom)
-        Assert-True ($csText -match 'author:\s*"github-spec-kit"' -and $csText -match ([regex]::Escape($cs.Source)) -and $csText -match 'version:\s*"1\.5\.1"' -and $csText -match 'speckit_plus_version:\s*"1\.6\.7"') "v1.5.1(#5456)+AUD-012: $($cs.Name) has metadata.version 1.5.1 and speckit_plus_version 1.6.7 provenance"
+        Assert-True ($csText -match 'author:\s*"github-spec-kit"' -and $csText -match ([regex]::Escape($cs.Source)) -and $csText -match 'version:\s*"1\.5\.1"' -and $csText -match 'speckit_plus_version:\s*"1\.6\.8"') "v1.5.1(#5456)+AUD-012: $($cs.Name) has metadata.version 1.5.1 and speckit_plus_version 1.6.8 provenance"
         Assert-True ($csText -match '--script py' -and $csText -match ([regex]::Escape(".specify/scripts/python/$($cs.PyScript)"))) "v1.5.1: $($cs.Name) supports --script py ($($cs.PyScript))"
         Assert-True ($csText -match 'Windows PowerShell 5\.1') "v1.5.1(#5788): $($cs.Name) documents PowerShell 5.1 deprecation / pwsh guidance"
     }
@@ -1638,7 +1644,7 @@ try {
         Assert-Equal ($wsRel.open_task_ids -join ',') 'T001' "v1.5.0(Rel+Bracket): Get-AutoloopWorkspaceStatus handles relative RepoRoot '.' after Push-Location"
 
         $initRel = Initialize-AutoloopState -StatePath '.specify/.autoloop-state.json' -FeatureDir 'specs/001' -TasksFile 'specs/001/tasks.md' -MaxIterations 3 -Fast
-        Assert-Equal $initRel.version '1.6.7' "v1.6.7(Rel+Bracket): Initialize-AutoloopState creates relative state inside bracketed PS cwd"
+        Assert-Equal $initRel.version '1.6.8' "v1.6.8(Rel+Bracket): Initialize-AutoloopState creates relative state inside bracketed PS cwd"
         $stBracket = Join-Path $bomBracketDir '.specify\.autoloop-state.json'
         Assert-True (Test-Path -LiteralPath $stBracket -PathType Leaf) "v1.5.0(Rel+Bracket): relative state file written to PS cwd, not .NET CurrentDirectory"
 
@@ -1709,16 +1715,16 @@ try {
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_agy[v1.6]') -Context "AUD-001(install.ps1 agy)"
 
         & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot '.\cfg_codex[v1.6]' | Out-Null
-        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_codex[v1.6]\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.7') "v1.6.7(Rel+Bracket): install.ps1 codex writes v1.6.7 AGENTS.md"
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_codex[v1.6]\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.8') "v1.6.8(Rel+Bracket): install.ps1 codex writes v1.6.8 AGENTS.md"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_codex[v1.6]') -Context "AUD-001(install.ps1 codex)"
 
         & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target claude -ConfigRoot '.\cfg_claude[v1.6]' | Out-Null
-        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_claude[v1.6]\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.6\.7') "v1.6.7(Rel+Bracket): install.ps1 claude writes v1.6.7 speckit-bridge.md"
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_claude[v1.6]\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.6\.8') "v1.6.8(Rel+Bracket): install.ps1 claude writes v1.6.8 speckit-bridge.md"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_claude[v1.6]') -Context "AUD-001(install.ps1 claude)"
 
         & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target cursor -ConfigRoot '.\cfg_cursor[v1.6]' | Out-Null
         $cursorMdc = [System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_cursor[v1.6]\rules\speckit-bridge.mdc'), $Utf8NoBom)
-        Assert-True ($cursorMdc -match 'alwaysApply: true' -and $cursorMdc -match 'v1\.6\.7') "v1.6.7(Rel+Bracket): install.ps1 cursor writes v1.6.7 speckit-bridge.mdc"
+        Assert-True ($cursorMdc -match 'alwaysApply: true' -and $cursorMdc -match 'v1\.6\.8') "v1.6.8(Rel+Bracket): install.ps1 cursor writes v1.6.8 speckit-bridge.mdc"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_cursor[v1.6]') -Context "AUD-001(install.ps1 cursor)"
 
         $wsRelDir = Join-Path $relInstBase 'ws[v1.6]'
@@ -1726,9 +1732,9 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $wsRelDir 'AGENTS.md'), "# User Rules`n`n<!-- SPECKIT-PLUS-BRIDGE:START -->`nSTALE_DUP_1`n<!-- SPECKIT-PLUS-BRIDGE:END -->`n`n<!-- SPECKIT-PLUS-BRIDGE:START -->`nSTALE_DUP_2`n<!-- SPECKIT-PLUS-BRIDGE:END -->`n", $utf8WithBom)
         & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath '.\ws[v1.6]' | Out-Null
         $wsAgentsBytes = [System.IO.File]::ReadAllBytes((Join-Path $wsRelDir 'AGENTS.md'))
-        Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.6.7(BOM+Rel+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
+        Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.6.8(BOM+Rel+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
         $wsAgentsText = $Utf8NoBom.GetString($wsAgentsBytes)
-        Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.6\.7' -and $wsAgentsText -notmatch 'STALE_DUP_1' -and $wsAgentsText -notmatch 'STALE_DUP_2') "v1.6.7+AUD-025: install.ps1 workspace preserves user content, replaces duplicate blocks, and injects v1.6.7 bridge"
+        Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.6\.8' -and $wsAgentsText -notmatch 'STALE_DUP_1' -and $wsAgentsText -notmatch 'STALE_DUP_2' -and ([regex]::Matches($wsAgentsText, '<!-- SPECKIT-PLUS-BRIDGE:START -->').Count -eq 1)) "v1.6.8+AUD-025: install.ps1 workspace preserves user content, collapses duplicate blocks to 1, and injects v1.6.8 bridge"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath $wsRelDir -Context "AUD-001(install.ps1 workspace)"
 
         # AUD-014: Reject empty/whitespace -WorkspacePath and warn when -ConfigRoot is passed with -Target workspace
@@ -1822,9 +1828,9 @@ try {
     $instAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'install.ps1'), [ref]$null, [ref]$null)
     $normFnDefs = $instAst.FindAll({
         param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($node.Name -in @('ConvertTo-Utf8LfString', 'Convert-DirectoryTextFilesToUtf8Lf'))
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($node.Name -in @('Clear-FileReadOnly', 'ConvertTo-Utf8LfString', 'Write-Utf8NoBomFile', 'Convert-DirectoryTextFilesToUtf8Lf'))
     }, $true)
-    Assert-Equal $normFnDefs.Count 2 "NEW-007: extracted ConvertTo-Utf8LfString and Convert-DirectoryTextFilesToUtf8Lf from install.ps1"
+    Assert-Equal $normFnDefs.Count 4 "NEW-007: extracted Clear-FileReadOnly, ConvertTo-Utf8LfString, Write-Utf8NoBomFile, and Convert-DirectoryTextFilesToUtf8Lf from install.ps1"
     foreach ($fnDef in $normFnDefs) { Invoke-Expression $fnDef.Extent.Text }
     $normTestDir = Join-Path $TempRoot 'norm_edge_ps'
     [void][System.IO.Directory]::CreateDirectory($normTestDir)
@@ -1916,9 +1922,9 @@ try {
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
-    # R6: Version 1.6.7, .gitattributes, UTF-8 no-BOM LF encoding, installers, agy strict
+    # R6: Version 1.6.8, .gitattributes, UTF-8 no-BOM LF encoding, installers, agy strict
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] R6: Version 1.6.7, .gitattributes, UTF-8 no-BOM LF, installers ==="
+    Write-Host "=== [PS1] R6: Version 1.6.8, .gitattributes, UTF-8 no-BOM LF, installers ==="
     $gitAttrsPath = Join-Path $RepoRoot '.gitattributes'
     Assert-True (Test-Path -LiteralPath $gitAttrsPath -PathType Leaf) "AUD-001: root .gitattributes must exist"
     $gitAttrsTxt = [System.IO.File]::ReadAllText($gitAttrsPath, $Utf8NoBom)
@@ -1931,24 +1937,24 @@ try {
         $rfName = [System.IO.Path]::GetFileName($rfPath)
         if ($rfName -ne 'Verify-SpecKitPlus.ps1' -and $rfName -ne 'verify_bash.sh') {
             $text = [System.IO.File]::ReadAllText($rfPath, $Utf8NoBom)
-            Assert-True ($text -notmatch '1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.0|1\.6\.1|1\.6\.2|1\.6\.3|1\.6\.4|1\.6\.5|1\.6\.6') "R6: Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.6 reference found in $rfPath"
+            Assert-True ($text -notmatch '1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.[0-7]') "R6: Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.7 reference found in $rfPath"
         }
     }
 
     $pluginJson = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'plugin.json'), $Utf8NoBom)
-    Assert-True ($pluginJson -match '"version":\s*"1\.6\.7"') "R6: plugin.json version is 1.6.7"
-    Assert-True ($agentsMd -match 'v1\.6\.7' -and $agentsMd -match '/speckit-autoloop') "R6: rules/AGENTS.md version is v1.6.7 and recommends /speckit-autoloop"
-    Assert-True ($discussMd -match 'version:\s*"1\.6\.7"') "R6: speckit-discuss version is 1.6.7"
-    Assert-True ($councilMd -match 'version:\s*"1\.6\.7"') "R6: speckit-council version is 1.6.7"
-    Assert-True ($teamSkillMd -match 'version:\s*"1\.6\.7"') "R6: speckit-team-implement version is 1.6.7"
-    Assert-True ($orchText -match 'v1\.6\.7' -and $orchText -match '"version":\s*"1\.6\.7"') "R6: teamwork-orchestration.md version is 1.6.7"
-    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.6\.7"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
-    Assert-True ($autoProtoText -match 'v1\.6\.7' -and $autoProtoText -match '"version":\s*"1\.6\.7"') "R6: autoloop-protocol.md version is 1.6.7"
+    Assert-True ($pluginJson -match '"version":\s*"1\.6\.8"') "R6: plugin.json version is 1.6.8"
+    Assert-True ($agentsMd -match 'v1\.6\.8' -and $agentsMd -match '/speckit-autoloop') "R6: rules/AGENTS.md version is v1.6.8 and recommends /speckit-autoloop"
+    Assert-True ($discussMd -match 'version:\s*"1\.6\.8"') "R6: speckit-discuss version is 1.6.8"
+    Assert-True ($councilMd -match 'version:\s*"1\.6\.8"') "R6: speckit-council version is 1.6.8"
+    Assert-True ($teamSkillMd -match 'version:\s*"1\.6\.8"') "R6: speckit-team-implement version is 1.6.8"
+    Assert-True ($orchText -match 'v1\.6\.8' -and $orchText -match '"version":\s*"1\.6\.8"') "R6: teamwork-orchestration.md version is 1.6.8"
+    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.6\.8"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
+    Assert-True ($autoProtoText -match 'v1\.6\.8' -and $autoProtoText -match '"version":\s*"1\.6\.8"') "R6: autoloop-protocol.md version is 1.6.8"
 
     $readmeEn = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.md'), $Utf8NoBom)
     $readmeVi = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.vi.md'), $Utf8NoBom)
-    Assert-True ($readmeEn -match 'v1\.6\.7' -and $readmeEn -match 'v1\.5\.1' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '--fast' -and $readmeEn -match 'speckit-converge-auditor' -and $readmeEn -match '--script py' -and $readmeEn -match 'PowerShell 5\.1' -and $readmeEn -match 'Constrained-Field' -and $readmeEn -match '--require-spec' -and $readmeEn -match '/speckit-graph' -and $readmeEn -match '-WithGraphify' -and $readmeEn -match '--with-graphify' -and $readmeEn -match 'hooks' -and $readmeEn -match '--graph' -and $readmeEn -match 'before_plan' -and $readmeEn -match 'after_tasks' -and $readmeEn -match 'GitHub Copilot') "R6: README.md updates to v1.6.7 and documents Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
-    Assert-True ($readmeVi -match 'v1\.6\.7' -and $readmeVi -match 'v1\.5\.1' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match '--fast' -and $readmeVi -match 'speckit-converge-auditor' -and $readmeVi -match '--script py' -and $readmeVi -match 'PowerShell 5\.1' -and $readmeVi -match 'Constrained-Field' -and $readmeVi -match '--require-spec' -and $readmeVi -match '/speckit-graph' -and $readmeVi -match '-WithGraphify' -and $readmeVi -match '--with-graphify' -and $readmeVi -match 'hooks' -and $readmeVi -match '--graph' -and $readmeVi -match 'before_plan' -and $readmeVi -match 'after_tasks' -and $readmeVi -match 'GitHub Copilot') "R6: README.vi.md updates to v1.6.7 and documents Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
+    Assert-True ($readmeEn -match 'v1\.6\.8' -and $readmeEn -match 'v1\.5\.1' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '--fast' -and $readmeEn -match 'speckit-converge-auditor' -and $readmeEn -match '--script py' -and $readmeEn -match 'PowerShell 5\.1' -and $readmeEn -match 'Constrained-Field' -and $readmeEn -match '--require-spec' -and $readmeEn -match '/speckit-graph' -and $readmeEn -match '-WithGraphify' -and $readmeEn -match '--with-graphify' -and $readmeEn -match 'hooks' -and $readmeEn -match '--graph' -and $readmeEn -match 'before_plan' -and $readmeEn -match 'after_tasks' -and $readmeEn -match 'GitHub Copilot') "R6: README.md updates to v1.6.8 and documents Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
+    Assert-True ($readmeVi -match 'v1\.6\.8' -and $readmeVi -match 'v1\.5\.1' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match '--fast' -and $readmeVi -match 'speckit-converge-auditor' -and $readmeVi -match '--script py' -and $readmeVi -match 'PowerShell 5\.1' -and $readmeVi -match 'Constrained-Field' -and $readmeVi -match '--require-spec' -and $readmeVi -match '/speckit-graph' -and $readmeVi -match '-WithGraphify' -and $readmeVi -match '--with-graphify' -and $readmeVi -match 'hooks' -and $readmeVi -match '--graph' -and $readmeVi -match 'before_plan' -and $readmeVi -match 'after_tasks' -and $readmeVi -match 'GitHub Copilot') "R6: README.vi.md updates to v1.6.8 and documents Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
 
     # Test install.ps1 against isolated temp -ConfigRoot (default 13 skills & -AddonOnly)
     $psInstFull = Join-Path $TempRoot 'ps_inst_full'
@@ -1958,7 +1964,7 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstFull 'plugins\speckit-graph'))) "R6: install.ps1 without -WithGraphify does NOT create plugins\speckit-graph"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstFull 'skills\speckit-graph'))) "R6: install.ps1 without -WithGraphify does NOT create skills\speckit-graph"
     $bridgeJson = [System.IO.File]::ReadAllText((Join-Path $psInstFull 'plugins\speckit-bridge\plugin.json'), $Utf8NoBom)
-    Assert-True ($bridgeJson -match '"version":\s*"1\.6\.7"' -and $bridgeJson -match '"logo":\s*"assets/logo\.svg"') "R6+AUD-032: install.ps1 writes speckit-bridge version 1.6.7 with logo: assets/logo.svg"
+    Assert-True ($bridgeJson -match '"version":\s*"1\.6\.8"' -and $bridgeJson -match '"logo":\s*"assets/logo\.svg"') "R6+AUD-032: install.ps1 writes speckit-bridge version 1.6.8 with logo: assets/logo.svg"
     Assert-True (Test-Path -LiteralPath (Join-Path $psInstFull 'plugins\speckit-bridge\assets\logo.svg') -PathType Leaf) "AUD-032: install.ps1 copies assets/logo.svg into speckit-bridge"
 
     $psInstAddon = Join-Path $TempRoot 'ps_inst_addon'
@@ -2023,16 +2029,16 @@ try {
                     Assert-True (($chkF.Attributes -band [System.IO.FileAttributes]::ReadOnly) -eq 0) "NEW-165-005($roPass $roTgt): installed file must be writable: $($chkF.FullName)"
                 }
             }
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.6\.7"') "NEW-165-005($roPass antigravity): bridge plugin version is 1.6.7"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\rules\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.7') "NEW-165-005($roPass antigravity): bridge AGENTS.md has v1.6.7"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-graph\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.6\.7"') "NEW-165-005($roPass antigravity): speckit-graph plugin version is 1.6.7"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'claude\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.6\.7') "NEW-165-005($roPass claude): speckit-bridge.md has v1.6.7"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.6\.8"') "NEW-165-005($roPass antigravity): bridge plugin version is 1.6.8"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\rules\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.8') "NEW-165-005($roPass antigravity): bridge AGENTS.md has v1.6.8"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-graph\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.6\.8"') "NEW-165-005($roPass antigravity): speckit-graph plugin version is 1.6.8"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'claude\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.6\.8') "NEW-165-005($roPass claude): speckit-bridge.md has v1.6.8"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'claude\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass claude): speckit-graph SKILL.md present"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'cursor\rules\speckit-bridge.mdc'), $Utf8NoBom)) -match 'v1\.6\.7') "NEW-165-005($roPass cursor): speckit-bridge.mdc has v1.6.7"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'cursor\rules\speckit-bridge.mdc'), $Utf8NoBom)) -match 'v1\.6\.8') "NEW-165-005($roPass cursor): speckit-bridge.mdc has v1.6.8"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'cursor\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass cursor): speckit-graph SKILL.md present"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'codex\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.7') "NEW-165-005($roPass codex): AGENTS.md has v1.6.7"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'codex\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.8') "NEW-165-005($roPass codex): AGENTS.md has v1.6.8"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'codex\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass codex): speckit-graph SKILL.md present"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'workspace\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.7') "NEW-165-005($roPass workspace): AGENTS.md has v1.6.7"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'workspace\AGENTS.md'), $Utf8NoBom)) -match 'v1\.6\.8') "NEW-165-005($roPass workspace): AGENTS.md has v1.6.8"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'workspace\.agents\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass workspace): .agents\skills\speckit-graph\SKILL.md present"
         }
     } finally {
@@ -2050,24 +2056,24 @@ try {
     }
 
     # ------------------------------------------------------------------
-    # v1.6.7: Core SHA-256 Guardrails, Unified 14-Skill Size Cap, speckit-graph Addon & Helpers
+    # v1.6.8: Core SHA-256 Guardrails, Unified 14-Skill Size Cap, speckit-graph Addon & Helpers
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] v1.6.7: Core LF SHA-256 guardrails, 14-skill caps, speckit-graph addon & helper suite ==="
+    Write-Host "=== [PS1] v1.6.8: Core LF SHA-256 guardrails, 14-skill caps, speckit-graph addon & helper suite ==="
     $expectedCoreHashes = [ordered]@{
-        'speckit-analyze'      = 'DF4E720AB7C5E457FC23745F2482BF13C8C42FE19A10CC01A246BE9A31246000'
-        'speckit-checklist'    = '727104DC7AD849C9755B66D533C4A5558AD4965E24111CCB538DC26FED5FA55A'
-        'speckit-clarify'      = '5140C20CAE09C4D11D312A4CE3AD13EA6DD89848B685E5B1DFD2F96D54756806'
-        'speckit-constitution' = 'B1C58D5CFDCC6E592D88E6C147464045D3BB5E684066FDE5209D7C70E8E66EEB'
-        'speckit-converge'     = 'CA99EA843563129BA5AA8FF0D43332EED57D23319588BBC05A8B8B4426A8E659'
-        'speckit-implement'    = '8BE7666EC5ABB40E56F66751067D003B94961B3DE749D45030581EB09A291FC1'
-        'speckit-plan'         = 'DCD3EFE7F25A669E70E1613F707AD7041FF0DDCEEEA0B295740432AE0D5412B6'
-        'speckit-specify'      = '86795DA81291F086703B586C07BE2B997BC228DEE6F95553EB633D021B528004'
-        'speckit-tasks'        = '75655C2FEA4C5955085787EC07DC4812B1DF5DB9098733D8684989E77A810991'
+        'speckit-analyze'      = 'EF18F01FD733926C0EABACDC0FE7D6D8CA36DA3F9A3970A8CB25007D42877677'
+        'speckit-checklist'    = '0B0D87E39997C0D3D269CD4FE9776473FAE56A3C00FE9CEFDA081569AC027B8D'
+        'speckit-clarify'      = '663EDD4044EF77667774A0181E339EC736C8C74073496A6719E73693317553FA'
+        'speckit-constitution' = 'B44160D61BA067CD64B46BA1D7E591C3733E1F4705C750D58A039678069F0634'
+        'speckit-converge'     = '0B36CA8E2C2BEC6432D3A975303D6CAF8F8E402B42DA391BE6F70F37CEA0678C'
+        'speckit-implement'    = 'B5C53DA1931D44F6A88378FE8B7214F0E09A0CD3BA5B9D6FA046A15A70649E42'
+        'speckit-plan'         = '94A484799461699ECC895F4B05760468230EA3B8089F84E5EF348F8336D9B0F8'
+        'speckit-specify'      = 'E09320C9A5B157CFB27F3EC2961695A7336338F744C2DD87EA385DCD86E28273'
+        'speckit-tasks'        = '076B8B0277E2B81AB0C861DFE49CAB3F6A4424144E5B79821F83556FF58113FF'
     }
     foreach ($coreName in $expectedCoreHashes.Keys) {
         $coreSkillFile = Join-Path $RepoRoot "skills\$coreName\SKILL.md"
         $actualUpper = (Get-FileSha256Lower -LiteralPath $coreSkillFile).ToUpperInvariant()
-        Assert-Equal $actualUpper $expectedCoreHashes[$coreName] "v1.6.7: Core skill $coreName/SKILL.md matches locked v1.5.1+1.6.7 LF SHA-256"
+        Assert-Equal $actualUpper $expectedCoreHashes[$coreName] "v1.6.8: Core skill $coreName/SKILL.md matches locked v1.5.1+1.6.8 LF SHA-256"
     }
 
     # Single unified 14-skill < 24,000 B, checklist < 22,500 B (AUD-010), & autoloop < 22,700 B (NEW-164-008) check
@@ -2094,19 +2100,19 @@ try {
     $graphAddonRoot = Join-Path $RepoRoot 'addons\speckit-graph'
     $graphPluginObj = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'plugin.json'), $Utf8NoBom) | ConvertFrom-Json
     Assert-Equal $graphPluginObj.name 'speckit-graph' "v1.6.3: addons/speckit-graph/plugin.json name is speckit-graph"
-    Assert-Equal $graphPluginObj.version '1.6.7' "v1.6.7: addons/speckit-graph/plugin.json version is 1.6.7"
-    Assert-True (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'assets\logo.svg') -PathType Leaf) "v1.6.7: addons/speckit-graph/assets/logo.svg exists"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'mcp_config.json'))) "v1.6.7: addons/speckit-graph/mcp_config.json must NOT exist"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'mcp_config.json'))) "v1.6.7: repo root mcp_config.json must NOT exist"
+    Assert-Equal $graphPluginObj.version '1.6.8' "v1.6.8: addons/speckit-graph/plugin.json version is 1.6.8"
+    Assert-True (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'assets\logo.svg') -PathType Leaf) "v1.6.8: addons/speckit-graph/assets/logo.svg exists"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'mcp_config.json'))) "v1.6.8: addons/speckit-graph/mcp_config.json must NOT exist"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'mcp_config.json'))) "v1.6.8: repo root mcp_config.json must NOT exist"
     $graphSkillMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'skills\speckit-graph\SKILL.md'), $Utf8NoBom)
     $graphReadmeMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'README.md'), $Utf8NoBom)
-    Assert-True ($graphSkillMd -match 'version:\s*"1\.6\.7"' -and $graphSkillMd -match 'uv tool install graphifyy' -and $graphSkillMd -match "two '?y'?s" -and $graphSkillMd -match 'Automatic Hook Invocation' -and $graphSkillMd -match 'Direct Interactive' -and $graphSkillMd -match 'NEVER silently install `graphifyy`') "v1.6.7: speckit-graph SKILL.md v1.6.7 documents graphifyy (two y's) CLI guidance, hook vs interactive Priority 3 branching, and no silent installs"
+    Assert-True ($graphSkillMd -match 'version:\s*"1\.6\.8"' -and $graphSkillMd -match 'uv tool install graphifyy' -and $graphSkillMd -match "two '?y'?s" -and $graphSkillMd -match 'Automatic Hook Invocation' -and $graphSkillMd -match 'Direct Interactive' -and $graphSkillMd -match 'NEVER silently install `graphifyy`') "v1.6.8: speckit-graph SKILL.md v1.6.8 documents graphifyy (two y's) CLI guidance, hook vs interactive Priority 3 branching, and no silent installs"
     Assert-True ($graphSkillMd -match 'check_prerequisites\.py' -and $graphSkillMd -notmatch 'check-prerequisites\.\*') "AUD-021: speckit-graph SKILL.md cites check_prerequisites.py instead of non-existent check-prerequisites.*"
-    Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION' -and $graphSkillMd -match 'before_plan' -and $graphSkillMd -match 'after_tasks' -and $graphSkillMd -match 'after_converge' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze' -and $graphSkillMd -match 'INVALID_GRAPH_PATH') "v1.6.7(R1)+AUD-022: speckit-graph SKILL.md documents backbone hooks (before_plan/after_tasks/after_converge), legacy routing, and INVALID_GRAPH_PATH"
+    Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION' -and $graphSkillMd -match 'before_plan' -and $graphSkillMd -match 'after_tasks' -and $graphSkillMd -match 'after_converge' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze' -and $graphSkillMd -match 'INVALID_GRAPH_PATH') "v1.6.8(R1)+AUD-022: speckit-graph SKILL.md documents backbone hooks (before_plan/after_tasks/after_converge), legacy routing, and INVALID_GRAPH_PATH"
     # NEW-002: Zero stale 1.5.0 references in speckit-graph SKILL.md and references/graph-protocol.md
     Assert-Equal ([regex]::Matches($graphSkillMd, '1\.5\.0').Count) 0 "NEW-002: speckit-graph SKILL.md has 0 occurrences of 1.5.0"
     Assert-Equal ([regex]::Matches($graphProtoText, '1\.5\.0').Count) 0 "NEW-002: graph-protocol.md has 0 occurrences of 1.5.0"
-    Assert-True ($graphReadmeMd -match 'v1\.6\.7' -and $graphReadmeMd -match 'v1\.5\.1' -and $graphReadmeMd -match 'uv tool install graphifyy' -and $graphReadmeMd -match 'two `?y`?s' -and $graphReadmeMd -match 'Optional Backend Prerequisites' -and $graphReadmeMd -match 'hooks' -and $graphReadmeMd -match 'before_plan' -and $graphReadmeMd -match 'after_tasks' -and $graphReadmeMd -match 'self-gated') "v1.6.7+AUD-020: addons/speckit-graph/README.md documents v1.6.7, v1.5.1, backbone hooks, and self-gated after_converge"
+    Assert-True ($graphReadmeMd -match 'v1\.6\.8' -and $graphReadmeMd -match 'v1\.5\.1' -and $graphReadmeMd -match 'uv tool install graphifyy' -and $graphReadmeMd -match 'two `?y`?s' -and $graphReadmeMd -match 'Optional Backend Prerequisites' -and $graphReadmeMd -match 'hooks' -and $graphReadmeMd -match 'before_plan' -and $graphReadmeMd -match 'after_tasks' -and $graphReadmeMd -match 'self-gated') "v1.6.8+AUD-020: addons/speckit-graph/README.md documents v1.6.8, v1.5.1, backbone hooks, and self-gated after_converge"
     Assert-True ($readmeEn -match 'uv tool install graphifyy' -and $readmeVi -match 'uv tool install graphifyy') "v1.6.3: README.md and README.vi.md document optional uv tool install graphifyy"
     Assert-True ($agentsMd -match '## Rule 4' -and $agentsMd -match 'graph-context\.md' -and $agentsMd -match 'impact-report\.md' -and $agentsMd -match 'speckit-reviewer' -and $agentsMd -match 'speckit-converge-auditor') "v1.6.3: rules/AGENTS.md defines Rule 4 optional graph artifacts and read-only reviewer/auditor non-mutation guard"
 
@@ -2171,11 +2177,13 @@ try {
     $exp165ParGp = ([System.IO.Path]::GetFullPath((Join-Path $rp165Repo 'graphify-out\graph.json'))).Replace('\', '/')
     Push-Location -LiteralPath $rp165Sib
     try {
-        Assert-Equal (Resolve-SpecKitGraphPath -RepoRoot $rp165Repo -GraphPath 'custom/graph.json') $exp165Custom "NEW-165-007(PS1 sib): missing RepoRoot/custom/graph.json must NOT fall back to sibling CWD decoy"
+        Assert-Equal (Resolve-SpecKitGraphPath -RepoRoot $rp165Repo -GraphPath 'custom/graph.json') $exp165Custom "NEW-165-007(PS1 sib abs): missing RepoRoot/custom/graph.json must NOT fall back to sibling CWD decoy"
+        Assert-Equal (Resolve-SpecKitGraphPath -RepoRoot '..\rp165_007_par\proj[v1.6]' -GraphPath 'custom/graph.json') $exp165Custom "NEW-165-007(PS1 sib rel): relative RepoRoot must NOT fall back to sibling CWD decoy"
     } finally { Pop-Location }
     Push-Location -LiteralPath $rp165Sub
     try {
-        Assert-Equal (Resolve-SpecKitGraphPath -RepoRoot $rp165Repo -GraphPath 'custom/graph.json') $exp165Custom "NEW-165-007(PS1 sub): missing RepoRoot/custom/graph.json must NOT fall back to child-subdir decoy"
+        Assert-Equal (Resolve-SpecKitGraphPath -RepoRoot $rp165Repo -GraphPath 'custom/graph.json') $exp165Custom "NEW-165-007(PS1 sub abs): missing RepoRoot/custom/graph.json must NOT fall back to child-subdir decoy"
+        Assert-Equal (Resolve-SpecKitGraphPath -RepoRoot '..' -GraphPath 'custom/graph.json') $exp165Custom "NEW-165-007(PS1 sub rel): relative RepoRoot '..' must NOT fall back to child-subdir decoy"
     } finally { Pop-Location }
     Push-Location -LiteralPath $rp165Par
     try {
@@ -3148,7 +3156,7 @@ assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
     Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION') "v1.6.3(R1): speckit-graph SKILL.md documents hooks <on|off|status> and INVALID_GRAPH_HOOK_ACTION"
     Assert-True ($graphSkillMd -match 'before_plan' -and $graphSkillMd -match 'after_tasks' -and $graphSkillMd -match 'after_converge' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze') "v1.6.3(R1): speckit-graph SKILL.md documents backbone hooks (before_plan, after_tasks, after_converge) and legacy routing"
     Assert-True ($graphSkillMd -match 'tasks_appended' -and $graphSkillMd -match 'open_tasks_pending' -and ($graphSkillMd -match 'Converged' -or $graphSkillMd -match 'converged')) "v1.6.3(R1): speckit-graph SKILL.md gates after_converge sync strictly on converged (never tasks_appended/open_tasks_pending)"
-    Assert-True ($graphProtoText -match 'v1\.6\.7' -and $graphProtoText -match 'function Invoke-SpecKitGraphHooks' -and $graphProtoText -match 'speckit_graph_hooks\(\)') "v1.6.7(R1): graph-protocol.md v1.6.7 defines PS1 and Bash hooks helpers"
+    Assert-True ($graphProtoText -match 'v1\.6\.8' -and $graphProtoText -match 'function Invoke-SpecKitGraphHooks' -and $graphProtoText -match 'speckit_graph_hooks\(\)') "v1.6.8(R1): graph-protocol.md v1.6.8 defines PS1 and Bash hooks helpers"
 
     # R1 Functional tests (Invoke-SpecKitGraphHooks) in bracketed + spaced path
     $r1HooksDir = Join-Path $TempRoot 'hooks proj[v1.6.3]'
@@ -4104,14 +4112,14 @@ assert.deepStrictEqual(a, b);
     # Initialize-AutoloopState -Graph & Step-AutoloopState preservation
     $stGraphPath = Join-Path $TempRoot 'autoloop_graph_state.json'
     $stGInit = Initialize-AutoloopState -StatePath $stGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md' -ImplMode 'team' -MaxIterations 5 -Graph
-    Assert-Equal $stGInit.version '1.6.7' "v1.6.7(R2-State): Initialize-AutoloopState -Graph version=1.6.7"
-    Assert-True ([bool]$stGInit.graph_enabled) "v1.6.7(R2-State): Initialize-AutoloopState -Graph sets graph_enabled=true"
-    Assert-Equal (Step-AutoloopState -StatePath $stGraphPath -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-1|k1')) 'continue' "v1.6.7(R2-State): Step-AutoloopState continues"
+    Assert-Equal $stGInit.version '1.6.8' "v1.6.8(R2-State): Initialize-AutoloopState -Graph version=1.6.8"
+    Assert-True ([bool]$stGInit.graph_enabled) "v1.6.8(R2-State): Initialize-AutoloopState -Graph sets graph_enabled=true"
+    Assert-Equal (Step-AutoloopState -StatePath $stGraphPath -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-1|k1')) 'continue' "v1.6.8(R2-State): Step-AutoloopState continues"
     $stGResumed = Initialize-AutoloopState -StatePath $stGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md' -ImplMode 'team' -MaxIterations 5
-    Assert-True ([bool]$stGResumed.graph_enabled) "v1.6.7(R2-State): resume without -Graph preserves graph_enabled=true"
+    Assert-True ([bool]$stGResumed.graph_enabled) "v1.6.8(R2-State): resume without -Graph preserves graph_enabled=true"
     $stNoGraphPath = Join-Path $TempRoot 'autoloop_nograph_state.json'
     $stNGInit = Initialize-AutoloopState -StatePath $stNoGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md'
-    Assert-True ($stNGInit.version -eq '1.6.7' -and (-not [bool]$stNGInit.graph_enabled)) "v1.6.7(R2-State): default Initialize-AutoloopState sets graph_enabled=false"
+    Assert-True ($stNGInit.version -eq '1.6.8' -and (-not [bool]$stNGInit.graph_enabled)) "v1.6.8(R2-State): default Initialize-AutoloopState sets graph_enabled=false"
 
     # R2 PS1 vs Bash (Python 3 + Node.js) parity for workspace_status + graph_impact_decision + stamp_impact_hash
     if ($useBash) {
@@ -4187,6 +4195,918 @@ assert.strictEqual(a.impTxt, b.impTxt);
             [System.IO.File]::WriteAllText($bashR2PayloadFile, ($bashR2Out -replace "`r`n", "`n"), $Utf8NoBom)
             & node $r2CmpJs $psR2PayloadFile $bashR2PayloadFile
             Assert-True ($LASTEXITCODE -eq 0) "v1.6.3(R2-Parity-$r2Rt): PS1 and Bash workspace_status, graph_impact_decision, and stamped impact-report.md match 100%"
+        }
+    }
+
+    # ------------------------------------------------------------------
+    # v1.6.8: Dedicated Regression & Contract Verification Suite (NEW-167-001..NEW-167-009)
+    # ------------------------------------------------------------------
+    Write-Host "=== [PS1] v1.6.8: NEW-167-001..NEW-167-009 Regression & Contract Verification ==="
+
+    # --- NEW-167-001: CR-only (\r) & mixed-EOL + BOM tasks.md & plan.md across autoloop & graph helpers ---
+    $v168EolDir = Join-Path $TempRoot 'v168_new167_001_eol[v1.6.8]'
+    foreach ($sub in @('src', 'specs\001-eol', 'graphify-out')) {
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $v168EolDir $sub))
+    }
+    [System.IO.File]::WriteAllText((Join-Path $v168EolDir 'src\auth.py'), "def verify_token(): return True`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $v168EolDir 'src\api.py'), "def handle_login(): return verify_token()`n", $Utf8NoBom)
+    $eolGraphObj = [ordered]@{
+        nodes = @(
+            [ordered]@{ id = 'n_auth'; label = 'verify_token()'; source_file = 'src/auth.py'; source_location = 'L1'; file_type = 'code' }
+            [ordered]@{ id = 'n_api';  label = 'handle_login()'; source_file = 'src/api.py';  source_location = 'L1'; file_type = 'code' }
+        )
+        links = @(
+            [ordered]@{ source = 'n_api'; target = 'n_auth'; relation = 'calls'; source_location = 'L1' }
+        )
+    }
+    $eolGraphPath = Join-Path $v168EolDir 'graphify-out\graph.json'
+    [System.IO.File]::WriteAllText($eolGraphPath, (($eolGraphObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+
+    $eolPlanPath = Join-Path $v168EolDir 'specs\001-eol\plan.md'
+    $eolTasksPath = Join-Path $v168EolDir 'specs\001-eol\tasks.md'
+    $crPlanBytes = [byte[]]@(0xEF, 0xBB, 0xBF) + $Utf8NoBom.GetBytes("# Plan`rTouchpoints: ``src/api.py```r")
+    [System.IO.File]::WriteAllBytes($eolPlanPath, $crPlanBytes)
+    $shaCrPlanBefore = Get-FileSha256Lower -LiteralPath $eolPlanPath
+
+    # (a) CR-only (\r) + BOM tasks.md
+    $crTasksText = "## Phase 1: Setup`r- [X] T001 Init`r## Phase 2: Core`r- [ ] T002 [P] Update ``src/auth.py```r- [ ] T003 [P] Update ``src/api.py```r"
+    [System.IO.File]::WriteAllBytes($eolTasksPath, ([byte[]]@(0xEF, 0xBB, 0xBF) + $Utf8NoBom.GetBytes($crTasksText)))
+    $shaCrTasksBefore = Get-FileSha256Lower -LiteralPath $eolTasksPath
+
+    $wsCr = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001-eol/tasks.md' -RepoRoot $v168EolDir
+    Assert-Equal ($wsCr.open_task_ids -join ',') 'T002,T003' "NEW-167-001(PS1 CR-only): open_task_ids"
+    Assert-Equal ($wsCr.checked_task_ids -join ',') 'T001' "NEW-167-001(PS1 CR-only): checked_task_ids"
+    Assert-Equal $wsCr.open_count 2 "NEW-167-001(PS1 CR-only): open_count=2"
+    Assert-Equal $wsCr.max_phase_num 2 "NEW-167-001(PS1 CR-only): max_phase_num=2"
+
+    $decCr = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-eol/tasks.md' -RepoRoot $v168EolDir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
+    Assert-Equal $decCr.open_count 2 "NEW-167-001(PS1 CR-only decision): open_count=2"
+    Assert-Equal $decCr.open_parallel_count 2 "NEW-167-001(PS1 CR-only decision): open_parallel_count=2"
+    Assert-Equal $decCr.action 'run_impact' "NEW-167-001(PS1 CR-only decision): action=run_impact"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $eolTasksPath) $shaCrTasksBefore "NEW-167-001(PS1 CR-only): autoloop leaves tasks.md 0-byte unchanged"
+
+    Assert-Equal (Resolve-SpecKitGraphMode -FeatureDir (Join-Path $v168EolDir 'specs\001-eol')) 'impact' "NEW-167-001(PS1 CR-only): Resolve-SpecKitGraphMode returns impact"
+    $impCr = Invoke-SpecKitGraphLocalImpact -GraphPath $eolGraphPath -TasksPath $eolTasksPath -PlanPath $eolPlanPath -RepoRoot $v168EolDir
+    Assert-Equal ($impCr.target_files -join ',') 'src/api.py,src/auth.py' "NEW-167-001(PS1 CR-only impact): target_files"
+    Assert-Equal (($impCr.parallel_collisions | ForEach-Object { "$($_.task_a)<->$($_.task_b):$($_.relation)" }) -join ',') 'T002<->T003:calls' "NEW-167-001(PS1 CR-only impact): parallel_collisions"
+    Assert-Equal (($impCr.missing_tests | ForEach-Object { $_.target_file }) -join ',') 'src/api.py,src/auth.py' "NEW-167-001(PS1 CR-only impact): missing_tests"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $eolTasksPath) $shaCrTasksBefore "NEW-167-001(PS1 CR-only impact): tasks.md 0-byte unchanged"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $eolPlanPath) $shaCrPlanBefore "NEW-167-001(PS1 CR-only impact): plan.md 0-byte unchanged"
+
+    # (b) Mixed-EOL (\r\n, \r, \n) + BOM tasks.md
+    $mixTasksText = "## Phase 1: Setup`r`n- [X] T001 Init`r## Phase 2: Core`n- [ ] T002 [P] Update ``src/auth.py```r- [ ] T003 [P] Update ``src/api.py```r`n"
+    [System.IO.File]::WriteAllBytes($eolTasksPath, ([byte[]]@(0xEF, 0xBB, 0xBF) + $Utf8NoBom.GetBytes($mixTasksText)))
+    $shaMixTasksBefore = Get-FileSha256Lower -LiteralPath $eolTasksPath
+
+    $wsMix = Get-AutoloopWorkspaceStatus -TasksPath 'specs/001-eol/tasks.md' -RepoRoot $v168EolDir
+    Assert-Equal ($wsMix.open_task_ids -join ',') 'T002,T003' "NEW-167-001(PS1 mixed-EOL): open_task_ids"
+    Assert-Equal ($wsMix.checked_task_ids -join ',') 'T001' "NEW-167-001(PS1 mixed-EOL): checked_task_ids"
+    Assert-Equal $wsMix.open_count 2 "NEW-167-001(PS1 mixed-EOL): open_count=2"
+    Assert-Equal $wsMix.max_phase_num 2 "NEW-167-001(PS1 mixed-EOL): max_phase_num=2"
+    $decMix = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-eol/tasks.md' -RepoRoot $v168EolDir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
+    Assert-Equal $decMix.open_count 2 "NEW-167-001(PS1 mixed-EOL decision): open_count=2"
+    Assert-Equal $decMix.open_parallel_count 2 "NEW-167-001(PS1 mixed-EOL decision): open_parallel_count=2"
+    Assert-Equal $decMix.action 'run_impact' "NEW-167-001(PS1 mixed-EOL decision): action=run_impact"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $eolTasksPath) $shaMixTasksBefore "NEW-167-001(PS1 mixed-EOL): tasks.md 0-byte unchanged"
+
+    # (c) CR-only all-done tasks.md -> Resolve-SpecKitGraphMode returns sync
+    $crDoneText = "## Phase 1: Done`r- [X] T001 Finished`r- [x] T002 Also done`r"
+    [System.IO.File]::WriteAllBytes($eolTasksPath, ([byte[]]@(0xEF, 0xBB, 0xBF) + $Utf8NoBom.GetBytes($crDoneText)))
+    $shaCrDoneBefore = Get-FileSha256Lower -LiteralPath $eolTasksPath
+    Assert-Equal (Resolve-SpecKitGraphMode -FeatureDir (Join-Path $v168EolDir 'specs\001-eol')) 'sync' "NEW-167-001(PS1 CR-only done): Resolve-SpecKitGraphMode returns sync"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $eolTasksPath) $shaCrDoneBefore "NEW-167-001(PS1 CR-only done): tasks.md 0-byte unchanged"
+
+    # (d) CR-only tasks.md with Update-SpecKitGraphTasks returning open_tasks_pending in preview mode (raw CR untouched)
+    $crPendingTasksPath = Join-Path $v168EolDir 'specs\001-eol\tasks_cr_pending.md'
+    $crPendingText = "## Phase 1: Core`r- [ ] T001 Update src/auth.py and add unit tests for src/auth.py`r"
+    [System.IO.File]::WriteAllBytes($crPendingTasksPath, $Utf8NoBom.GetBytes($crPendingText))
+    $shaCrPendBefore = Get-FileSha256Lower -LiteralPath $crPendingTasksPath
+    $crAuthFinding = @([pscustomobject]@{ source_ref = 'impact:test:src/auth.py'; category = 'missing_test'; target_file = 'src/auth.py'; caller_file = ''; summary = "Add tests for 'src/auth.py'" })
+    $crUpdRes = Update-SpecKitGraphTasks -TasksPath $crPendingTasksPath -Findings $crAuthFinding
+    Assert-Equal $crUpdRes.outcome 'open_tasks_pending' "NEW-167-001(PS1 CR-only UpdateTasks): preview returns open_tasks_pending"
+    Assert-True (-not $crUpdRes.tasks_modified) "NEW-167-001(PS1 CR-only UpdateTasks): tasks_modified=false"
+    Assert-Equal ($crUpdRes.covering_open_tasks -join ',') 'T001' "NEW-167-001(PS1 CR-only UpdateTasks): covering_open_tasks=T001"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $crPendingTasksPath) $shaCrPendBefore "NEW-167-001(PS1 CR-only UpdateTasks): raw CR bytes untouched on disk"
+    Assert-True ([Array]::IndexOf([System.IO.File]::ReadAllBytes($crPendingTasksPath), [byte]13) -ge 0) "NEW-167-001(PS1 CR-only UpdateTasks): raw CR byte still present on disk"
+
+    # --- NEW-167-002..005: Rule 1 On /speckit-constitution Structural Assertions, C-01..C-08 Evaluator & 6-Target Bridge Parity ---
+    $constSecMatch = [regex]::Match($agentsMd, '(?s)- \*\*On `/speckit-constitution`\*\*:(.*?)(?=- \*\*On `/speckit-specify`\*\*:)')
+    Assert-True $constSecMatch.Success "NEW-167-002..005: rules/AGENTS.md contains Rule 1 On /speckit-constitution section"
+    $constSecTxt = $constSecMatch.Groups[1].Value
+    $idxStep1 = $constSecTxt.IndexOf('1. **Resolve `CANDIDATE_BRIEF`**:')
+    $idxStep2 = $constSecTxt.IndexOf('2. **Uniform `Constitution Action` Evaluation & Non-Injection Guard**')
+    $idxStep3 = $constSecTxt.IndexOf('3. **Governance-Only Extraction, Non-Binding Invariant & Context-Aware `Post-Constitution Handoff`**:')
+    Assert-True ($idxStep1 -ge 0 -and $idxStep2 -gt $idxStep1 -and $idxStep3 -gt $idxStep2) "NEW-167-002: Rule 1 On /speckit-constitution orders Step 1 -> Step 2 (Uniform Guard) -> Step 3 (Non-Binding & Handoff)"
+    Assert-True ($constSecTxt -match '\(a\) Explicit brief path' -and $constSecTxt -match 'report the missing file clearly and stop rather than silently substituting' -and $constSecTxt -match '\(b\) Else, latest unbound brief') "NEW-167-002: Step 1 defines (a) explicit path with no-fallback error and (b) latest unbound brief"
+    Assert-True ($constSecTxt -match 'applies uniformly to ANY `CANDIDATE_BRIEF` resolved via Step 1a or Step 1b' -and $constSecTxt -match 'Legacy brief fallback' -and $constSecTxt -match '- \*\*Constitution Alignment\*\*:' -and $constSecTxt -match 'regardless of whether `CANDIDATE_BRIEF` came from Step 1a or Step 1b') "NEW-167-002/004: Step 2 enforces uniform None rejection across 1a & 1b plus legacy Constitution Alignment fallback"
+    Assert-True ($constSecTxt -match 'Never bind `CANDIDATE_BRIEF` to a `feature_directory`' -and $constSecTxt -match 'never modify `\.specify/feature\.json` during `/speckit-constitution`' -and $constSecTxt -match 'include `/speckit-specify`' -and $constSecTxt -match 'recommend `/speckit-plan`') "NEW-167-005: Step 3 enforces non-binding invariant and unbound (/speckit-specify) vs bound (<FEATURE_DIR>/spec.md -> /speckit-plan) handoff"
+
+    # Executable reference contract evaluator for Rule 1 On /speckit-constitution (C-01..C-08)
+    function Invoke-Rule1ConstitutionSim {
+        param(
+            [Parameter(Mandatory = $true)][string]$RepoRoot,
+            [AllowEmptyString()][string]$Arguments = ''
+        )
+        function Norm-RelPath([string]$p) {
+            if ([string]::IsNullOrWhiteSpace($p)) { return '' }
+            $n = $p.Trim().Replace('\', '/')
+            while ($n.StartsWith('./')) { $n = $n.Substring(2) }
+            return $n.TrimEnd('/')
+        }
+        $idxPath = Join-Path $RepoRoot '.specify\discussions\index.json'
+        $latestPath = Join-Path $RepoRoot '.specify\discussions\latest.md'
+        $constPath = Join-Path $RepoRoot '.specify\memory\constitution.md'
+        $idxObj = $null
+        if (Test-Path -LiteralPath $idxPath -PathType Leaf) {
+            $idxObj = [System.IO.File]::ReadAllText($idxPath, $Utf8NoBom) | ConvertFrom-Json
+        }
+
+        $candidateBrief = $null
+        $resolutionSource = 'none'
+        $owningFeatureDir = $null
+        $inlineText = $Arguments.Trim()
+
+        # Step 1(a): Scan $Arguments for explicit brief path
+        $expMatch = [regex]::Match($Arguments, '(?:(?:\.?[\\/])?\.specify[\\/]discussions[\\/][^\s"''`()+;,]+\.md|(?:\.?[\\/])?[^\s"''`()+;,]+[\\/]discussion\.md)\b')
+        if ($expMatch.Success) {
+            $normExp = Norm-RelPath $expMatch.Value
+            $fullExp = Join-Path $RepoRoot ($normExp.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+            if (-not (Test-Path -LiteralPath $fullExp -PathType Leaf)) {
+                return [pscustomobject]@{
+                    status                    = 'error_missing_explicit'
+                    candidate_brief           = $normExp
+                    resolution_source         = 'explicit_arg'
+                    constitution_action       = $null
+                    owning_feature_dir        = $null
+                    post_constitution_handoff = 'none'
+                    one_line_notice           = "ERROR: Explicit discussion brief not found: $normExp"
+                    brief_loaded              = $false
+                    constitution_mutated      = $false
+                    index_mutated             = $false
+                    feature_json_mutated      = $false
+                }
+            }
+            $candidateBrief = $normExp
+            $resolutionSource = 'explicit_arg'
+            if ($normExp -match '^(.+)/discussion\.md$') {
+                $owningFeatureDir = $Matches[1]
+            } elseif ($null -ne $idxObj -and $null -ne $idxObj.entries) {
+                foreach ($ent in @($idxObj.entries)) {
+                    if ((Norm-RelPath ([string]$ent.file)) -ceq $normExp -and -not [string]::IsNullOrWhiteSpace([string]$ent.feature_directory)) {
+                        $owningFeatureDir = Norm-RelPath ([string]$ent.feature_directory)
+                        break
+                    }
+                }
+            }
+            $strippedArgs = ($Arguments.Replace($expMatch.Value, '') -replace '(?i)\b(read|and|update|constitution|from|sections?|1-5|2-3)\b', '').Trim(' ,.:;()')
+            $inlineText = $strippedArgs
+        } else {
+            # Step 1(b): Latest unbound brief in index.json -> unbound latest.md
+            if ($null -ne $idxObj -and $null -ne $idxObj.entries) {
+                $entriesArr = @($idxObj.entries)
+                for ($ei = $entriesArr.Count - 1; $ei -ge 0; $ei--) {
+                    $ent = $entriesArr[$ei]
+                    if ([string]::IsNullOrWhiteSpace([string]$ent.feature_directory)) {
+                        $nf = Norm-RelPath ([string]$ent.file)
+                        $ff = Join-Path $RepoRoot ($nf.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+                        if (Test-Path -LiteralPath $ff -PathType Leaf) {
+                            $candidateBrief = $nf
+                            $resolutionSource = 'unbound_index'
+                            $owningFeatureDir = $null
+                            break
+                        }
+                    }
+                }
+            }
+            if ($null -eq $candidateBrief -and (Test-Path -LiteralPath $latestPath -PathType Leaf)) {
+                $latTxt = [System.IO.File]::ReadAllText($latestPath, $Utf8NoBom)
+                $isBoundLatest = $false
+                if ($latTxt -match '(?m)^-\s*\*\*Related Feature\*\*:\s*(.+)$') {
+                    $rfVal = $Matches[1].Trim()
+                    if ($rfVal -and $rfVal -notmatch '^(?i)(unbound|none|n/a|tbd|null)$') { $isBoundLatest = $true }
+                }
+                if (-not $isBoundLatest) {
+                    $candidateBrief = '.specify/discussions/latest.md'
+                    $resolutionSource = 'unbound_latest'
+                    $owningFeatureDir = $null
+                }
+            }
+        }
+
+        if ($null -eq $candidateBrief) {
+            $hasInlineNoBrief = -not [string]::IsNullOrWhiteSpace($inlineText)
+            if ($hasInlineNoBrief) {
+                $curConst0 = if (Test-Path -LiteralPath $constPath -PathType Leaf) { [System.IO.File]::ReadAllText($constPath, $Utf8NoBom) } else { "# Constitution`n" }
+                [System.IO.File]::WriteAllText($constPath, ($curConst0.TrimEnd("`n") + "`n- Inline Principle: $inlineText`n"), $Utf8NoBom)
+            }
+            return [pscustomobject]@{
+                status                    = 'inline_only'
+                candidate_brief           = $null
+                resolution_source         = 'none'
+                constitution_action       = $null
+                owning_feature_dir        = $null
+                post_constitution_handoff = 'none'
+                one_line_notice           = ''
+                brief_loaded              = $false
+                constitution_mutated      = $hasInlineNoBrief
+                index_mutated             = $false
+                feature_json_mutated      = $false
+            }
+        }
+
+        # Step 2: Uniform Constitution Action Evaluation (applies identically to Step 1a and Step 1b)
+        $briefFull = Join-Path $RepoRoot ($candidateBrief.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+        $briefTxt = [System.IO.File]::ReadAllText($briefFull, $Utf8NoBom)
+        if ($null -eq $owningFeatureDir -and $briefTxt -match '(?m)^-\s*\*\*Related Feature\*\*:\s*(.+)$') {
+            $rf = $Matches[1].Trim()
+            if ($rf -and $rf -notmatch '^(?i)(unbound|none|n/a|tbd|null)$') { $owningFeatureDir = Norm-RelPath $rf }
+        }
+        $effAction = 'None'
+        if ($briefTxt -match '(?mi)^-\s*\*\*Constitution Action\*\*:\s*(Create|Amend|None)\b') {
+            $rawAct = $Matches[1].ToLowerInvariant()
+            $effAction = if ($rawAct -eq 'create') { 'Create' } elseif ($rawAct -eq 'amend') { 'Amend' } else { 'None' }
+        } else {
+            # Legacy pre-v1.6.7 fallback: inspect Constitution Alignment & Section 3 for governance proposals
+            $hasLegacyProposal = $false
+            if ($briefTxt -match '(?mi)^-\s*\*\*Constitution Alignment\*\*:\s*(.*)$') {
+                $alignVal = $Matches[1].Trim()
+                if ($alignVal -match '(?i)\b(create|amend|new principle|constitution update)\b') {
+                    $hasLegacyProposal = $true
+                    $effAction = if ($alignVal -match '(?i)\bcreate\b') { 'Create' } else { 'Amend' }
+                }
+            }
+            if ((-not $hasLegacyProposal) -and ($briefTxt -match '(?i)\[GOVERNANCE / CONSTITUTION UPDATE\]')) {
+                $effAction = 'Amend'
+            }
+        }
+
+        if ($effAction -ceq 'None') {
+            $hasInlineGov = -not [string]::IsNullOrWhiteSpace($inlineText)
+            if ($hasInlineGov) {
+                $curConst = if (Test-Path -LiteralPath $constPath -PathType Leaf) { [System.IO.File]::ReadAllText($constPath, $Utf8NoBom) } else { "# Constitution`n" }
+                [System.IO.File]::WriteAllText($constPath, ($curConst.TrimEnd("`n") + "`n- Inline Principle: $inlineText`n"), $Utf8NoBom)
+                $noneInlineNotice = if ($resolutionSource -ceq 'explicit_arg') {
+                    "Brief $candidateBrief has Constitution Action: None; skipping brief feature requirements and applying inline governance only."
+                } else {
+                    ''
+                }
+                return [pscustomobject]@{
+                    status                    = 'inline_only'
+                    candidate_brief           = $candidateBrief
+                    resolution_source         = $resolutionSource
+                    constitution_action       = 'None'
+                    owning_feature_dir        = $owningFeatureDir
+                    post_constitution_handoff = 'none'
+                    one_line_notice           = $noneInlineNotice
+                    brief_loaded              = $false
+                    constitution_mutated      = $true
+                    index_mutated             = $false
+                    feature_json_mutated      = $false
+                }
+            }
+            return [pscustomobject]@{
+                status                    = 'rejected_none'
+                candidate_brief           = $candidateBrief
+                resolution_source         = $resolutionSource
+                constitution_action       = 'None'
+                owning_feature_dir        = $owningFeatureDir
+                post_constitution_handoff = 'none'
+                one_line_notice           = "Brief $candidateBrief has Constitution Action: None; specify project-wide principles or run /speckit-specify."
+                brief_loaded              = $false
+                constitution_mutated      = $false
+                index_mutated             = $false
+                feature_json_mutated      = $false
+            }
+        }
+
+        # Step 3: Governance-only extraction, non-binding invariant & context-aware Post-Constitution Handoff
+        $govLine = ''
+        if ($briefTxt -match '(?mi)^-\s*\*\*Proposed Constitution Principles / Amendments\*\*:\s*(.+)$') {
+            $govLine = $Matches[1].Trim()
+        }
+        $curConst2 = if (Test-Path -LiteralPath $constPath -PathType Leaf) { [System.IO.File]::ReadAllText($constPath, $Utf8NoBom) } else { "# Constitution`n" }
+        [System.IO.File]::WriteAllText($constPath, ($curConst2.TrimEnd("`n") + "`n- [$effAction] $govLine`n"), $Utf8NoBom)
+
+        $hasFeatureScope = $false
+        $sec4Match = [regex]::Match($briefTxt, '(?s)##\s+4\.\s+Scope Boundaries(.*?)(?=##\s+5\.|\z)')
+        if ($sec4Match.Success) {
+            $sec4Txt = $sec4Match.Groups[1].Value
+            if ($sec4Txt -match '(?mi)^-\s*\*\*In Scope\*\*:\s*(.+)$') {
+                $inScopeVal = $Matches[1].Trim()
+                if ($inScopeVal -and $inScopeVal -notmatch '^(?i)(none|governance-only|n/a)') {
+                    $hasFeatureScope = $true
+                }
+            }
+        }
+        $handoff = 'none'
+        if ($null -eq $owningFeatureDir) {
+            if ($hasFeatureScope) { $handoff = '/speckit-specify' }
+        } else {
+            $boundSpecPath = Join-Path $RepoRoot (($owningFeatureDir + '/spec.md').Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+            $handoff = if (Test-Path -LiteralPath $boundSpecPath -PathType Leaf) { '/speckit-plan' } else { '/speckit-specify' }
+        }
+        return [pscustomobject]@{
+            status                    = 'loaded_governance'
+            candidate_brief           = $candidateBrief
+            resolution_source         = $resolutionSource
+            constitution_action       = $effAction
+            owning_feature_dir        = $owningFeatureDir
+            post_constitution_handoff = $handoff
+            one_line_notice           = "Loading governance principles from $candidateBrief ($effAction)"
+            brief_loaded              = $true
+            constitution_mutated      = $true
+            index_mutated             = $false
+            feature_json_mutated      = $false
+        }
+    }
+
+    # Execute all behavioral scenarios C-01..C-08 + C-02b against real temp workspace files
+    $simDir = Join-Path $TempRoot 'v168_rule1_constitution_sim'
+    foreach ($sub in @('.specify\discussions', '.specify\memory', 'specs\002-auth')) {
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $simDir $sub))
+    }
+    $simConstPath = Join-Path $simDir '.specify\memory\constitution.md'
+    $simFeatJsonPath = Join-Path $simDir '.specify\feature.json'
+    $simIdxPath = Join-Path $simDir '.specify\discussions\index.json'
+    $simLatestPath = Join-Path $simDir '.specify\discussions\latest.md'
+    $simBoundDiscPath = Join-Path $simDir 'specs\002-auth\discussion.md'
+    $simBoundSpecPath = Join-Path $simDir 'specs\002-auth\spec.md'
+
+    $briefNoneRel = '.specify/discussions/20261227-010000-feat-none.md'
+    $briefLegacyRel = '.specify/discussions/20261101-010000-legacy.md'
+    $briefAmendRel = '.specify/discussions/20261227-020000-amend-feat.md'
+    $briefCreateGovRel = '.specify/discussions/20261227-030000-gov-only.md'
+    $briefBoundArchRel = '.specify/discussions/20261227-040000-auth-bound.md'
+    $simBoundArchPath = Join-Path $simDir ($briefBoundArchRel.Replace('/', '\'))
+
+    $briefNoneTxt = (@(
+        '# Discussion Brief: Feature Only'
+        '- **Related Feature**: Unbound'
+        '## 1. Problem Statement & Core Goal'
+        'Build feature X.'
+        '## 2. Codebase & Constitution Context'
+        '- **Constitution Action**: None'
+        '- **Proposed Constitution Principles / Amendments**: None'
+        '## 4. Scope Boundaries'
+        '- **In Scope**: FEATURE_ONLY_SCOPE_SECRET'
+    ) -join "`n") + "`n"
+    $briefLegacyTxt = (@(
+        '# Discussion Brief: Legacy Pre-1.6.7'
+        '- **Related Feature**: Unbound'
+        '## 1. Problem Statement & Core Goal'
+        'Legacy feature Y.'
+        '## 2. Codebase & Constitution Context'
+        '- **Constitution Alignment**: Compliant with v1.0'
+        '## 4. Scope Boundaries'
+        '- **In Scope**: Legacy feature story'
+    ) -join "`n") + "`n"
+    $briefAmendTxt = (@(
+        '# Discussion Brief: Strict Encoding & Feature Z'
+        '- **Related Feature**: Unbound'
+        '## 1. Problem Statement & Core Goal'
+        'Add feature Z with new encoding rule.'
+        '## 2. Codebase & Constitution Context'
+        '- **Constitution Action**: Amend'
+        '- **Proposed Constitution Principles / Amendments**: Principle X: Pure LF UTF-8 everywhere.'
+        '## 4. Scope Boundaries'
+        '- **In Scope**: FEATURE_Z_USER_STORY'
+    ) -join "`n") + "`n"
+    $briefCreateGovTxt = (@(
+        '# Discussion Brief: Governance Only'
+        '- **Related Feature**: Unbound'
+        '## 1. Problem Statement & Core Goal'
+        'Define initial constitution.'
+        '## 2. Codebase & Constitution Context'
+        '- **Constitution Action**: Create'
+        '- **Proposed Constitution Principles / Amendments**: Principle I: Strict isolation.'
+        '## 4. Scope Boundaries'
+        '- **In Scope**: None (governance-only)'
+    ) -join "`n") + "`n"
+    $briefBoundTxt = (@(
+        '# Discussion Brief: Auth Hardening'
+        '- **Related Feature**: specs/002-auth'
+        '## 1. Problem Statement & Core Goal'
+        'Harden auth and amend security principle.'
+        '## 2. Codebase & Constitution Context'
+        '- **Constitution Action**: Amend'
+        '- **Proposed Constitution Principles / Amendments**: Principle IX: Mandatory token rotation.'
+        '## 4. Scope Boundaries'
+        '- **In Scope**: Token rotation endpoints'
+    ) -join "`n") + "`n"
+
+    [System.IO.File]::WriteAllText((Join-Path $simDir ($briefNoneRel.Replace('/', '\'))), $briefNoneTxt, $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $simDir ($briefLegacyRel.Replace('/', '\'))), $briefLegacyTxt, $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $simDir ($briefAmendRel.Replace('/', '\'))), $briefAmendTxt, $Utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $simDir ($briefCreateGovRel.Replace('/', '\'))), $briefCreateGovTxt, $Utf8NoBom)
+    [System.IO.File]::WriteAllText($simBoundArchPath, $briefBoundTxt, $Utf8NoBom)
+    [System.IO.File]::WriteAllText($simBoundDiscPath, $briefBoundTxt, $Utf8NoBom)
+    [System.IO.File]::WriteAllText($simBoundSpecPath, "# Auth Spec`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText($simFeatJsonPath, '{"feature_directory":"specs/002-auth"}' + "`n", $Utf8NoBom)
+    [System.IO.File]::WriteAllText($simConstPath, "# Project Constitution`n", $Utf8NoBom)
+
+    function Set-SimIndex([object[]]$Entries, [string]$LatestFile, [string]$LatestContent) {
+        $obj = [ordered]@{ latest = $LatestFile; entries = @($Entries) }
+        [System.IO.File]::WriteAllText($simIdxPath, (($obj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText($simLatestPath, $LatestContent, $Utf8NoBom)
+    }
+
+    # C-01: Missing explicit path -> error, no fallback to existing unbound Amend brief
+    Set-SimIndex @([ordered]@{ slug = 'amend'; file = $briefAmendRel; feature_directory = $null }) $briefAmendRel $briefAmendTxt
+    $c01ConstSha = Get-FileSha256Lower -LiteralPath $simConstPath
+    $c01IdxSha = Get-FileSha256Lower -LiteralPath $simIdxPath
+    $c01FeatSha = Get-FileSha256Lower -LiteralPath $simFeatJsonPath
+    $resC01 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments 'Read .specify/discussions/missing.md'
+    Assert-Equal $resC01.status 'error_missing_explicit' "Contract C-01: missing explicit path errors without fallback"
+    Assert-Equal $resC01.resolution_source 'explicit_arg' "Contract C-01: resolution_source=explicit_arg"
+    Assert-True (-not $resC01.brief_loaded) "Contract C-01: brief_loaded=false"
+    Assert-Equal $resC01.post_constitution_handoff 'none' "Contract C-01: no handoff"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simConstPath) $c01ConstSha "Contract C-01: constitution.md untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c01IdxSha "Contract C-01: index.json untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c01FeatSha "Contract C-01: feature.json untouched"
+
+    # C-02 (NEW-167-002): Explicit path to Constitution Action: None -> rejected, 1-line None message, 0 mutations
+    Set-SimIndex @([ordered]@{ slug = 'feat-none'; file = $briefNoneRel; feature_directory = $null }) $briefNoneRel $briefNoneTxt
+    $c02ConstSha = Get-FileSha256Lower -LiteralPath $simConstPath
+    $c02IdxSha = Get-FileSha256Lower -LiteralPath $simIdxPath
+    $c02FeatSha = Get-FileSha256Lower -LiteralPath $simFeatJsonPath
+    $resC02 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments "Read $briefNoneRel"
+    Assert-Equal $resC02.status 'rejected_none' "Contract C-02(NEW-167-002): explicit None brief rejected"
+    Assert-Equal $resC02.resolution_source 'explicit_arg' "Contract C-02: resolution_source=explicit_arg"
+    Assert-Equal $resC02.constitution_action 'None' "Contract C-02: constitution_action=None"
+    Assert-True (-not $resC02.brief_loaded) "Contract C-02: brief_loaded=false"
+    Assert-True (-not $resC02.constitution_mutated) "Contract C-02: constitution_mutated=false"
+    Assert-True ($resC02.one_line_notice -match 'Constitution Action: None') "Contract C-02: 1-line None notice emitted"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simConstPath) $c02ConstSha "Contract C-02: constitution.md untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c02IdxSha "Contract C-02: index.json untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-02: feature.json untouched"
+
+    # C-02b (Rule 1 Step 2 L20): Explicit path to Constitution Action: None + separate inline governance -> 1-line None notice, skip brief feature reqs, apply inline governance only, 0 binding mutations
+    [System.IO.File]::WriteAllText($simConstPath, "# Project Constitution`n", $Utf8NoBom)
+    $c02bConstSha = Get-FileSha256Lower -LiteralPath $simConstPath
+    $c02bDiscSha = Get-FileSha256Lower -LiteralPath $simBoundDiscPath
+    $resC02b = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments "Read $briefNoneRel and add principle: All scripts MUST use strict mode"
+    Assert-Equal $resC02b.status 'inline_only' "Contract C-02b: explicit None brief + inline governance applies inline_only"
+    Assert-Equal $resC02b.resolution_source 'explicit_arg' "Contract C-02b: resolution_source=explicit_arg"
+    Assert-Equal $resC02b.constitution_action 'None' "Contract C-02b: constitution_action=None"
+    Assert-True (-not $resC02b.brief_loaded) "Contract C-02b: brief_loaded=false"
+    Assert-True $resC02b.constitution_mutated "Contract C-02b: constitution_mutated=true"
+    Assert-Equal $resC02b.post_constitution_handoff 'none' "Contract C-02b: post_constitution_handoff=none"
+    Assert-True ($resC02b.one_line_notice -match 'Constitution Action: None') "Contract C-02b: 1-line Constitution Action: None notice emitted"
+    $c02bConstTxt = [System.IO.File]::ReadAllText($simConstPath, $Utf8NoBom)
+    Assert-True ((Get-FileSha256Lower -LiteralPath $simConstPath) -ne $c02bConstSha) "Contract C-02b: constitution.md updated with inline governance"
+    Assert-True ($c02bConstTxt.Contains('All scripts MUST use strict mode') -and (-not $c02bConstTxt.Contains('FEATURE_ONLY_SCOPE_SECRET'))) "Contract C-02b: constitution.md contains inline text and excludes brief feature scope"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c02IdxSha "Contract C-02b: index.json untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-02b: feature.json untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simBoundDiscPath) $c02bDiscSha "Contract C-02b: discussion.md untouched"
+
+    # C-03: Empty $ARGUMENTS + unbound None brief -> rejected, 0 mutations
+    [System.IO.File]::WriteAllText($simConstPath, "# Project Constitution`n", $Utf8NoBom)
+    $c03ConstSha = Get-FileSha256Lower -LiteralPath $simConstPath
+    $resC03 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments ''
+    Assert-Equal $resC03.status 'rejected_none' "Contract C-03: empty args + unbound None brief rejected"
+    Assert-Equal $resC03.resolution_source 'unbound_index' "Contract C-03: resolution_source=unbound_index"
+    Assert-Equal $resC03.constitution_action 'None' "Contract C-03: constitution_action=None"
+    Assert-True (-not $resC03.brief_loaded) "Contract C-03: brief_loaded=false"
+    Assert-True (-not $resC03.constitution_mutated) "Contract C-03: constitution_mutated=false"
+    Assert-True ($resC03.one_line_notice -match 'Constitution Action: None') "Contract C-03: 1-line None notice emitted"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simConstPath) $c03ConstSha "Contract C-03: constitution.md untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c02IdxSha "Contract C-03: index.json untouched"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-03: feature.json untouched"
+
+    # C-04 (NEW-167-004): Legacy pre-v1.6.7 brief (only Constitution Alignment: Compliant) -> fallback None, rejected, 0 mutations
+    Set-SimIndex @([ordered]@{ slug = 'legacy'; file = $briefLegacyRel; feature_directory = $null }) $briefLegacyRel $briefLegacyTxt
+    $c04IdxSha = Get-FileSha256Lower -LiteralPath $simIdxPath
+    foreach ($c04Arg in @('', "Read $briefLegacyRel")) {
+        $resC04 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments $c04Arg
+        Assert-Equal $resC04.status 'rejected_none' "Contract C-04(NEW-167-004 arg='$c04Arg'): legacy brief rejected as None"
+        Assert-Equal $resC04.constitution_action 'None' "Contract C-04(arg='$c04Arg'): legacy fallback yields None"
+        Assert-True (-not $resC04.brief_loaded) "Contract C-04(arg='$c04Arg'): brief_loaded=false"
+        Assert-True (-not $resC04.constitution_mutated) "Contract C-04(arg='$c04Arg'): constitution_mutated=false"
+        Assert-True ($resC04.one_line_notice -match 'Constitution Action: None') "Contract C-04(arg='$c04Arg'): 1-line None notice emitted"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simConstPath) $c03ConstSha "Contract C-04(arg='$c04Arg'): constitution.md untouched"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c04IdxSha "Contract C-04(arg='$c04Arg'): index.json untouched"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-04(arg='$c04Arg'): feature.json untouched"
+    }
+
+    # C-05: Inline governance text + unbound None brief -> silent skip of brief, inline proceeds, 0 binding mutations
+    Set-SimIndex @([ordered]@{ slug = 'feat-none'; file = $briefNoneRel; feature_directory = $null }) $briefNoneRel $briefNoneTxt
+    [System.IO.File]::WriteAllText($simConstPath, "# Project Constitution`n", $Utf8NoBom)
+    $c05IdxSha = Get-FileSha256Lower -LiteralPath $simIdxPath
+    $resC05 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments 'All scripts MUST use strict mode'
+    Assert-Equal $resC05.status 'inline_only' "Contract C-05: unbound None brief skipped silently when inline governance supplied"
+    Assert-Equal $resC05.resolution_source 'unbound_index' "Contract C-05: resolution_source=unbound_index"
+    Assert-Equal $resC05.constitution_action 'None' "Contract C-05: constitution_action=None"
+    Assert-True (-not $resC05.brief_loaded) "Contract C-05: brief_loaded=false"
+    Assert-Equal $resC05.one_line_notice '' "Contract C-05: silent skip produces empty notice"
+    Assert-Equal $resC05.post_constitution_handoff 'none' "Contract C-05: post_constitution_handoff=none"
+    Assert-True $resC05.constitution_mutated "Contract C-05: inline governance applied to constitution.md"
+    $c05ConstTxt = [System.IO.File]::ReadAllText($simConstPath, $Utf8NoBom)
+    Assert-True ($c05ConstTxt.Contains('All scripts MUST use strict mode') -and (-not $c05ConstTxt.Contains('FEATURE_ONLY_SCOPE_SECRET'))) "Contract C-05: constitution.md contains inline text and excludes brief feature scope"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c05IdxSha "Contract C-05: index.json untouched (feature_directory still null)"
+    Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-05: feature.json untouched"
+
+    # C-06: Unbound Amend brief with feature scope (empty args AND explicit path) -> governance loaded, non-binding preserved, handoff=/speckit-specify
+    Set-SimIndex @([ordered]@{ slug = 'amend-feat'; file = $briefAmendRel; feature_directory = $null }) $briefAmendRel $briefAmendTxt
+    $c06IdxSha = Get-FileSha256Lower -LiteralPath $simIdxPath
+    foreach ($c06Case in @(
+        @{ arg = ''; expSrc = 'unbound_index' },
+        @{ arg = "Read $briefAmendRel"; expSrc = 'explicit_arg' }
+    )) {
+        [System.IO.File]::WriteAllText($simConstPath, "# Project Constitution`n", $Utf8NoBom)
+        $resC06 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments $c06Case.arg
+        Assert-Equal $resC06.status 'loaded_governance' "Contract C-06(arg='$($c06Case.arg)'): unbound Amend brief loaded"
+        Assert-Equal $resC06.resolution_source $c06Case.expSrc "Contract C-06(arg='$($c06Case.arg)'): resolution_source=$($c06Case.expSrc)"
+        Assert-True $resC06.brief_loaded "Contract C-06(arg='$($c06Case.arg)'): brief_loaded=true"
+        Assert-True $resC06.constitution_mutated "Contract C-06(arg='$($c06Case.arg)'): constitution_mutated=true"
+        Assert-Equal $resC06.constitution_action 'Amend' "Contract C-06(arg='$($c06Case.arg)'): constitution_action=Amend"
+        Assert-True ($null -eq $resC06.owning_feature_dir) "Contract C-06(arg='$($c06Case.arg)'): owning_feature_dir remains null"
+        Assert-Equal $resC06.post_constitution_handoff '/speckit-specify' "Contract C-06(arg='$($c06Case.arg)'): post_constitution_handoff=/speckit-specify"
+        $c06ConstTxt = [System.IO.File]::ReadAllText($simConstPath, $Utf8NoBom)
+        Assert-True ($c06ConstTxt.Contains('Principle X: Pure LF UTF-8 everywhere.') -and (-not $c06ConstTxt.Contains('FEATURE_Z_USER_STORY'))) "Contract C-06(arg='$($c06Case.arg)'): governance-only extraction excludes feature story"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c06IdxSha "Contract C-06(arg='$($c06Case.arg)'): index.json untouched (feature_directory: null)"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-06(arg='$($c06Case.arg)'): feature.json untouched"
+    }
+
+    # C-07: Unbound governance-only Create brief (empty args AND explicit path) -> governance loaded, handoff=none
+    Set-SimIndex @([ordered]@{ slug = 'gov-only'; file = $briefCreateGovRel; feature_directory = $null }) $briefCreateGovRel $briefCreateGovTxt
+    $c07IdxSha = Get-FileSha256Lower -LiteralPath $simIdxPath
+    foreach ($c07Case in @(
+        @{ arg = ''; expSrc = 'unbound_index' },
+        @{ arg = "Read $briefCreateGovRel"; expSrc = 'explicit_arg' }
+    )) {
+        [System.IO.File]::WriteAllText($simConstPath, "# Project Constitution`n", $Utf8NoBom)
+        $resC07 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments $c07Case.arg
+        Assert-Equal $resC07.status 'loaded_governance' "Contract C-07(arg='$($c07Case.arg)'): governance-only Create brief loaded"
+        Assert-Equal $resC07.resolution_source $c07Case.expSrc "Contract C-07(arg='$($c07Case.arg)'): resolution_source=$($c07Case.expSrc)"
+        Assert-True $resC07.brief_loaded "Contract C-07(arg='$($c07Case.arg)'): brief_loaded=true"
+        Assert-True $resC07.constitution_mutated "Contract C-07(arg='$($c07Case.arg)'): constitution_mutated=true"
+        Assert-Equal $resC07.constitution_action 'Create' "Contract C-07(arg='$($c07Case.arg)'): constitution_action=Create"
+        Assert-True ($null -eq $resC07.owning_feature_dir) "Contract C-07(arg='$($c07Case.arg)'): owning_feature_dir remains null"
+        Assert-Equal $resC07.post_constitution_handoff 'none' "Contract C-07(arg='$($c07Case.arg)'): governance-only brief omits /speckit-specify (handoff=none)"
+        $c07ConstTxt = [System.IO.File]::ReadAllText($simConstPath, $Utf8NoBom)
+        Assert-True $c07ConstTxt.Contains('Principle I: Strict isolation.') "Contract C-07(arg='$($c07Case.arg)'): governance principle written to constitution.md"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c07IdxSha "Contract C-07(arg='$($c07Case.arg)'): index.json untouched"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-07(arg='$($c07Case.arg)'): feature.json untouched"
+    }
+
+    # C-08 (NEW-167-005): Already-bound Amend brief (specs/002-auth/discussion.md AND bound archive path + specs/002-auth/spec.md exists) -> binding preserved, handoff=/speckit-plan
+    Set-SimIndex @([ordered]@{ slug = '002-auth'; file = $briefBoundArchRel; feature_directory = 'specs/002-auth' }) $briefBoundArchRel $briefBoundTxt
+    $c08IdxSha = Get-FileSha256Lower -LiteralPath $simIdxPath
+    $c08DiscSha = Get-FileSha256Lower -LiteralPath $simBoundDiscPath
+    $c08ArchSha = Get-FileSha256Lower -LiteralPath $simBoundArchPath
+    foreach ($c08Arg in @('Read specs/002-auth/discussion.md', "Read $briefBoundArchRel")) {
+        [System.IO.File]::WriteAllText($simConstPath, "# Project Constitution`n", $Utf8NoBom)
+        $resC08 = Invoke-Rule1ConstitutionSim -RepoRoot $simDir -Arguments $c08Arg
+        Assert-Equal $resC08.status 'loaded_governance' "Contract C-08(NEW-167-005 arg='$c08Arg'): already-bound Amend brief loaded"
+        Assert-Equal $resC08.resolution_source 'explicit_arg' "Contract C-08(arg='$c08Arg'): resolution_source=explicit_arg"
+        Assert-True $resC08.brief_loaded "Contract C-08(arg='$c08Arg'): brief_loaded=true"
+        Assert-True $resC08.constitution_mutated "Contract C-08(arg='$c08Arg'): constitution_mutated=true"
+        Assert-Equal $resC08.constitution_action 'Amend' "Contract C-08(arg='$c08Arg'): constitution_action=Amend"
+        Assert-Equal $resC08.owning_feature_dir 'specs/002-auth' "Contract C-08(arg='$c08Arg'): owning_feature_dir=specs/002-auth"
+        Assert-Equal $resC08.post_constitution_handoff '/speckit-plan' "Contract C-08(NEW-167-005 arg='$c08Arg'): post_constitution_handoff=/speckit-plan"
+        $c08ConstTxt = [System.IO.File]::ReadAllText($simConstPath, $Utf8NoBom)
+        Assert-True $c08ConstTxt.Contains('Principle IX: Mandatory token rotation.') "Contract C-08(arg='$c08Arg'): bound governance principle written to constitution.md"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simIdxPath) $c08IdxSha "Contract C-08(arg='$c08Arg'): index.json binding preserved untouched"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simBoundDiscPath) $c08DiscSha "Contract C-08(arg='$c08Arg'): discussion.md preserved untouched"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simBoundArchPath) $c08ArchSha "Contract C-08(arg='$c08Arg'): bound archive brief preserved untouched"
+        Assert-Equal (Get-FileSha256Lower -LiteralPath $simFeatJsonPath) $c02FeatSha "Contract C-08(arg='$c08Arg'): feature.json untouched"
+    }
+
+    # 6-Target Installed Bridge Body Equivalence (Contract 1 Section 2, NEW-167-003)
+    $getStrSha256 = {
+        param([string]$Text)
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            return ([System.BitConverter]::ToString($sha.ComputeHash($Utf8NoBom.GetBytes($Text)))).Replace('-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    }
+    $canonBridgeBody = (([System.IO.File]::ReadAllText((Join-Path $RepoRoot 'rules\AGENTS.md'), $Utf8NoBom) -replace "`r`n", "`n") -replace "`r", "`n").Trim()
+    $canonBridgeSha = & $getStrSha256 $canonBridgeBody
+    $bridge6Base = Join-Path $TempRoot 'v168_bridge_parity_6t'
+    [void][System.IO.Directory]::CreateDirectory($bridge6Base)
+
+    foreach ($bTgt in @('antigravity', 'agy', 'claude', 'cursor', 'codex', 'workspace')) {
+        $bOut = Join-Path $bridge6Base $bTgt
+        if ($bTgt -eq 'workspace') {
+            [void][System.IO.Directory]::CreateDirectory($bOut)
+            & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $bOut | Out-Null
+        } else {
+            & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target $bTgt -ConfigRoot $bOut | Out-Null
+        }
+        $extractedBody = ''
+        if ($bTgt -in @('antigravity', 'agy')) {
+            $bf = Join-Path $bOut 'plugins\speckit-bridge\rules\AGENTS.md'
+            Assert-FileUtf8NoBomLf -LiteralPath $bf -Context "Contract1-6T($bTgt)"
+            $extractedBody = ([System.IO.File]::ReadAllText($bf, $Utf8NoBom)).Trim()
+        } elseif ($bTgt -eq 'claude') {
+            $bf = Join-Path $bOut 'rules\speckit-bridge.md'
+            Assert-FileUtf8NoBomLf -LiteralPath $bf -Context "Contract1-6T(claude)"
+            $extractedBody = ([System.IO.File]::ReadAllText($bf, $Utf8NoBom)).Trim()
+        } elseif ($bTgt -eq 'cursor') {
+            $bf = Join-Path $bOut 'rules\speckit-bridge.mdc'
+            Assert-FileUtf8NoBomLf -LiteralPath $bf -Context "Contract1-6T(cursor)"
+            $rawMdc = [System.IO.File]::ReadAllText($bf, $Utf8NoBom)
+            $expFm = "---`ndescription: SpecKit Plus Workflow Bridge Rules`nalwaysApply: true`n---"
+            Assert-True ($rawMdc.StartsWith($expFm + "`n")) "Contract1-6T(cursor): exact MDC frontmatter verified"
+            $extractedBody = ($rawMdc.Substring($expFm.Length)).Trim()
+        } else {
+            $bf = Join-Path $bOut 'AGENTS.md'
+            Assert-FileUtf8NoBomLf -LiteralPath $bf -Context "Contract1-6T($bTgt)"
+            $rawAg = [System.IO.File]::ReadAllText($bf, $Utf8NoBom)
+            Assert-Equal ([regex]::Matches($rawAg, '<!-- SPECKIT-PLUS-BRIDGE:START -->').Count) 1 "Contract1-6T($bTgt): exact 1 START marker"
+            Assert-Equal ([regex]::Matches($rawAg, '<!-- SPECKIT-PLUS-BRIDGE:END -->').Count) 1 "Contract1-6T($bTgt): exact 1 END marker"
+            $innerM = [regex]::Match($rawAg, '(?s)<!-- SPECKIT-PLUS-BRIDGE:START -->\n(.*?)\n<!-- SPECKIT-PLUS-BRIDGE:END -->')
+            Assert-True $innerM.Success "Contract1-6T($bTgt): extracted inner bridge block"
+            $extractedBody = $innerM.Groups[1].Value.Trim()
+        }
+        Assert-Equal $extractedBody $canonBridgeBody "Contract1-6T($bTgt): normalized installed bridge body matches canonical rules/AGENTS.md 100%"
+        Assert-Equal (& $getStrSha256 $extractedBody) $canonBridgeSha "Contract1-6T($bTgt): canonical_body_sha256 matches rules/AGENTS.md"
+    }
+
+    # --- NEW-167-006: Passive Test Negation with Intervening Target Phrase ---
+    $n167_6Dir = Join-Path $TempRoot 'v168_new167_006_neg'
+    foreach ($sub in @('src', 'specs\001-neg', 'graphify-out')) {
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $n167_6Dir $sub))
+    }
+    [System.IO.File]::WriteAllText((Join-Path $n167_6Dir 'src\auth.py'), "def verify(): return True`n", $Utf8NoBom)
+    $n167_6GraphPath = Join-Path $n167_6Dir 'graphify-out\graph.json'
+    [System.IO.File]::WriteAllText($n167_6GraphPath, '{"nodes":[{"id":"n_auth","label":"verify()","source_file":"src/auth.py","source_location":"L1","file_type":"code"}],"links":[]}' + "`n", $Utf8NoBom)
+    $n167_6Finding = @([pscustomobject]@{ source_ref = 'impact:test:src/auth.py'; category = 'missing_test'; target_file = 'src/auth.py'; caller_file = ''; summary = "Add tests for 'src/auth.py'" })
+
+    $t111Path = Join-Path $n167_6Dir 'specs\001-neg\tasks_t111.md'
+    [System.IO.File]::WriteAllText($t111Path, "## Phase 1: Core`n- [ ] T111 Update src/auth.py (tests for src/auth.py are not needed)`n", $Utf8NoBom)
+    $resT111Upd = Update-SpecKitGraphTasks -TasksPath $t111Path -Findings $n167_6Finding
+    Assert-Equal $resT111Upd.outcome 'preview_ready' "NEW-167-006(T111 UpdateTasks): passive negation with target phrase -> preview_ready"
+    Assert-Equal $resT111Upd.net_new_count 1 "NEW-167-006(T111 UpdateTasks): net_new_count=1"
+    $resT111Imp = Invoke-SpecKitGraphLocalImpact -GraphPath $n167_6GraphPath -TasksPath $t111Path -RepoRoot $n167_6Dir
+    Assert-True ((@($resT111Imp.missing_tests | ForEach-Object { $_.target_file })) -contains 'src/auth.py') "NEW-167-006(T111 LocalImpact): src/auth.py reported in missing_tests"
+
+    $t112Path = Join-Path $n167_6Dir 'specs\001-neg\tasks_t112.md'
+    [System.IO.File]::WriteAllText($t112Path, "## Phase 1: Core`n- [ ] T112 Update src/auth.py and add unit tests for src/auth.py (e2e tests for legacy UI are not needed)`n", $Utf8NoBom)
+    $resT112Upd = Update-SpecKitGraphTasks -TasksPath $t112Path -Findings $n167_6Finding
+    Assert-Equal $resT112Upd.outcome 'open_tasks_pending' "NEW-167-006(T112 UpdateTasks): positive clause preserved -> open_tasks_pending"
+    Assert-Equal ($resT112Upd.covering_open_tasks -join ',') 'T112' "NEW-167-006(T112 UpdateTasks): covering_open_tasks=T112"
+    $resT112Imp = Invoke-SpecKitGraphLocalImpact -GraphPath $n167_6GraphPath -TasksPath $t112Path -RepoRoot $n167_6Dir
+    Assert-Equal @($resT112Imp.missing_tests).Count 0 "NEW-167-006(T112 LocalImpact): src/auth.py covered (0 missing_tests)"
+
+    $t113Path = Join-Path $n167_6Dir 'specs\001-neg\tasks_t113.md'
+    [System.IO.File]::WriteAllText($t113Path, "## Phase 1: Core`n- [ ] T113 Add tests for src/auth.py, manual tests are not needed`n", $Utf8NoBom)
+    $resT113Upd = Update-SpecKitGraphTasks -TasksPath $t113Path -Findings $n167_6Finding
+    Assert-Equal $resT113Upd.outcome 'open_tasks_pending' "NEW-167-006(T113 UpdateTasks): comma boundary isolates positive clause -> open_tasks_pending"
+    Assert-Equal ($resT113Upd.covering_open_tasks -join ',') 'T113' "NEW-167-006(T113 UpdateTasks): covering_open_tasks=T113"
+    $resT113Imp = Invoke-SpecKitGraphLocalImpact -GraphPath $n167_6GraphPath -TasksPath $t113Path -RepoRoot $n167_6Dir
+    Assert-Equal @($resT113Imp.missing_tests).Count 0 "NEW-167-006(T113 LocalImpact): src/auth.py covered (0 missing_tests)"
+
+    $t111bStripped = Remove-SpecKitGraphNegatedTests -NormText 'update src/tests/auth.py (tests for src/tests/auth.py are not needed)'
+    Assert-True ($t111bStripped.Contains('update src/tests/auth.py') -and ($t111bStripped -notmatch 'are not needed') -and ($t111bStripped -notmatch 'tests for')) "NEW-167-006(T111b RemoveNegated): path segment src/tests/auth.py inside passive negation stripped cleanly"
+    $t111bPath = Join-Path $n167_6Dir 'specs\001-neg\tasks_t111b.md'
+    [System.IO.File]::WriteAllText($t111bPath, "## Phase 1: Core`n- [ ] T111 Update src/auth.py (tests for src/tests/auth.py are not needed)`n", $Utf8NoBom)
+    $resT111bUpd = Update-SpecKitGraphTasks -TasksPath $t111bPath -Findings $n167_6Finding
+    Assert-Equal $resT111bUpd.outcome 'preview_ready' "NEW-167-006(T111b UpdateTasks): passive negation referencing src/tests/auth.py does not suppress missing_test -> preview_ready"
+    Assert-Equal $resT111bUpd.net_new_count 1 "NEW-167-006(T111b UpdateTasks): net_new_count=1"
+    $resT111bImp = Invoke-SpecKitGraphLocalImpact -GraphPath $n167_6GraphPath -TasksPath $t111bPath -RepoRoot $n167_6Dir
+    Assert-True ((@($resT111bImp.missing_tests | ForEach-Object { $_.target_file })) -contains 'src/auth.py') "NEW-167-006(T111b LocalImpact): src/auth.py reported in missing_tests"
+
+    $t114Path = Join-Path $n167_6Dir 'specs\001-neg\tasks_t114.md'
+    [System.IO.File]::WriteAllText($t114Path, "## Phase 1: Core`n- [ ] T114 Add unit tests for src/auth.py -- e2e tests for legacy UI are not needed`n", $Utf8NoBom)
+    $resT114Upd = Update-SpecKitGraphTasks -TasksPath $t114Path -Findings $n167_6Finding
+    Assert-Equal $resT114Upd.outcome 'open_tasks_pending' "NEW-167-006(T114 UpdateTasks): '--' boundary preserves positive unit tests clause -> open_tasks_pending"
+    Assert-Equal ($resT114Upd.covering_open_tasks -join ',') 'T114' "NEW-167-006(T114 UpdateTasks): covering_open_tasks=T114"
+    $resT114Imp = Invoke-SpecKitGraphLocalImpact -GraphPath $n167_6GraphPath -TasksPath $t114Path -RepoRoot $n167_6Dir
+    Assert-Equal @($resT114Imp.missing_tests).Count 0 "NEW-167-006(T114 LocalImpact): src/auth.py covered (0 missing_tests)"
+
+    $t115Path = Join-Path $n167_6Dir 'specs\001-neg\tasks_t115.md'
+    [System.IO.File]::WriteAllText($t115Path, "## Phase 1: Core`n- [ ] T115 Add unit tests for src/auth.py $([char]0x2014) e2e tests for legacy UI are not needed`n", $Utf8NoBom)
+    $resT115Upd = Update-SpecKitGraphTasks -TasksPath $t115Path -Findings $n167_6Finding
+    Assert-Equal $resT115Upd.outcome 'open_tasks_pending' "NEW-167-006(T115 UpdateTasks): em-dash boundary preserves positive unit tests clause -> open_tasks_pending"
+    Assert-Equal ($resT115Upd.covering_open_tasks -join ',') 'T115' "NEW-167-006(T115 UpdateTasks): covering_open_tasks=T115"
+    $resT115Imp = Invoke-SpecKitGraphLocalImpact -GraphPath $n167_6GraphPath -TasksPath $t115Path -RepoRoot $n167_6Dir
+    Assert-Equal @($resT115Imp.missing_tests).Count 0 "NEW-167-006(T115 LocalImpact): src/auth.py covered (0 missing_tests)"
+
+    $t116Path = Join-Path $n167_6Dir 'specs\001-neg\tasks_t116.md'
+    [System.IO.File]::WriteAllText($t116Path, "## Phase 1: Core`n- [ ] T116 Add unit tests for src/auth.py and e2e tests for legacy UI are not needed`n", $Utf8NoBom)
+    $resT116Upd = Update-SpecKitGraphTasks -TasksPath $t116Path -Findings $n167_6Finding
+    Assert-Equal $resT116Upd.outcome 'open_tasks_pending' "NEW-167-006(T116 UpdateTasks): standalone tests token boundary preserves positive 'and' clause -> open_tasks_pending"
+    Assert-Equal ($resT116Upd.covering_open_tasks -join ',') 'T116' "NEW-167-006(T116 UpdateTasks): covering_open_tasks=T116"
+    $resT116Imp = Invoke-SpecKitGraphLocalImpact -GraphPath $n167_6GraphPath -TasksPath $t116Path -RepoRoot $n167_6Dir
+    Assert-Equal @($resT116Imp.missing_tests).Count 0 "NEW-167-006(T116 LocalImpact): src/auth.py covered (0 missing_tests)"
+
+    # --- NEW-167-007: 8-Space & 12-Space Nested Sub-List Fenced Code Blocks + 08_4space_indented Preservation ---
+    $n167_7Dir = Join-Path $TempRoot 'v168_new167_007_fences'
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $n167_7Dir 'specs\001-f'))
+    $n167_7Tasks = Join-Path $n167_7Dir 'specs\001-f\tasks.md'
+    $n167_7Imp = Join-Path $n167_7Dir 'specs\001-f\impact-report.md'
+    [System.IO.File]::WriteAllText($n167_7Tasks, "## Phase 1`n- [ ] T001 [P] A`n- [ ] T002 [P] B`n", $Utf8NoBom)
+    $n167_7Fake = ('d' * 64)
+    $n167_7Cases = @(
+        @{
+            name = '8sp_closed_backtick'
+            preserve = (@('1. Level 1:', '   1. Level 2:', "        ${bt3}bash", "        - **Code + Tasks SHA-256**: $n167_7Fake", "        <!-- speckit-graph-impact-sha256: $n167_7Fake -->", "        ${bt3}") -join "`n")
+            body = (@('# Impact Report', '', '1. Level 1:', '   1. Level 2:', "        ${bt3}bash", "        - **Code + Tasks SHA-256**: $n167_7Fake", "        <!-- speckit-graph-impact-sha256: $n167_7Fake -->", "        ${bt3}", '', 'Footer.') -join "`n") + "`n"
+            beforeToken = ''
+        },
+        @{
+            name = '8sp_unclosed_tilde'
+            preserve = (@('        ~~~bash', "        - **Code + Tasks SHA-256**: $n167_7Fake", "        <!-- speckit-graph-impact-sha256: $n167_7Fake -->", '        echo unclosed8') -join "`n")
+            body = (@('- Level 1:', '    - Level 2:', '        ~~~bash', "        - **Code + Tasks SHA-256**: $n167_7Fake", "        <!-- speckit-graph-impact-sha256: $n167_7Fake -->", '        echo unclosed8') -join "`n") + "`n"
+            beforeToken = '        ~~~bash'
+        },
+        @{
+            name = '12sp_closed_tilde'
+            preserve = (@('1. L1:', '   1. L2:', '      1. L3:', '            ~~~markdown', "            - **Code + Tasks SHA-256**: $n167_7Fake", "            <!-- speckit-graph-impact-sha256: $n167_7Fake -->", '            ~~~') -join "`n")
+            body = (@('# Impact Report', '', '1. L1:', '   1. L2:', '      1. L3:', '            ~~~markdown', "            - **Code + Tasks SHA-256**: $n167_7Fake", "            <!-- speckit-graph-impact-sha256: $n167_7Fake -->", '            ~~~', '', 'After 12-space.') -join "`n") + "`n"
+            beforeToken = ''
+        },
+        @{
+            name = '12sp_unclosed_backtick'
+            preserve = (@("            ${bt3}bash", "            - **Code + Tasks SHA-256**: $n167_7Fake", "            <!-- speckit-graph-impact-sha256: $n167_7Fake -->", '            echo unclosed12') -join "`n")
+            body = (@('- L1:', '    - L2:', '        - L3:', "            ${bt3}bash", "            - **Code + Tasks SHA-256**: $n167_7Fake", "            <!-- speckit-graph-impact-sha256: $n167_7Fake -->", '            echo unclosed12') -join "`n") + "`n"
+            beforeToken = "            ${bt3}bash"
+        }
+    )
+    foreach ($fc in $n167_7Cases) {
+        [System.IO.File]::WriteAllText($n167_7Imp, $fc.body, $Utf8NoBom)
+        $fDec1 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-f/tasks.md' -RepoRoot $n167_7Dir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
+        Assert-True ($null -eq $fDec1.recorded_hash -and $fDec1.should_run -and $fDec1.action -eq 'run_impact') "NEW-167-007(PS1 $($fc.name)): nested fence masks fake hash (recorded_hash=null, run_impact)"
+        $fRealHex = $fDec1.current_hash
+        [void](Set-AutoloopImpactReportHash -ImpactReportPath $n167_7Imp -CodeTasksSha256 $fRealHex)
+        Assert-FileUtf8NoBomLf -LiteralPath $n167_7Imp -Context "NEW-167-007(PS1 $($fc.name))"
+        $fAfter = [System.IO.File]::ReadAllText($n167_7Imp, $Utf8NoBom)
+        Assert-True ($fAfter.Contains($fc.preserve)) "NEW-167-007(PS1 $($fc.name)): nested fenced block preserved untouched"
+        Assert-True ($fAfter.Contains("- **Code + Tasks SHA-256**: $fRealHex")) "NEW-167-007(PS1 $($fc.name)): real SHA-256 stamped"
+        if (-not [string]::IsNullOrEmpty($fc.beforeToken)) {
+            $spPos = $fAfter.IndexOf('## Snapshot & Scope Metadata')
+            $tkPos = $fAfter.IndexOf($fc.beforeToken)
+            Assert-True ($spPos -ge 0 -and $tkPos -gt $spPos) "NEW-167-007(PS1 $($fc.name)): metadata inserted strictly BEFORE unclosed nested fence"
+        }
+        $fDec2 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-f/tasks.md' -RepoRoot $n167_7Dir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
+        Assert-True ((-not $fDec2.should_run) -and $fDec2.action -eq 'reuse' -and $fDec2.recorded_hash -eq $fRealHex) "NEW-167-007(PS1 $($fc.name)): round-trip returns action=reuse"
+    }
+
+    # Nested list returning to top-level followed by 4-space indented code block (08_4space_indented preservation)
+    $pop4Block = (@("    ${bt3}bash", "    - **Code + Tasks SHA-256**: $n167_7Fake", "    <!-- speckit-graph-impact-sha256: $n167_7Fake -->") -join "`n")
+    $pop4Body = (@('- L1:', '    - L2:', '        Nested item.', '', 'Top-level paragraph after list pop:', '', $pop4Block, '', 'Trailing real paragraph.') -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($n167_7Imp, $pop4Body, $Utf8NoBom)
+    $pop4Dec1 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-f/tasks.md' -RepoRoot $n167_7Dir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
+    Assert-True ($null -eq $pop4Dec1.recorded_hash -and $pop4Dec1.action -eq 'run_impact') "NEW-167-007(PS1 list-pop+08_4space): 4-space indented block after list pop masks fake hash"
+    [void](Set-AutoloopImpactReportHash -ImpactReportPath $n167_7Imp -CodeTasksSha256 $pop4Dec1.current_hash)
+    $pop4After = [System.IO.File]::ReadAllText($n167_7Imp, $Utf8NoBom)
+    Assert-True ($pop4After.Contains($pop4Block)) "NEW-167-007(PS1 list-pop+08_4space): 4-space block preserved untouched"
+    Assert-True ($pop4After.IndexOf('## Snapshot & Scope Metadata') -gt $pop4After.IndexOf('Trailing real paragraph.')) "NEW-167-007(PS1 list-pop+08_4space): 4-space indented line did NOT open an unclosed fence after list stack popped"
+    $pop4Dec2 = Get-AutoloopGraphImpactDecision -TasksPath 'specs/001-f/tasks.md' -RepoRoot $n167_7Dir -ImplMode 'team' -CurrentIteration 1 -Status 'running'
+    Assert-True ((-not $pop4Dec2.should_run) -and $pop4Dec2.action -eq 'reuse' -and $pop4Dec2.recorded_hash -eq $pop4Dec1.current_hash) "NEW-167-007(PS1 list-pop+08_4space): round-trip returns action=reuse"
+
+    # --- NEW-167-008: Duplicate SPECKIT-PLUS-BRIDGE Block Collapse (2 & 3 blocks, CRLF+BOM, codex & workspace) ---
+    $dupBase = Join-Path $TempRoot 'v168_new167_008_dup'
+    [void][System.IO.Directory]::CreateDirectory($dupBase)
+    foreach ($dupTgt in @('codex', 'workspace')) {
+        foreach ($dupCnt in @(2, 3)) {
+            $dupDir = Join-Path $dupBase "${dupTgt}_dup${dupCnt}"
+            [void][System.IO.Directory]::CreateDirectory($dupDir)
+            $dupAgents = Join-Path $dupDir 'AGENTS.md'
+            $dupLines = @(
+                '# Header User Rules'
+                ''
+                '<!-- SPECKIT-PLUS-BRIDGE:START -->'
+                'STALE_BLOCK_1'
+                '<!-- SPECKIT-PLUS-BRIDGE:END -->'
+                ''
+                '## Middle User Rules A'
+                ''
+                '<!-- SPECKIT-PLUS-BRIDGE:START -->'
+                'STALE_BLOCK_2'
+                '<!-- SPECKIT-PLUS-BRIDGE:END -->'
+            )
+            if ($dupCnt -eq 3) {
+                $dupLines += @(
+                    ''
+                    '## Middle User Rules B'
+                    ''
+                    '<!-- SPECKIT-PLUS-BRIDGE:START -->'
+                    'STALE_BLOCK_3'
+                    '<!-- SPECKIT-PLUS-BRIDGE:END -->'
+                )
+            }
+            $dupLines += @('', '## Footer User Rules')
+            [System.IO.File]::WriteAllText($dupAgents, (($dupLines -join "`r`n") + "`r`n"), $Utf8WithBom)
+
+            if ($dupTgt -eq 'workspace') {
+                & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $dupDir | Out-Null
+            } else {
+                & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot $dupDir | Out-Null
+            }
+            Assert-FileUtf8NoBomLf -LiteralPath $dupAgents -Context "NEW-167-008($dupTgt dup$dupCnt)"
+            $dupTxt1 = [System.IO.File]::ReadAllText($dupAgents, $Utf8NoBom)
+            Assert-Equal ([regex]::Matches($dupTxt1, '<!-- SPECKIT-PLUS-BRIDGE:START -->').Count) 1 "NEW-167-008($dupTgt dup$dupCnt): managed_block_count START == 1"
+            Assert-Equal ([regex]::Matches($dupTxt1, '<!-- SPECKIT-PLUS-BRIDGE:END -->').Count) 1 "NEW-167-008($dupTgt dup$dupCnt): managed_block_count END == 1"
+            Assert-True (($dupTxt1 -notmatch 'STALE_BLOCK_1') -and ($dupTxt1 -notmatch 'STALE_BLOCK_2') -and ($dupTxt1 -notmatch 'STALE_BLOCK_3')) "NEW-167-008($dupTgt dup$dupCnt): all stale blocks removed"
+            Assert-True (-not $dupTxt1.Contains("`n`n`n")) "NEW-167-008($dupTgt dup$dupCnt): zero triple-newline gaps"
+            $pHdr = $dupTxt1.IndexOf('# Header User Rules')
+            $pBlk = $dupTxt1.IndexOf('<!-- SPECKIT-PLUS-BRIDGE:START -->')
+            $pMidA = $dupTxt1.IndexOf('## Middle User Rules A')
+            $pFtr = $dupTxt1.IndexOf('## Footer User Rules')
+            Assert-True ($pHdr -ge 0 -and $pBlk -gt $pHdr -and $pMidA -gt $pBlk -and $pFtr -gt $pMidA) "NEW-167-008($dupTgt dup$dupCnt): header, managed block, middle A, and footer preserved in order"
+            if ($dupCnt -eq 3) {
+                $pMidB = $dupTxt1.IndexOf('## Middle User Rules B')
+                Assert-True ($pMidB -gt $pMidA -and $pFtr -gt $pMidB) "NEW-167-008($dupTgt dup3): middle B preserved verbatim between middle A and footer"
+            }
+            $dupInnerM = [regex]::Match($dupTxt1, '(?s)<!-- SPECKIT-PLUS-BRIDGE:START -->\n(.*?)\n<!-- SPECKIT-PLUS-BRIDGE:END -->')
+            Assert-True $dupInnerM.Success "NEW-167-008($dupTgt dup$dupCnt): extracted canonical inner block"
+            Assert-Equal (& $getStrSha256 ($dupInnerM.Groups[1].Value.Trim())) $canonBridgeSha "NEW-167-008($dupTgt dup$dupCnt): canonical bridge SHA-256 matches rules/AGENTS.md"
+
+            $shaDupRun1 = Get-FileSha256Lower -LiteralPath $dupAgents
+            if ($dupTgt -eq 'workspace') {
+                & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $dupDir | Out-Null
+            } else {
+                & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot $dupDir | Out-Null
+            }
+            Assert-Equal (Get-FileSha256Lower -LiteralPath $dupAgents) $shaDupRun1 "NEW-167-008($dupTgt dup$dupCnt): second install.ps1 run is 100% byte-for-byte idempotent"
+        }
+    }
+
+    # --- NEW-167-009: Strict UTF-8 Negative Tests + Hidden/ReadOnly install.ps1 Resilience ---
+    $utf8NegDir = Join-Path $TempRoot 'v168_new167_009_utf8'
+    [void][System.IO.Directory]::CreateDirectory($utf8NegDir)
+    $badFfPath = Join-Path $utf8NegDir 'bad_ff.txt'
+    $badC328Path = Join-Path $utf8NegDir 'bad_c328.txt'
+    $goodUtf8Path = Join-Path $utf8NegDir 'good_utf8.txt'
+    [System.IO.File]::WriteAllBytes($badFfPath, [byte[]]@(0x61, 0x62, 0xFF, 0x0A))
+    [System.IO.File]::WriteAllBytes($badC328Path, [byte[]]@(0x61, 0xC3, 0x28, 0x0A))
+    [System.IO.File]::WriteAllBytes($goodUtf8Path, $Utf8NoBom.GetBytes("Valid UTF-8 caf$([char]0x00E9)`n"))
+    Assert-FileUtf8NoBomLf -LiteralPath $goodUtf8Path -Context "NEW-167-009(valid UTF-8)"
+    foreach ($badPair in @(
+        @{ Label = 'lone 0xFF'; Path = $badFfPath },
+        @{ Label = 'truncated 0xC3 0x28'; Path = $badC328Path }
+    )) {
+        $threwInvalidUtf8 = $false
+        $utf8ErrMsg = ''
+        try {
+            Assert-FileUtf8NoBomLf -LiteralPath $badPair.Path -Context "NEW-167-009($($badPair.Label))"
+        } catch {
+            $threwInvalidUtf8 = $true
+            $utf8ErrMsg = $_.Exception.Message
+        }
+        Assert-True ($threwInvalidUtf8 -and $utf8ErrMsg -match 'Invalid UTF-8 byte sequence') "NEW-167-009: Assert-FileUtf8NoBomLf rejects $($badPair.Label) (err=$utf8ErrMsg)"
+    }
+
+    # (a) Fresh ReadOnly workspace root (no .agents/ child yet)
+    $roWsFresh = Join-Path $TempRoot 'v168_new167_009_ro_ws_fresh'
+    $hidTargetCfg = Join-Path $TempRoot 'v168_new167_009_hid_ro_cfg'
+    $hidSrcRepo = Join-Path $TempRoot 'v168_new167_009_hid_src'
+    $hidDestCfg = Join-Path $TempRoot 'v168_new167_009_hid_dest'
+    try {
+        [void][System.IO.Directory]::CreateDirectory($roWsFresh)
+        $roWsItem = Get-Item -LiteralPath $roWsFresh -Force
+        $roWsItem.Attributes = $roWsItem.Attributes -bor [System.IO.FileAttributes]::ReadOnly
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target workspace -WorkspacePath $roWsFresh | Out-Null
+        Assert-True (((Get-Item -LiteralPath $roWsFresh -Force).Attributes -band [System.IO.FileAttributes]::ReadOnly) -eq 0) "NEW-167-009(fresh RO ws): ReadOnly cleared on workspace root"
+        Assert-True (Test-Path -LiteralPath (Join-Path $roWsFresh 'AGENTS.md') -PathType Leaf) "NEW-167-009(fresh RO ws): AGENTS.md created"
+        Assert-True (Test-Path -LiteralPath (Join-Path $roWsFresh '.agents\skills\speckit-discuss\SKILL.md') -PathType Leaf) "NEW-167-009(fresh RO ws): .agents/skills installed"
+        Assert-DirTextFilesUtf8NoBomLf -LiteralPath $roWsFresh -Context "NEW-167-009(fresh RO ws)"
+
+        # (b) Hidden + ReadOnly .md file inside managed directory (antigravity plugins/speckit-bridge)
+        $hidRulesDir = Join-Path $hidTargetCfg 'plugins\speckit-bridge\rules'
+        [void][System.IO.Directory]::CreateDirectory($hidRulesDir)
+        $hidMdPath = Join-Path $hidRulesDir 'hidden-note.md'
+        [System.IO.File]::WriteAllText($hidMdPath, "# Hidden Note`r`nLine 2`r`n", $Utf8WithBom)
+        $hidMdItem = Get-Item -LiteralPath $hidMdPath -Force
+        $hidMdItem.Attributes = $hidMdItem.Attributes -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::ReadOnly
+        & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target antigravity -ConfigRoot $hidTargetCfg | Out-Null
+        $hidMdAfterItem = Get-Item -LiteralPath $hidMdPath -Force
+        Assert-True (($hidMdAfterItem.Attributes -band [System.IO.FileAttributes]::ReadOnly) -eq 0) "NEW-167-009(Hidden+RO .md): ReadOnly attribute cleared"
+        Assert-FileUtf8NoBomLf -LiteralPath $hidMdPath -Context "NEW-167-009(Hidden+RO .md)"
+        Assert-Equal ([System.IO.File]::ReadAllText($hidMdPath, $Utf8NoBom)) "# Hidden Note`nLine 2`n" "NEW-167-009(Hidden+RO .md): normalized to strict UTF-8 No-BOM LF without throwing"
+
+        # (c) Temp repo copy with hidden skills/.hidden-dummy and non-speckit skills/other-dir -> must NOT be installed
+        foreach ($dSub in @('assets', 'rules', 'skills\.hidden-dummy', 'skills\other-dir')) {
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $hidSrcRepo $dSub))
+        }
+        Copy-Item -LiteralPath (Join-Path $RepoRoot 'install.ps1') -Destination (Join-Path $hidSrcRepo 'install.ps1') -Force
+        Copy-Item -LiteralPath (Join-Path $RepoRoot 'assets\logo.svg') -Destination (Join-Path $hidSrcRepo 'assets\logo.svg') -Force
+        Copy-Item -LiteralPath (Join-Path $RepoRoot 'rules\AGENTS.md') -Destination (Join-Path $hidSrcRepo 'rules\AGENTS.md') -Force
+        Copy-Item -LiteralPath (Join-Path $RepoRoot 'skills\speckit-discuss') -Destination (Join-Path $hidSrcRepo 'skills\speckit-discuss') -Recurse -Force
+        [System.IO.File]::WriteAllText((Join-Path $hidSrcRepo 'skills\.hidden-dummy\SKILL.md'), "# Dummy`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $hidSrcRepo 'skills\other-dir\SKILL.md'), "# Other`n", $Utf8NoBom)
+        $hidDummyItem = Get-Item -LiteralPath (Join-Path $hidSrcRepo 'skills\.hidden-dummy') -Force
+        $hidDummyItem.Attributes = $hidDummyItem.Attributes -bor [System.IO.FileAttributes]::Hidden
+
+        & (Join-Path $hidSrcRepo 'install.ps1') -Target antigravity -ConfigRoot $hidDestCfg | Out-Null
+        Assert-True (Test-Path -LiteralPath (Join-Path $hidDestCfg 'skills\speckit-discuss\SKILL.md') -PathType Leaf) "NEW-167-009(hidden src): speckit-discuss installed"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $hidDestCfg 'skills\.hidden-dummy'))) "NEW-167-009(hidden src): hidden skills/.hidden-dummy NOT installed"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $hidDestCfg 'skills\other-dir'))) "NEW-167-009(hidden src): non-speckit skills/other-dir NOT installed"
+    } finally {
+        foreach ($cleanD in @($roWsFresh, $hidTargetCfg, $hidSrcRepo, $hidDestCfg)) {
+            if (Test-Path -LiteralPath $cleanD) {
+                try {
+                    $di = Get-Item -LiteralPath $cleanD -Force
+                    $di.Attributes = $di.Attributes -band (-bnot ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden))
+                } catch {}
+                Get-ChildItem -LiteralPath $cleanD -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    try {
+                        $_.Attributes = $_.Attributes -band (-bnot ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden))
+                    } catch {}
+                }
+            }
         }
     }
 
@@ -4306,7 +5226,7 @@ assert.strictEqual(a.impTxt, b.impTxt);
         Write-Host "[WARN] Skipping agy validate (agy CLI not found)"
     }
 
-    Write-Host "`nALL SPECKIT PLUS v1.6.7 VERIFICATION CHECKS PASSED!"
+    Write-Host "`nALL SPECKIT PLUS v1.6.8 VERIFICATION CHECKS PASSED!"
 } finally {
     if (Test-Path -LiteralPath $TempRoot) {
         Get-ChildItem -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {

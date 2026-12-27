@@ -178,6 +178,7 @@ if [[ -d "${GRAPH_DEST_DIR}" ]]; then
   HAD_EXISTING_GRAPH=true
 fi
 
+[[ "${TARGET}" == "workspace" && -d "${WORKSPACE_PATH}" ]] && chmod u+w "${WORKSPACE_PATH}" 2>/dev/null || true
 [ -d "${BASE_DIR}" ] && chmod u+w "${BASE_DIR}" 2>/dev/null || true
 SKILLS_PARENT="$(dirname "${SKILLS_DIR}")"
 [ -d "${SKILLS_PARENT}" ] && chmod u+w "${SKILLS_PARENT}" 2>/dev/null || true
@@ -216,7 +217,7 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.7",
+  "version": "1.6.8",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -284,9 +285,14 @@ start, end = "<!-- SPECKIT-PLUS-BRIDGE:START -->", "<!-- SPECKIT-PLUS-BRIDGE:END
 block = f"{start}\n{bridge}\n{end}\n"
 if target.exists():
     existing = target.read_text(encoding="utf-8-sig").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\r?\n?", re.S)
+    pat = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"[ \t]*\r?\n?", re.S)
     if pat.search(existing):
-        updated = pat.sub(lambda _: block, existing)
+        occ = [0]
+        def _replace(_):
+            occ[0] += 1
+            return block if occ[0] == 1 else ""
+        updated = pat.sub(_replace, existing)
+        updated = re.sub(r"\n{3,}", "\n\n", updated).rstrip("\n") + "\n"
     elif not existing.strip():
         updated = block
     else:
@@ -316,10 +322,12 @@ let updated;
 if (fs.existsSync(targetPath)) {
   const existing = norm(fs.readFileSync(targetPath, "utf8"));
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pat = new RegExp(`${esc(start)}[\\s\\S]*?${esc(end)}\\r?\\n?`, "g");
+  const pat = new RegExp(`${esc(start)}[\\s\\S]*?${esc(end)}[ \\t]*\\r?\\n?`, "g");
   if (pat.test(existing)) {
     pat.lastIndex = 0;
-    updated = existing.replace(pat, () => block);
+    let occ = 0;
+    updated = existing.replace(pat, () => (++occ === 1 ? block : ""));
+    updated = norm(updated).replace(/\n{3,}/g, "\n\n").replace(/\n+$/, "") + "\n";
   } else if (existing.trim() === "") {
     updated = block;
   } else {
@@ -371,4 +379,4 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   fi
 fi
 
-echo "SpecKit Plus v1.6.7 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.8 installation complete for target '${TARGET}'!"

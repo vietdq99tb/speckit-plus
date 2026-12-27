@@ -1,4 +1,4 @@
-# SpecKit Graph Protocol Reference (`v1.6.7`)
+# SpecKit Graph Protocol Reference (`v1.6.8`)
 
 Protocol schemas, Hosted Graphify MCP parameter contracts, Local `graphify-out/graph.json` AST normalization rules, deterministic cross-OS PowerShell (`5.1` + `7.7+`) and Bash (`python3` -> `python` -> `node`) helper implementations, and output artifact templates for `/speckit-graph`.
 
@@ -626,7 +626,7 @@ function Resolve-SpecKitGraphMode {
         $txt = Read-SpecKitGraphTextUtf8 -LiteralPath $tasksFull
         $openCount = 0
         $doneCount = 0
-        foreach ($line in ($txt -split "`r?`n")) {
+        foreach ($line in ($txt.Replace("`r`n", "`n").Replace("`r", "`n") -split "`n")) {
             if ($line -match '^\s*-\s*\[\s*\]\s+') { $openCount++ }
             elseif ($line -match '^\s*-\s*\[[xX]\]\s+') { $doneCount++ }
         }
@@ -970,7 +970,7 @@ function Remove-SpecKitGraphNegatedTests {
     $s = [regex]::Replace($NormText, '\bspecs/[^\s`]+|\bspec\.md\b', '')
     $s = [regex]::Replace($s, '(?i)\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting|avoid|avoiding)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b', '')
     $s = [regex]::Replace($s, '(?i)\b(?:(?:do|does|did|will|would|should|must|can)\s+not|cannot|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)''?t)\s+(?:(?:(?:be\s+)?(?:adding|writing|including|running|creating|implementing|authoring|building|covering)|(?:add|write|include|run|create|implement|author|build|cover))\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b', '')
-    $s = [regex]::Replace($s, '(?i)\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:are|were|is|was)n''?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)''?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b', '')
+    $s = [regex]::Replace($s, '(?i)\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:for|on|in|of|covering|around)(?:\s+(?:(?!--|\u2014|(?<![a-z0-9_./-])(?:tests?|testing)\b(?![./_-]))[^\s,;()\r\n])+)+?\s+)?(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:are|were|is|was)n''?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)''?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered|planned)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b', '')
     return $s
 }
 
@@ -1017,13 +1017,17 @@ function Test-SpecKitGraphOpenTaskCoversMissingTest {
     $sLow = if (-not [string]::IsNullOrWhiteSpace($SourceRef)) { $SourceRef.Replace('\', '/').ToLowerInvariant() } else { "impact:test:$tLow" }
     if (-not [string]::IsNullOrEmpty($sLow) -and $NormLine.Replace('\', '/').ToLowerInvariant().Contains($sLow)) { return $true }
 
-    $ntClean = Remove-SpecKitGraphNegatedTests -NormText $NormLine
+    $cleanedClauses = New-Object System.Collections.Generic.List[string]
+    foreach ($rawClause in ([regex]::Split($NormLine, ';|\s+(?:\u2014|--)\s+'))) {
+        $cleanedClauses.Add((Remove-SpecKitGraphNegatedTests -NormText $rawClause))
+    }
+    $ntClean = ($cleanedClauses.ToArray() -join '; ')
     $tEsc = [regex]::Escape($tLow)
     $testIntentRe = '(?i)\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b'
     $actionVerbRe = '(?i)(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust|patch|configure|document|build|extend|add|create|introduce|clean|format|lint|optimize|move|split|merge|wrap|unwrap|hook|integrate|connect|enable|disable|bump|upgrade|downgrade|revert|restore|handle|support|allow|enforce|restrict|guard|log)(?![a-z0-9_./-])'
     $seqClauseRe = '(?i)(?:,\s*|\s+)\b(?:then|also)\s+(?!(?:for|in|on|of|to|with|the|both|all)\b)[a-z]{3,}\b(?![./_-])'
     $tPattern = "(?i)(?<![a-z0-9_./-])$tEsc(?![a-z0-9_./-])"
-    foreach ($clause in ([regex]::Split($ntClean, ';|\s+(?:\u2014|--)\s+'))) {
+    foreach ($clause in $cleanedClauses) {
         $intentMatches = [regex]::Matches($clause, $testIntentRe)
         if ($intentMatches.Count -eq 0) { continue }
         $tMatches = [regex]::Matches($clause, $tPattern)
@@ -1463,7 +1467,7 @@ function Invoke-SpecKitGraphLocalImpact {
         if ([System.IO.File]::Exists($tasksFull)) {
             $tasksText = Read-SpecKitGraphTextUtf8 -LiteralPath $tasksFull
             $currentPhase = 'Phase 1 (Unphased)'
-            foreach ($line in ($tasksText -split "`r?`n")) {
+            foreach ($line in ($tasksText.Replace("`r`n", "`n").Replace("`r", "`n") -split "`n")) {
                 if ($line -match '^(?i)##+\s+Phase\b.*') {
                     $currentPhase = ($line -replace '^#+\s*', '').Trim()
                     continue
@@ -1516,6 +1520,7 @@ function Invoke-SpecKitGraphLocalImpact {
         $planFull = Resolve-SpecKitGraphRepoOrCwdPath -PathArg $PlanPath -RepoFull $repoFull
         if ([System.IO.File]::Exists($planFull)) {
             $planText = Read-SpecKitGraphTextUtf8 -LiteralPath $planFull
+            $planText = $planText.Replace("`r`n", "`n").Replace("`r", "`n")
             foreach ($pf in @(Get-SpecKitGraphExtractedPaths -Text $planText -GraphCodeFiles $graphCodeFiles -RepoFull $repoFull)) {
                 if ($graphCodeFiles.Contains($pf)) { [void]$targetSet.Add($pf) }
             }
@@ -1825,7 +1830,7 @@ function Update-SpecKitGraphTasks {
     }
 
     $rawText = Read-SpecKitGraphTextUtf8 -LiteralPath $tasksFull
-    $lines = @($rawText -split "`r?`n")
+    $lines = @($rawText.Replace("`r`n", "`n").Replace("`r", "`n") -split "`n")
 
     $maxPhase = 0
     $maxTaskNum = 0
@@ -4133,7 +4138,7 @@ def strip_negated_tests(norm_text):
     s = re.sub(r"\bspecs/[^\s`]+|\bspec\.md\b", "", norm_text)
     s = re.sub(r"\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting|avoid|avoiding)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\b(?:(?:do|does|did|will|would|should|must|can)\s+not|cannot|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)'?t)\s+(?:(?:(?:be\s+)?(?:adding|writing|including|running|creating|implementing|authoring|building|covering)|(?:add|write|include|run|create|implement|author|build|cover))\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:are|were|is|was)n'?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)'?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:for|on|in|of|covering|around)(?:\s+(?:(?!--|\u2014|(?<![a-z0-9_./-])(?:tests?|testing)\b(?![./_-]))[^\s,;()\r\n])+)+?\s+)?(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:are|were|is|was)n'?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)'?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered|planned)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b", "", s, flags=re.IGNORECASE)
     return s
 
 def test_file_matches_target(test_path, target_path):
@@ -4163,7 +4168,8 @@ def open_task_covers_missing_test(norm_line, source_ref, target_file):
     s_low = source_ref.replace("\\", "/").lower() if (source_ref and source_ref.strip()) else f"impact:test:{t_low}"
     if s_low and s_low in norm_line.replace("\\", "/").lower():
         return True
-    nt_clean = strip_negated_tests(norm_line)
+    cleaned_clauses = [strip_negated_tests(c) for c in re.split(r";|\s+(?:\u2014|--)\s+", norm_line)]
+    nt_clean = "; ".join(cleaned_clauses)
     t_esc = re.escape(t_low)
     test_intent_re = re.compile(
         r"\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b",
@@ -4182,7 +4188,7 @@ def open_task_covers_missing_test(norm_line, source_ref, target_file):
     def is_foreign_path(ap):
         return ap != t_low and ((not is_test_file(ap)) or (not test_file_matches_target(ap, t_low)))
 
-    for clause in re.split(r";|\s+(?:\u2014|--)\s+", nt_clean):
+    for clause in cleaned_clauses:
         intent_matches = list(test_intent_re.finditer(clause))
         if not intent_matches:
             continue
@@ -4523,7 +4529,7 @@ def cmd_local_impact(graph_fs, graph_disp, tasks_fs, plan_fs, targets_raw, repo_
     if plan_fs and plan_fs.strip():
         plan_full = resolve_repo_or_cwd_path(plan_fs, repo_full)
         if os.path.isfile(plan_full):
-            for pf in extract_paths(read_utf8(plan_full), graph_code_files, repo_full):
+            for pf in extract_paths(read_utf8(plan_full).replace("\r\n", "\n").replace("\r", "\n"), graph_code_files, repo_full):
                 if pf in graph_code_files:
                     target_set.add(pf)
     target_arr = sorted(target_set)
@@ -6201,7 +6207,7 @@ function cmdResolveMode(featFs, explicitMode) {
   if (!isDir(featFs)) { console.log("scout"); return 0; }
   const tasksP = path.join(featFs, "tasks.md");
   if (isFile(tasksP)) {
-    const lines = readUtf8(tasksP).split(/\r?\n/);
+    const lines = readUtf8(tasksP).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
     let openC = 0, doneC = 0;
     for (const ln of lines) {
       if (/^\s*-\s*\[\s*\]\s+/.test(ln)) openC++;
@@ -6426,7 +6432,7 @@ function stripNegatedTests(normText) {
   let s = normText.replace(/\bspecs\/[^\s`]+|\bspec\.md\b/g, "");
   s = s.replace(/\b(?:no|without|skip|skipping|defer|deferred|missing|lacks?|exclude|excluding|omit|omitting|avoid|avoiding)\s+(?:adding\s+|writing\s+|running\s+|creating\s+|including\s+|implementing\s+|authoring\s+|building\s+)?(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)\b/gi, "");
   s = s.replace(/\b(?:(?:do|does|did|will|would|should|must|can)\s+not|cannot|(?:don|doesn|didn|won|wouldn|shouldn|mustn|can)'?t)\s+(?:(?:(?:be\s+)?(?:adding|writing|including|running|creating|implementing|authoring|building|covering)|(?:add|write|include|run|create|implement|author|build|cover))\s+(?:any\s+)?(?:new\s+|additional\s+|extra\s+)?(?:[a-z0-9_-]+\s+)?(?:tests?|testing)|test)\b/gi, "");
-  s = s.replace(/\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:are|were|is|was)n'?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)'?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b/gi, "");
+  s = s.replace(/\b(?:(?:unit|integration|e2e|automated|regression|smoke|manual|functional|acceptance|api|ui|system|end-to-end|new|additional|extra)\s+)?(?:tests?|testing)\s+(?:(?:for|on|in|of|covering|around)(?:\s+(?:(?!--|\u2014|(?<![a-z0-9_./-])(?:tests?|testing)\b(?![./_-]))[^\s,;()\r\n])+)+?\s+)?(?:(?:are|were|is|was)\s+not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:are|were|is|was)n'?t\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:(?:will|would|should|must|can)\s+not|cannot|(?:won|wouldn|shouldn|mustn|can)'?t)\s+be\s+(?:added|written|included|implemented|created|run|needed|required|covered|planned)|not\s+(?:to\s+be\s+)?(?:added|written|included|implemented|created|run|needed|required|covered|planned)|(?:(?:are|were|is|was)\s+)?(?:excluded|omitted|skipped|deferred|pending|tbd)|(?:to\s+be|will\s+be)\s+(?:added|written|included|implemented|created|covered)\s+(?:later|separately|subsequently|in\s+(?:a\s+)?follow[- ]?up))\b/gi, "");
   return s;
 }
 
@@ -6454,14 +6460,15 @@ function openTaskCoversMissingTest(normLine, sourceRef, targetFile) {
   if (!tLow) return false;
   const sLow = (sourceRef && sourceRef.trim()) ? sourceRef.replace(/\\/g, "/").toLowerCase() : `impact:test:${tLow}`;
   if (sLow && normLine.replace(/\\/g, "/").toLowerCase().includes(sLow)) return true;
-  const ntClean = stripNegatedTests(normLine);
+  const cleanedClauses = normLine.split(/;|\s+(?:\u2014|--)\s+/).map((c) => stripNegatedTests(c));
+  const ntClean = cleanedClauses.join("; ");
   const tEsc = escRe(tLow);
   const testIntentRe = /\b(?:tests?|testing|__tests__|unit\s+tests?|integration\s+tests?|e2e\s+tests?|pytest|jest|vitest|pester)\b|\bspec\/|\btest_[a-z0-9_]+|[a-z0-9_]+_test\b|\.(?:test|spec|tests)\b|_spec\b|\bverify[-_][a-z0-9_]+\.(?:ps1|sh|py)\b/gi;
   const actionVerbRe = /(?<![a-z0-9_./-])(?:refactor|edit|update|modify|change|fix|implement|touch|wire|migrate|replace|remove|delete|rename|expose|export|adjust|patch|configure|document|build|extend|add|create|introduce|clean|format|lint|optimize|move|split|merge|wrap|unwrap|hook|integrate|connect|enable|disable|bump|upgrade|downgrade|revert|restore|handle|support|allow|enforce|restrict|guard|log)(?![a-z0-9_./-])/i;
   const seqClauseRe = /(?:,\s*|\s+)\b(?:then|also)\s+(?!(?:for|in|on|of|to|with|the|both|all)\b)[a-z]{3,}\b(?![./_-])/i;
   const tRe = new RegExp(`(?<![a-z0-9_./-])${tEsc}(?![a-z0-9_./-])`, "gi");
   const isForeignPath = (ap) => ap !== tLow && (!isTestFile(ap) || !testFileMatchesTarget(ap, tLow));
-  for (const clause of ntClean.split(/;|\s+(?:\u2014|--)\s+/)) {
+  for (const clause of cleanedClauses) {
     const intentMatches = Array.from(clause.matchAll(testIntentRe));
     if (!intentMatches.length) continue;
     const tMatches = Array.from(clause.matchAll(tRe));
@@ -6771,7 +6778,7 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
     tasksFull = resolveRepoOrCwdPath(tasksFs, repoFull);
     if (isFile(tasksFull)) {
       let curPhase = "Phase 1 (Unphased)";
-      for (const ln of readUtf8(tasksFull).split(/\r?\n/)) {
+      for (const ln of readUtf8(tasksFull).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")) {
         if (/^##+\s+Phase\b/i.test(ln)) { curPhase = ln.replace(/^#+\s*/, "").trim(); continue; }
         const cm = ln.match(/^\s*-\s*\[([ xX])\]\s+(.*)$/);
         if (cm) {
@@ -6805,7 +6812,7 @@ function cmdLocalImpact(graphFs, graphDisp, tasksFs, planFs, targetsRaw, repoFs,
   if (planFs && planFs.trim()) {
     const planFull = resolveRepoOrCwdPath(planFs, repoFull);
     if (isFile(planFull)) {
-      for (const pf of extractPaths(readUtf8(planFull), graphCodeFiles, repoFull)) {
+      for (const pf of extractPaths(readUtf8(planFull).replace(/\r\n/g, "\n").replace(/\r/g, "\n"), graphCodeFiles, repoFull)) {
         if (graphCodeFiles.has(pf)) targetSet.add(pf);
       }
     }
@@ -6961,7 +6968,7 @@ function cmdApplyTasks(tasksFs, tasksDisp, findingsJson, applyFlag) {
 
   let maxPhase = 0, maxTnum = 0;
   const openTasks = [];
-  for (const ln of rawText.split(/\r?\n/)) {
+  for (const ln of rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")) {
     const pm = ln.match(/^##+\s+Phase\s+(\d+)\b/i);
     if (pm) maxPhase = Math.max(maxPhase, parseInt(pm[1], 10));
     const tRe = /\bT(\d+)\b/g;
@@ -8180,7 +8187,7 @@ speckit_graph_hooks() {
 
 ---
 
-## E. Project-Level Hooks Schema & Helper Contract (`v1.6.7`)
+## E. Project-Level Hooks Schema & Helper Contract (`v1.6.8`)
 
 ### E.1 Canonical Spec Kit `v1.5.1` `.specify/extensions.yml` Entries
 

@@ -16,6 +16,11 @@ else
   echo "ERROR: python3 or python is required to run verify_bash.sh" >&2
   exit 1
 fi
+PY_EXE="$(command -v "$PY_BIN")"
+HAS_NODE=0
+if command -v node >/dev/null 2>&1; then
+  HAS_NODE=1
+fi
 
 IS_WIN_PY=0
 if command -v cygpath >/dev/null 2>&1 && "$PY_BIN" -c 'import sys; sys.exit(0 if sys.platform=="win32" else 1)' 2>/dev/null; then
@@ -604,10 +609,7 @@ PY
 )
 
 echo "[Bash] Testing Node.js JSON runtime fallback (_speckit_json_runtime -> node)..."
-if ! command -v node >/dev/null 2>&1; then
-  echo "ASSERT FAILED: node is required to verify the Node.js JSON runtime fallback" >&2
-  exit 1
-fi
+if [ "$HAS_NODE" -eq 1 ]; then
 NODE_RT_DIR="${TMP_BASE}/node_rt"
 mkdir -p "${NODE_RT_DIR}/nongit/specs/001" "${NODE_RT_DIR}/nongit/src" "${NODE_RT_DIR}/git/src" "${NODE_RT_DIR}/git/specs/001"
 (
@@ -624,35 +626,35 @@ mkdir -p "${NODE_RT_DIR}/nongit/specs/001" "${NODE_RT_DIR}/nongit/src" "${NODE_R
   state_nng="${NODE_RT_DIR}/nongit/.specify/.team-implement-state.json"
   state_nng_js="$(host_path "$state_nng")"
   trace_nng="$(capture_verified_trace "" "specs/001/tasks.md")"
-  node - "$state_nng_js" "$trace_nng" <<'JS'
-const fs = require("fs");
-const [sp, traceStr] = process.argv.slice(2);
-const tr = JSON.parse(traceStr);
-const st = {
-  version: "1.3.2",
-  feature_dir: "specs/001",
-  tasks_file: "specs/001/tasks.md",
-  isolation_mode: "inherit",
-  updated_at: "2026-11-29T04:00:00Z",
-  waves: [{
-    wave_id: "wave-1",
-    task_ids: ["T001"],
-    base_sha: null,
-    integrated_sha: null,
-    status: "verified",
-    worker_branches: [],
-    worker_commits: {},
-    integrated_workers: [],
-    wave_files: tr.wave_files,
-    verified_head_sha: tr.verified_head_sha,
-    verified_fingerprint: tr.verified_fingerprint,
-    verified_uncommitted: tr.verified_uncommitted,
-    fix_round: 0,
-    updated_at: "2026-11-29T04:00:00Z"
-  }]
-};
-fs.writeFileSync(sp, JSON.stringify(st, null, 2) + "\n", "utf8");
-JS
+  "$PY_EXE" - "$state_nng_js" "$trace_nng" <<'PY'
+import json, pathlib, sys
+sp, trace_str = sys.argv[1:]
+tr = json.loads(trace_str)
+st = {
+    "version": "1.3.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "inherit",
+    "updated_at": "2026-11-29T04:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001"],
+        "base_sha": None,
+        "integrated_sha": None,
+        "status": "verified",
+        "worker_branches": [],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "wave_files": tr["wave_files"],
+        "verified_head_sha": tr["verified_head_sha"],
+        "verified_fingerprint": tr["verified_fingerprint"],
+        "verified_uncommitted": tr["verified_uncommitted"],
+        "fix_round": 0,
+        "updated_at": "2026-11-29T04:00:00Z",
+    }],
+}
+pathlib.Path(sp).write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8", newline="\n")
+PY
   res_nng="$(resolve_verified_resume "$state_nng" "wave-1" "specs/001/tasks.md")"
   printf '%s\n' "$res_nng" | grep -q '"valid":true'
   printf 'print("ng_mutated")\n' > src/app.py
@@ -660,7 +662,7 @@ JS
     echo "ASSERT FAILED: expected node fallback GIT|NONE to downgrade on file edit" >&2
     exit 1
   fi
-  st_nng_after="$(node -e 'const fs=require("fs"); const w=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).waves[0]; console.log(w.status, String(w.verified_fingerprint));' "$state_nng_js" | tr -d '\r')"
+  st_nng_after="$("$PY_EXE" -c 'import json,sys; w=json.load(open(sys.argv[1], encoding="utf-8"))["waves"][0]; print(w["status"], "null" if w["verified_fingerprint"] is None else w["verified_fingerprint"])' "$state_nng_js" | tr -d '\r')"
   assert_eq "$st_nng_after" "integrated null" "node fallback GIT|NONE edit downgrades to integrated"
 
   # Node fallback R2 + R1 on Git repo
@@ -685,47 +687,47 @@ JS
   mkdir -p .specify
   state_ngit="${NODE_RT_DIR}/git/.specify/.team-implement-state.json"
   state_ngit_js="$(host_path "$state_ngit")"
-  node - "$state_ngit_js" "$base_n" <<'JS'
-const fs = require("fs");
-const [sp, baseSha] = process.argv.slice(2);
-const st = {
-  version: "1.3.2",
-  feature_dir: "specs/001",
-  tasks_file: "specs/001/tasks.md",
-  isolation_mode: "branch",
-  updated_at: "2026-11-29T04:00:00Z",
-  waves: [{
-    wave_id: "wave-1",
-    task_ids: ["T001"],
-    base_sha: baseSha,
-    integrated_sha: null,
-    status: "dispatched",
-    worker_branches: ["speckit/wave-1-w1"],
-    worker_commits: {},
-    integrated_workers: [],
-    fix_round: 0,
-    updated_at: "2026-11-29T04:00:00Z"
-  }]
-};
-fs.writeFileSync(sp, JSON.stringify(st, null, 2) + "\n", "utf8");
-JS
+  "$PY_EXE" - "$state_ngit_js" "$base_n" <<'PY'
+import json, pathlib, sys
+sp, base_sha = sys.argv[1:]
+st = {
+    "version": "1.3.2",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "branch",
+    "updated_at": "2026-11-29T04:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001"],
+        "base_sha": base_sha,
+        "integrated_sha": None,
+        "status": "dispatched",
+        "worker_branches": ["speckit/wave-1-w1"],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "fix_round": 0,
+        "updated_at": "2026-11-29T04:00:00Z",
+    }],
+}
+pathlib.Path(sp).write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8", newline="\n")
+PY
   integrate_wave_workers "$state_ngit" "wave-1"
   int_n="$(git rev-parse HEAD)"
   trace_ngit="$(capture_verified_trace "$base_n" "specs/001/tasks.md" "src/a.txt")"
-  node - "$state_ngit_js" "$int_n" "$trace_ngit" <<'JS'
-const fs = require("fs");
-const [sp, intSha, traceStr] = process.argv.slice(2);
-const st = JSON.parse(fs.readFileSync(sp, "utf8"));
-const tr = JSON.parse(traceStr);
-const w = st.waves[0];
-w.status = "verified";
-w.integrated_sha = intSha;
-w.wave_files = tr.wave_files;
-w.verified_head_sha = tr.verified_head_sha;
-w.verified_fingerprint = tr.verified_fingerprint;
-w.verified_uncommitted = tr.verified_uncommitted;
-fs.writeFileSync(sp, JSON.stringify(st, null, 2) + "\n", "utf8");
-JS
+  "$PY_EXE" - "$state_ngit_js" "$int_n" "$trace_ngit" <<'PY'
+import json, pathlib, sys
+sp, int_sha, trace_str = sys.argv[1:]
+st = json.loads(pathlib.Path(sp).read_text(encoding="utf-8"))
+tr = json.loads(trace_str)
+w = st["waves"][0]
+w["status"] = "verified"
+w["integrated_sha"] = int_sha
+w["wave_files"] = tr["wave_files"]
+w["verified_head_sha"] = tr["verified_head_sha"]
+w["verified_fingerprint"] = tr["verified_fingerprint"]
+w["verified_uncommitted"] = tr["verified_uncommitted"]
+pathlib.Path(sp).write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8", newline="\n")
+PY
   res_ngit="$(resolve_verified_resume "$state_ngit" "wave-1" "specs/001/tasks.md")"
   printf '%s\n' "$res_ngit" | grep -q '"valid":true'
   git reset --hard "$base_n" >/dev/null
@@ -733,9 +735,12 @@ JS
     echo "ASSERT FAILED: expected node fallback git reset to fail" >&2
     exit 1
   fi
-  st_ngit_after="$(node -e 'const fs=require("fs"); const w=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).waves[0]; console.log(w.status, w.integrated_workers.length, String(w.integrated_sha));' "$state_ngit_js" | tr -d '\r')"
+  st_ngit_after="$("$PY_EXE" -c 'import json,sys; w=json.load(open(sys.argv[1], encoding="utf-8"))["waves"][0]; print(w["status"], len(w["integrated_workers"]), "null" if w["integrated_sha"] is None else w["integrated_sha"])' "$state_ngit_js" | tr -d '\r')"
   assert_eq "$st_ngit_after" "dispatched 0 null" "node fallback integrates idempotently and cleans integrated_workers on git reset downgrade"
 )
+else
+  echo "[INFO] node not on PATH; skipping Node.js JSON runtime fallback sub-suite."
+fi
 
 echo "[Bash] Testing v1.3.2 R1+R3: Guarded abort, set -e inside if, and conflict state preservation..."
 V132_R1_GIT="${TMP_BASE}/v132_r1_git"
@@ -1175,7 +1180,7 @@ mkdir -p "${WT_BIN_GIT}/assets"
 import json, sys
 sp, base_sha = sys.argv[1:]
 st = {
-    "version": "1.6.7",
+    "version": "1.6.8",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "branch",
@@ -1223,7 +1228,7 @@ PY
 import json, sys
 sp, base_sha = sys.argv[1:]
 st = {
-    "version": "1.6.7",
+    "version": "1.6.8",
     "feature_dir": "specs/001",
     "tasks_file": "specs/001/tasks.md",
     "isolation_mode": "branch",
@@ -1267,7 +1272,7 @@ run_autoloop_bash_suite() {
     cd "$git_d"
     local ws1 ws2 ws3 fp1 fp2 fp3
     ws1="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
-    fp1="$(node -e 'const o=JSON.parse(process.argv[1]); console.log([o.open_task_ids.join(","),o.checked_task_ids.join(","),o.max_task_num,o.max_phase_num,o.code_fingerprint].join("|"));' "$ws1" | tr -d '\r')"
+    fp1="$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print("|".join([",".join(o["open_task_ids"]),",".join(o["checked_task_ids"]),str(o["max_task_num"]),str(o["max_phase_num"]),o["code_fingerprint"]]))' "$ws1" | tr -d '\r')"
     printf '%s\n' "$fp1" | grep -q '^T002,T003|T001|3|2|'
     local hash1="${fp1##*|}"
 
@@ -1275,14 +1280,14 @@ run_autoloop_bash_suite() {
     printf '%s\n' '- [ ] Reopen' > specs/001/checklists/ux.md
     printf '{"k":1}\n' > .specify/.autoloop-state.json
     ws2="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
-    fp2="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$ws2" | tr -d '\r')"
+    fp2="$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["code_fingerprint"])' "$ws2" | tr -d '\r')"
     assert_eq "$fp2" "$hash1" "${label}(Git): tasks.md and .autoloop-state.json do not change code_fingerprint"
-    tsha_diff="$(node -e 'const a=JSON.parse(process.argv[1]), b=JSON.parse(process.argv[2]); console.log((a.tasks_sha256!==b.tasks_sha256)+"|"+(a.checklists_sha256!==b.checklists_sha256));' "$ws1" "$ws2" | tr -d '\r')"
+    tsha_diff="$("$PY_EXE" -c 'import json,sys; a=json.loads(sys.argv[1]); b=json.loads(sys.argv[2]); print(str(a["tasks_sha256"]!=b["tasks_sha256"]).lower()+"|"+str(a["checklists_sha256"]!=b["checklists_sha256"]).lower())' "$ws1" "$ws2" | tr -d '\r')"
     assert_eq "$tsha_diff" "true|true" "${label}(Git): tasks_sha256 and checklists_sha256 detect edits to tasks.md and checklists"
 
     printf 'def f(): return 99\n' > src/app.py
     ws3="$(autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
-    fp3="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$ws3" | tr -d '\r')"
+    fp3="$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["code_fingerprint"])' "$ws3" | tr -d '\r')"
     if [ "$fp3" = "$hash1" ]; then
       echo "ASSERT FAILED: ${label}(Git): editing src/app.py did not change code_fingerprint" >&2
       exit 1
@@ -1291,15 +1296,15 @@ run_autoloop_bash_suite() {
     # Non-Git check
     local nws1 nws2 nws3 nh1 nh2 nh3
     nws1="$(autoloop_workspace_status "specs/001/tasks.md" "$ng_d")"
-    nh1="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$nws1" | tr -d '\r')"
+    nh1="$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["code_fingerprint"])' "$nws1" | tr -d '\r')"
     printf '{"a":1}\n' > "${ng_d}/.specify/.autoloop-state.json"
     printf '## Phase 1\n- [X] T001 Done\n' > "${ng_d}/specs/001/tasks.md"
     nws2="$(autoloop_workspace_status "specs/001/tasks.md" "$ng_d")"
-    nh2="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$nws2" | tr -d '\r')"
+    nh2="$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["code_fingerprint"])' "$nws2" | tr -d '\r')"
     assert_eq "$nh2" "$nh1" "${label}(Non-Git): tasks.md and .autoloop-state.json ignored in code_fingerprint"
     printf 'x = 42\n' > "${ng_d}/src/app.py"
     nws3="$(autoloop_workspace_status "specs/001/tasks.md" "$ng_d")"
-    nh3="$(node -e 'console.log(JSON.parse(process.argv[1]).code_fingerprint);' "$nws3" | tr -d '\r')"
+    nh3="$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["code_fingerprint"])' "$nws3" | tr -d '\r')"
     if [ "$nh3" = "$nh1" ]; then
       echo "ASSERT FAILED: ${label}(Non-Git): editing src/app.py did not change code_fingerprint" >&2
       exit 1
@@ -1376,7 +1381,7 @@ run_autoloop_bash_suite() {
     grep -q "MAX_ITERATIONS_ALREADY_REACHED" "$max_err" || { echo "ASSERT FAILED: ${label}(AUD-033): missing MAX_ITERATIONS_ALREADY_REACHED" >&2; cat "$max_err" >&2; exit 1; }
     local resumed_json
     resumed_json="$(autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 4)"
-    assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).current_iteration);' "$resumed_json" | tr -d '\r')" "3" "${label}: resume from max_iterations_reached advances to 3"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["current_iteration"])' "$resumed_json" | tr -d '\r')" "3" "${label}: resume from max_iterations_reached advances to 3"
     # AUD-024: ACTIVE_OTHER_FEATURE blocks switching while active
     local other_err="${base}/other_feat_err.txt"
     if autoloop_init_state "$st_cb4" "specs/999-other" "specs/999-other/tasks.md" "single" 4 >/dev/null 2>"$other_err"; then
@@ -1386,7 +1391,7 @@ run_autoloop_bash_suite() {
     grep -q "ACTIVE_OTHER_FEATURE" "$other_err" || { echo "ASSERT FAILED: ${label}(AUD-024): missing ACTIVE_OTHER_FEATURE" >&2; cat "$other_err" >&2; exit 1; }
     local reset_json
     reset_json="$(autoloop_init_state "$st_cb4" "specs/006" "specs/006/tasks.md" "single" 2 --reset)"
-    assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).current_iteration);' "$reset_json" | tr -d '\r')" "1" "${label}(AUD-033): --reset resets current_iteration to 1"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["current_iteration"])' "$reset_json" | tr -d '\r')" "1" "${label}(AUD-033): --reset resets current_iteration to 1"
 
     # AUD-018: MaxIterations > 20, 0, and non-ASCII digit '²' rejected with INVALID_MAX_ITERATIONS
     local st_b="${base}/st_bounds.json"
@@ -1407,12 +1412,12 @@ run_autoloop_bash_suite() {
     assert_eq "$(autoloop_step_state "$st_aw" "converged" '["T001"]' '[]' '[]' "fp1" "fpClean" '[]')" "confirm_required" "${label}(AUD-019): enters awaiting_confirmation"
     local aw_keep aw_fp aw_open
     aw_keep="$(autoloop_init_state "$st_aw" "specs/008" "specs/008/tasks.md" "single" 5 --code-fingerprint "fpClean" --open-count 0)"
-    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.status+"|"+o.consecutive_clean_audits+"|"+o.confirmed_code_fingerprint);' "$aw_keep" | tr -d '\r')" "awaiting_confirmation|1|fpClean" "${label}(AUD-019): unchanged fp + open_count=0 preserves awaiting_confirmation"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print("|".join([str(o["status"]),str(o["consecutive_clean_audits"]),str(o["confirmed_code_fingerprint"])]))' "$aw_keep" | tr -d '\r')" "awaiting_confirmation|1|fpClean" "${label}(AUD-019): unchanged fp + open_count=0 preserves awaiting_confirmation"
     aw_fp="$(autoloop_init_state "$st_aw" "specs/008" "specs/008/tasks.md" "single" 5 --code-fingerprint "fpChanged" --open-count 0)"
-    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.status+"|"+o.consecutive_clean_audits+"|"+String(o.confirmed_code_fingerprint));' "$aw_fp" | tr -d '\r')" "running|0|null" "${label}(AUD-019): external code_fingerprint change resets awaiting_confirmation -> running"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); cf="null" if o["confirmed_code_fingerprint"] is None else str(o["confirmed_code_fingerprint"]); print("|".join([str(o["status"]),str(o["consecutive_clean_audits"]),cf]))' "$aw_fp" | tr -d '\r')" "running|0|null" "${label}(AUD-019): external code_fingerprint change resets awaiting_confirmation -> running"
     assert_eq "$(autoloop_step_state "$st_aw" "converged" '[]' '[]' '[]' "fpChanged" "fpClean2" '[]')" "confirm_required" "${label}(AUD-019): re-enters awaiting_confirmation"
     aw_open="$(autoloop_init_state "$st_aw" "specs/008" "specs/008/tasks.md" "single" 5 --code-fingerprint "fpClean2" --open-count 1)"
-    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.status+"|"+o.consecutive_clean_audits+"|"+String(o.confirmed_code_fingerprint));' "$aw_open" | tr -d '\r')" "running|0|null" "${label}(AUD-019): open_count > 0 resets awaiting_confirmation -> running"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); cf="null" if o["confirmed_code_fingerprint"] is None else str(o["confirmed_code_fingerprint"]); print("|".join([str(o["status"]),str(o["consecutive_clean_audits"]),cf]))' "$aw_open" | tr -d '\r')" "running|0|null" "${label}(AUD-019): open_count > 0 resets awaiting_confirmation -> running"
 
     # AUD-023/AUD-029: Unicode path & non-ASCII JSON round-trip check
     local vi_slug
@@ -1420,21 +1425,21 @@ run_autoloop_bash_suite() {
     local st_uni="${base}/st_uni.json"
     local uni_json
     uni_json="$(autoloop_init_state "$st_uni" "specs/009-${vi_slug}" "specs/009-${vi_slug}/tasks.md" "single" 3 --fast)"
-    node -e 'const a=require("assert"), o=JSON.parse(process.argv[1]); a.strictEqual(o.feature_dir, "specs/009-"+process.argv[2]); a.strictEqual(o.tasks_file, "specs/009-"+process.argv[2]+"/tasks.md");' "$uni_json" "$vi_slug"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["feature_dir"]=="specs/009-"+sys.argv[2]; assert o["tasks_file"]=="specs/009-"+sys.argv[2]+"/tasks.md"' "$uni_json" "$vi_slug"
 
-    # v1.6.7 R2: --graph state, graph exclusions, $GRAPHIFY_OUT safety, Non-Git pruning, cache decision & hash stamping
+    # v1.6.8 R2: --graph state, graph exclusions, $GRAPHIFY_OUT safety, Non-Git pruning, cache decision & hash stamping
     local st_gr="${base}/st_graph.json"
     local st_gr_json
     st_gr_json="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5 --graph)"
-    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.version+"|"+o.graph_enabled);' "$st_gr_json" | tr -d '\r')" "1.6.7|true" "${label}(R2): --graph sets version=1.6.7 and graph_enabled=true"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_gr_json" | tr -d '\r')" "1.6.8|true" "${label}(R2): --graph sets version=1.6.8 and graph_enabled=true"
     assert_eq "$(autoloop_step_state "$st_gr" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-1|k1"]')" "continue" "${label}(R2): step continues with graph_enabled"
     local st_gr_res
     st_gr_res="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5)"
-    assert_eq "$(node -e 'console.log(JSON.parse(process.argv[1]).graph_enabled);' "$st_gr_res" | tr -d '\r')" "true" "${label}(R2): resume without --graph preserves graph_enabled=true"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; print(str(json.loads(sys.argv[1])["graph_enabled"]).lower())' "$st_gr_res" | tr -d '\r')" "true" "${label}(R2): resume without --graph preserves graph_enabled=true"
     local st_nogr="${base}/st_nograph.json"
     local st_nogr_json
     st_nogr_json="$(autoloop_init_state "$st_nogr" "specs/001" "specs/001/tasks.md" "single" 5)"
-    assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.version+"|"+o.graph_enabled);' "$st_nogr_json" | tr -d '\r')" "1.6.7|false" "${label}(R2): default sets version=1.6.7 and graph_enabled=false"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_nogr_json" | tr -d '\r')" "1.6.8|false" "${label}(R2): default sets version=1.6.8 and graph_enabled=false"
 
     # Git exclusions + impact_report_sha256 + code_tasks_sha256 + GRAPHIFY_OUT guard
     mkdir -p "${git_d}/graphify-out" "${git_d}/custom_graph" "${git_d}/.specify/discussions"
@@ -1446,11 +1451,11 @@ run_autoloop_bash_suite() {
     printf '{"v":1}\n' > "${git_d}/graphify-out/graph.json"
     printf '{"c":1}\n' > "${git_d}/custom_graph/sub.json"
     g_after_ws="$(GRAPHIFY_OUT="custom_graph" autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
-    node -e 'const a=require("assert"),b=JSON.parse(process.argv[1]),c=JSON.parse(process.argv[2]); a.strictEqual(b.impact_report_sha256,"MISSING"); a.strictEqual(c.code_fingerprint,b.code_fingerprint); a.strictEqual(c.code_tasks_sha256,b.code_tasks_sha256); a.ok(/^[0-9a-f]{64}$/.test(c.impact_report_sha256));' "$g_base_ws" "$g_after_ws"
+    "$PY_EXE" -c 'import json,re,sys; b=json.loads(sys.argv[1]); c=json.loads(sys.argv[2]); assert b["impact_report_sha256"]=="MISSING"; assert c["code_fingerprint"]==b["code_fingerprint"]; assert c["code_tasks_sha256"]==b["code_tasks_sha256"]; assert re.fullmatch(r"[0-9a-f]{64}", c["impact_report_sha256"])' "$g_base_ws" "$g_after_ws"
     rm -rf "${git_d}/custom_graph"
     printf '# Impact v2\n' > "${git_d}/specs/001/impact-report.md"
     g_edit_ws="$(GRAPHIFY_OUT=".." autoloop_workspace_status "specs/001/tasks.md" "$git_d")"
-    node -e 'const a=require("assert"),b=JSON.parse(process.argv[1]),c=JSON.parse(process.argv[2]),d=JSON.parse(process.argv[3]); a.strictEqual(d.code_fingerprint,b.code_fingerprint); a.strictEqual(d.code_tasks_sha256,b.code_tasks_sha256); a.notStrictEqual(d.impact_report_sha256,c.impact_report_sha256); a.notStrictEqual(d.code_fingerprint,"EMPTY");' "$g_base_ws" "$g_after_ws" "$g_edit_ws"
+    "$PY_EXE" -c 'import json,sys; b=json.loads(sys.argv[1]); c=json.loads(sys.argv[2]); d=json.loads(sys.argv[3]); assert d["code_fingerprint"]==b["code_fingerprint"]; assert d["code_tasks_sha256"]==b["code_tasks_sha256"]; assert d["impact_report_sha256"]!=c["impact_report_sha256"]; assert d["code_fingerprint"]!="EMPTY"' "$g_base_ws" "$g_after_ws" "$g_edit_ws"
 
     # Non-Git directory pruning & cache decision + stamp
     mkdir -p "${ng_d}/graphify-out/deep"
@@ -1459,58 +1464,58 @@ run_autoloop_bash_suite() {
     rm -f "${ng_d}/specs/001/impact-report.md"
     local ng_d1 ng_h1 ng_d2 ng_d3 ng_d4 ng_l2s ng_l2t
     ng_d1="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "single" 1 "running")"
-    ng_h1="$(node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,true); a.strictEqual(o.action,"run_impact"); console.log(o.current_hash);' "$ng_d1" | tr -d '\r')"
+    ng_h1="$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is True; assert o["action"]=="run_impact"; print(o["current_hash"])' "$ng_d1" | tr -d '\r')"
     printf '# Change Impact Report (001)\n\n## Snapshot & Scope Metadata\n\n- **Target Files**: src/app.py\n' > "${ng_d}/specs/001/impact-report.md"
     autoloop_stamp_impact_hash "${ng_d}/specs/001/impact-report.md" "$ng_h1" >/dev/null
     ng_d2="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "single" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,false); a.strictEqual(o.action,"reuse"); a.strictEqual(o.recorded_hash,o.current_hash);' "$ng_d2"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is False; assert o["action"]=="reuse"; assert o["recorded_hash"]==o["current_hash"]' "$ng_d2"
 
     # 1-byte code edit invalidates cache; re-stamp & fallback stamp
     printf 'x = 43\n' > "${ng_d}/src/app.py"
     ng_d3="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "single" 1 "running")"
-    ng_h2="$(node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,true); a.strictEqual(o.action,"run_impact"); console.log(o.current_hash);' "$ng_d3" | tr -d '\r')"
+    ng_h2="$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is True; assert o["action"]=="run_impact"; print(o["current_hash"])' "$ng_d3" | tr -d '\r')"
     printf '# Minimal Report\n\nBody.\n' > "${ng_d}/specs/001/impact-report.md"
     autoloop_stamp_impact_hash "${ng_d}/specs/001/impact-report.md" "$ng_h2" >/dev/null
     ng_d4="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "single" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,false); a.strictEqual(o.action,"reuse");' "$ng_d4"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is False; assert o["action"]=="reuse"' "$ng_d4"
 
     # 1-byte tasks.md edit invalidates cache
     printf '## Phase 1\n- [ ] T001 [P] A\n- [ ] T002 [P] B\n- [ ] T003 [P] C!\n' > "${ng_d}/specs/001/tasks.md"
     local ng_d5
     ng_d5="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "single" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,true); a.strictEqual(o.action,"run_impact");' "$ng_d5"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is True; assert o["action"]=="run_impact"' "$ng_d5"
 
     # Loop 2+ gating & awaiting_confirmation
     ng_l2s="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "single" 2 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,false); a.strictEqual(o.action,"skip_loop2_gate");' "$ng_l2s"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is False; assert o["action"]=="skip_loop2_gate"' "$ng_l2s"
     ng_l2t="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "team" 2 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,true); a.strictEqual(o.action,"run_impact");' "$ng_l2t"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is True; assert o["action"]=="run_impact"' "$ng_l2t"
     local ng_conf
     ng_conf="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "team" 2 "awaiting_confirmation")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,false); a.strictEqual(o.action,"skip_confirmation");' "$ng_conf"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is False; assert o["action"]=="skip_confirmation"' "$ng_conf"
     printf '## Phase 1\n- [ ] T001 [P] One\n- [ ] T002 Two\n' > "${ng_d}/specs/001/tasks.md"
     local ng_1p
     ng_1p="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "team" 2 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,false); a.strictEqual(o.action,"skip_loop2_gate");' "$ng_1p"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is False; assert o["action"]=="skip_loop2_gate"' "$ng_1p"
     printf '## Phase 1\n- [X] T001 Done\n' > "${ng_d}/specs/001/tasks.md"
     local ng_done
     ng_done="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.should_run,false); a.strictEqual(o.action,"skip_no_open_tasks");' "$ng_done"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["should_run"] is False; assert o["action"]=="skip_no_open_tasks"' "$ng_done"
 
     # NEW-001: HTML comment-only hash reuse & stale HTML comment stripping (Python & Node)
     printf '## Phase 1\n- [ ] T001 [P] A\n- [ ] T002 [P] B\n' > "${ng_d}/specs/001/tasks.md"
     local n1_ws n1_cur_h n1_html_d n1_old_h n1_new_h n1_imp_host
     n1_ws="$(autoloop_workspace_status "specs/001/tasks.md" "$ng_d")"
-    n1_cur_h="$(node -e 'console.log(JSON.parse(process.argv[1]).code_tasks_sha256);' "$n1_ws" | tr -d '\r')"
+    n1_cur_h="$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["code_tasks_sha256"])' "$n1_ws" | tr -d '\r')"
     printf '# Impact Report\n\n<!-- speckit-graph-impact-sha256: %s -->\n' "$n1_cur_h" > "${ng_d}/specs/001/impact-report.md"
     n1_html_d="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$ng_d" "single" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2]; a.strictEqual(o.should_run,false,"NEW-001 HTML comment reuse"); a.strictEqual(o.action,"reuse"); a.strictEqual(o.recorded_hash,h);' "$n1_html_d" "$n1_cur_h"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; assert o["should_run"] is False, "NEW-001 HTML comment reuse"; assert o["action"]=="reuse"; assert o["recorded_hash"]==h' "$n1_html_d" "$n1_cur_h"
     n1_old_h="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     n1_new_h="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     printf '# Impact Report\n<!-- speckit-graph-impact-sha256: %s -->\nBody line <!-- speckit-graph-impact-sha256: %s -->\n' "$n1_old_h" "$n1_old_h" > "${ng_d}/specs/001/impact-report.md"
     autoloop_stamp_impact_hash "${ng_d}/specs/001/impact-report.md" "$n1_new_h" >/dev/null
     n1_imp_host="$(host_path "${ng_d}/specs/001/impact-report.md")"
-    node -e 'const a=require("assert"),fs=require("fs"),t=fs.readFileSync(process.argv[1],"utf8"); a.ok(!t.includes("speckit-graph-impact-sha256"),"NEW-001 stale HTML comment stripped"); a.ok(!t.includes(process.argv[2]),"NEW-001 old hex stripped"); a.ok(t.includes("- **Code + Tasks SHA-256**: "+process.argv[3]),"NEW-001 new hash stamped");' "$n1_imp_host" "$n1_old_h" "$n1_new_h"
+    "$PY_EXE" -c 'import pathlib,sys; t=pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"); assert "speckit-graph-impact-sha256" not in t, "NEW-001 stale HTML comment stripped"; assert sys.argv[2] not in t, "NEW-001 old hex stripped"; assert ("- **Code + Tasks SHA-256**: "+sys.argv[3]) in t, "NEW-001 new hash stamped"' "$n1_imp_host" "$n1_old_h" "$n1_new_h"
 
     # NEW-163-002: Fenced code block comment/hash ignored & preserved verbatim; stamp outside fence
     local f163_dir f163_fake f163_imp f163_imp_host f163_d1 f163_real f163_d2
@@ -1521,22 +1526,21 @@ run_autoloop_bash_suite() {
     f163_imp="${f163_dir}/specs/001-f/impact-report.md"
     printf '```bash\n# shell comment heading\n- **Code + Tasks SHA-256**: %s\n<!-- speckit-graph-impact-sha256: %s -->\necho hello\n```\n\nBody text without H1.\n' "$f163_fake" "$f163_fake" > "$f163_imp"
     f163_d1="$(autoloop_graph_impact_decision "specs/001-f/tasks.md" "$f163_dir" "team" 1 "running")"
-    f163_real="$(node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.recorded_hash,null,process.argv[2]+" recorded_hash must be null"); a.strictEqual(o.should_run,true,process.argv[2]+" should_run must be true"); a.strictEqual(o.action,"run_impact",process.argv[2]+" action must be run_impact"); console.log(o.current_hash);' "$f163_d1" "${label}(NEW-163-002)" | tr -d '\r')"
+    f163_real="$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert o["recorded_hash"] is None, tag+" recorded_hash must be null"; assert o["should_run"] is True, tag+" should_run must be true"; assert o["action"]=="run_impact", tag+" action must be run_impact"; print(o["current_hash"])' "$f163_d1" "${label}(NEW-163-002)" | tr -d '\r')"
     autoloop_stamp_impact_hash "$f163_imp" "$f163_real" >/dev/null
     f163_imp_host="$(host_path "$f163_imp")"
-    node - "$f163_imp_host" "$f163_fake" "$f163_real" "${label}(NEW-163-002)" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [p, fake, real, tag] = process.argv.slice(2);
-const fence = "```bash\n# shell comment heading\n- **Code + Tasks SHA-256**: " + fake + "\n<!-- speckit-graph-impact-sha256: " + fake + " -->\necho hello\n```";
-const t = fs.readFileSync(p, "utf8");
-assert.ok(t.startsWith(fence + "\n"), tag + ": fenced block must stay verbatim untouched");
-assert.ok(t.includes("\n## Snapshot & Scope Metadata\n"), tag + ": Snapshot & Scope Metadata heading must be appended");
-assert.ok(t.includes("- **Code + Tasks SHA-256**: " + real), tag + ": real hash must be stamped");
-assert.ok(t.indexOf("## Snapshot & Scope Metadata") > t.indexOf("echo hello"), tag + ": metadata section must be strictly outside fence");
-JS
+    "$PY_EXE" - "$f163_imp_host" "$f163_fake" "$f163_real" "${label}(NEW-163-002)" <<'PY'
+import pathlib, sys
+p, fake, real, tag = sys.argv[1:]
+fence = f"```bash\n# shell comment heading\n- **Code + Tasks SHA-256**: {fake}\n<!-- speckit-graph-impact-sha256: {fake} -->\necho hello\n```"
+t = pathlib.Path(p).read_text(encoding="utf-8")
+assert t.startswith(fence + "\n"), tag + ": fenced block must stay verbatim untouched"
+assert "\n## Snapshot & Scope Metadata\n" in t, tag + ": Snapshot & Scope Metadata heading must be appended"
+assert f"- **Code + Tasks SHA-256**: {real}" in t, tag + ": real hash must be stamped"
+assert t.index("## Snapshot & Scope Metadata") > t.index("echo hello"), tag + ": metadata section must be strictly outside fence"
+PY
     f163_d2="$(autoloop_graph_impact_decision "specs/001-f/tasks.md" "$f163_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2]; a.strictEqual(o.should_run,false,process.argv[3]+" reuse should_run=false"); a.strictEqual(o.action,"reuse",process.argv[3]+" reuse action=reuse"); a.strictEqual(o.recorded_hash,h,process.argv[3]+" reuse recorded_hash==real_hex");' "$f163_d2" "$f163_real" "${label}(NEW-163-002)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["should_run"] is False, tag+" reuse should_run=false"; assert o["action"]=="reuse", tag+" reuse action=reuse"; assert o["recorded_hash"]==h, tag+" reuse recorded_hash==real_hex"' "$f163_d2" "$f163_real" "${label}(NEW-163-002)"
 
     # NEW-164-003: Markdown fence/indented/inline-backtick edge cases (Python & Node)
     local f164_dir f164_fake f164_imp f164_imp_host f164_case f164_d1 f164_real f164_d2
@@ -1547,211 +1551,347 @@ JS
     f164_imp="${f164_dir}/specs/001-m/impact-report.md"
     f164_imp_host="$(host_path "$f164_imp")"
     for f164_case in 01_tilde_fence 02_four_backtick_fence 06_unclosed_fence 08_4space_indented 09_4space_comment_nofence 10_inline_backtick_comment; do
-      node - "$f164_imp_host" "$f164_case" "$f164_fake" <<'JS'
-const fs = require("fs");
-const [p, name, fake] = process.argv.slice(2);
-const bodies = {
-  "01_tilde_fence": [
-    "~~~bash",
-    "# tilde heading",
-    "- **Code + Tasks SHA-256**: " + fake,
-    "<!-- speckit-graph-impact-sha256: " + fake + " -->",
-    "echo tilde",
-    "~~~",
-    "",
-    "Body after tilde fence."
-  ].join("\n") + "\n",
-  "02_four_backtick_fence": [
-    "````markdown",
-    "```bash",
-    "- **Code + Tasks SHA-256**: " + fake,
-    "<!-- speckit-graph-impact-sha256: " + fake + " -->",
-    "```",
-    "````",
-    "",
-    "Body after 4-backtick fence."
-  ].join("\n") + "\n",
-  "06_unclosed_fence": [
-    "```bash",
-    "- **Code + Tasks SHA-256**: " + fake,
-    "<!-- speckit-graph-impact-sha256: " + fake + " -->",
-    "echo unclosed"
-  ].join("\n") + "\n",
-  "08_4space_indented": [
-    "Example indented block:",
-    "",
-    "    ```bash",
-    "    - **Code + Tasks SHA-256**: " + fake,
-    "    <!-- speckit-graph-impact-sha256: " + fake + " -->",
-    "    ```",
-    "",
-    "Trailing text."
-  ].join("\n") + "\n",
-  "09_4space_comment_nofence": [
-    "Example indented comment without fence:",
-    "",
-    "    - **Code + Tasks SHA-256**: " + fake,
-    "    <!-- speckit-graph-impact-sha256: " + fake + " -->",
-    "",
-    "Trailing text."
-  ].join("\n") + "\n",
-  "10_inline_backtick_comment": [
-    "# Impact Report",
-    "",
-    "Example: `<!-- speckit-graph-impact-sha256: " + fake + " -->` inline"
-  ].join("\n") + "\n"
-};
-fs.writeFileSync(p, bodies[name], "utf8");
-JS
-      f164_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-      f164_real="$(node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.recorded_hash,null,process.argv[2]+" recorded_hash=null"); a.strictEqual(o.should_run,true,process.argv[2]+" should_run=true"); a.strictEqual(o.action,"run_impact",process.argv[2]+" action=run_impact"); console.log(o.current_hash);' "$f164_d1" "${label}(NEW-164-003 ${f164_case})" | tr -d '\r')"
-      autoloop_stamp_impact_hash "$f164_imp" "$f164_real" >/dev/null
-      node - "$f164_imp_host" "$f164_case" "$f164_fake" "$f164_real" "${label}(NEW-164-003 ${f164_case})" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [p, name, fake, real, tag] = process.argv.slice(2);
-const t = fs.readFileSync(p, "utf8");
-assert.ok(!t.includes("\r"), tag + ": pure LF");
-assert.ok(t.includes("- **Code + Tasks SHA-256**: " + real), tag + ": real hash stamped");
-const preserves = {
-  "01_tilde_fence": ["~~~bash", "# tilde heading", "- **Code + Tasks SHA-256**: " + fake, "<!-- speckit-graph-impact-sha256: " + fake + " -->", "echo tilde", "~~~"].join("\n"),
-  "02_four_backtick_fence": ["````markdown", "```bash", "- **Code + Tasks SHA-256**: " + fake, "<!-- speckit-graph-impact-sha256: " + fake + " -->", "```", "````"].join("\n"),
-  "06_unclosed_fence": ["```bash", "- **Code + Tasks SHA-256**: " + fake, "<!-- speckit-graph-impact-sha256: " + fake + " -->", "echo unclosed"].join("\n"),
-  "08_4space_indented": ["    ```bash", "    - **Code + Tasks SHA-256**: " + fake, "    <!-- speckit-graph-impact-sha256: " + fake + " -->", "    ```"].join("\n"),
-  "09_4space_comment_nofence": ["    - **Code + Tasks SHA-256**: " + fake, "    <!-- speckit-graph-impact-sha256: " + fake + " -->"].join("\n"),
-  "10_inline_backtick_comment": "Example: `<!-- speckit-graph-impact-sha256: " + fake + " -->` inline"
-};
-assert.ok(t.includes(preserves[name]), tag + ": original snippet preserved untouched");
-if (name === "06_unclosed_fence") {
-  const sPos = t.indexOf("## Snapshot & Scope Metadata");
-  const fPos = t.indexOf("```bash");
-  assert.ok(sPos >= 0 && fPos > sPos, tag + ": stamped strictly BEFORE unclosed fence");
+      "$PY_EXE" - "$f164_imp_host" "$f164_case" "$f164_fake" <<'PY'
+import pathlib, sys
+p, name, fake = sys.argv[1:]
+bodies = {
+    "01_tilde_fence": "\n".join([
+        "~~~bash",
+        "# tilde heading",
+        "- **Code + Tasks SHA-256**: " + fake,
+        "<!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "echo tilde",
+        "~~~",
+        "",
+        "Body after tilde fence.",
+    ]) + "\n",
+    "02_four_backtick_fence": "\n".join([
+        "````markdown",
+        "```bash",
+        "- **Code + Tasks SHA-256**: " + fake,
+        "<!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "```",
+        "````",
+        "",
+        "Body after 4-backtick fence.",
+    ]) + "\n",
+    "06_unclosed_fence": "\n".join([
+        "```bash",
+        "- **Code + Tasks SHA-256**: " + fake,
+        "<!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "echo unclosed",
+    ]) + "\n",
+    "08_4space_indented": "\n".join([
+        "Example indented block:",
+        "",
+        "    ```bash",
+        "    - **Code + Tasks SHA-256**: " + fake,
+        "    <!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "    ```",
+        "",
+        "Trailing text.",
+    ]) + "\n",
+    "09_4space_comment_nofence": "\n".join([
+        "Example indented comment without fence:",
+        "",
+        "    - **Code + Tasks SHA-256**: " + fake,
+        "    <!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "",
+        "Trailing text.",
+    ]) + "\n",
+    "10_inline_backtick_comment": "\n".join([
+        "# Impact Report",
+        "",
+        "Example: `<!-- speckit-graph-impact-sha256: " + fake + " -->` inline",
+    ]) + "\n",
 }
-JS
+pathlib.Path(p).write_bytes(bodies[name].encode("utf-8"))
+PY
+      f164_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
+      f164_real="$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert o["recorded_hash"] is None, tag+" recorded_hash=null"; assert o["should_run"] is True, tag+" should_run=true"; assert o["action"]=="run_impact", tag+" action=run_impact"; print(o["current_hash"])' "$f164_d1" "${label}(NEW-164-003 ${f164_case})" | tr -d '\r')"
+      autoloop_stamp_impact_hash "$f164_imp" "$f164_real" >/dev/null
+      "$PY_EXE" - "$f164_imp_host" "$f164_case" "$f164_fake" "$f164_real" "${label}(NEW-164-003 ${f164_case})" <<'PY'
+import pathlib, sys
+p, name, fake, real, tag = sys.argv[1:]
+raw = pathlib.Path(p).read_bytes()
+assert b"\r" not in raw, tag + ": pure LF"
+t = raw.decode("utf-8")
+assert ("- **Code + Tasks SHA-256**: " + real) in t, tag + ": real hash stamped"
+preserves = {
+    "01_tilde_fence": "\n".join(["~~~bash", "# tilde heading", "- **Code + Tasks SHA-256**: " + fake, "<!-- speckit-graph-impact-sha256: " + fake + " -->", "echo tilde", "~~~"]),
+    "02_four_backtick_fence": "\n".join(["````markdown", "```bash", "- **Code + Tasks SHA-256**: " + fake, "<!-- speckit-graph-impact-sha256: " + fake + " -->", "```", "````"]),
+    "06_unclosed_fence": "\n".join(["```bash", "- **Code + Tasks SHA-256**: " + fake, "<!-- speckit-graph-impact-sha256: " + fake + " -->", "echo unclosed"]),
+    "08_4space_indented": "\n".join(["    ```bash", "    - **Code + Tasks SHA-256**: " + fake, "    <!-- speckit-graph-impact-sha256: " + fake + " -->", "    ```"]),
+    "09_4space_comment_nofence": "\n".join(["    - **Code + Tasks SHA-256**: " + fake, "    <!-- speckit-graph-impact-sha256: " + fake + " -->"]),
+    "10_inline_backtick_comment": "Example: `<!-- speckit-graph-impact-sha256: " + fake + " -->` inline",
+}
+assert preserves[name] in t, tag + ": original snippet preserved untouched"
+if name == "06_unclosed_fence":
+    s_pos = t.find("## Snapshot & Scope Metadata")
+    f_pos = t.find("```bash")
+    assert s_pos >= 0 and f_pos > s_pos, tag + ": stamped strictly BEFORE unclosed fence"
+PY
       f164_d2="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2]; a.strictEqual(o.should_run,false,process.argv[3]+" reuse should_run=false"); a.strictEqual(o.action,"reuse",process.argv[3]+" reuse action=reuse"); a.strictEqual(o.recorded_hash,h,process.argv[3]+" recorded_hash==current_hash"); a.strictEqual(o.recorded_hash,o.current_hash,process.argv[3]+" dec2 recorded==current");' "$f164_d2" "$f164_real" "${label}(NEW-164-003 ${f164_case})"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["should_run"] is False, tag+" reuse should_run=false"; assert o["action"]=="reuse", tag+" reuse action=reuse"; assert o["recorded_hash"]==h, tag+" recorded_hash==current_hash"; assert o["recorded_hash"]==o["current_hash"], tag+" dec2 recorded==current"' "$f164_d2" "$f164_real" "${label}(NEW-164-003 ${f164_case})"
     done
 
     # NEW-165-002: Standalone CR-only (\r) line endings parity in autoloop-protocol.md (Python & Node)
     local f165_ws f165_cur f165_d1 f165_d2
     f165_ws="$(autoloop_workspace_status "specs/001-m/tasks.md" "$f164_dir")"
-    f165_cur="$(node -e 'console.log(JSON.parse(process.argv[1]).code_tasks_sha256);' "$f165_ws" | tr -d '\r')"
-    node - "$f164_imp_host" "$f165_cur" <<'JS'
-const fs = require("fs");
-fs.writeFileSync(process.argv[2], "# Impact Report\r- **Code + Tasks SHA-256**: " + process.argv[3] + "\r", "utf8");
-JS
+    f165_cur="$("$PY_EXE" -c 'import json,sys; print(json.loads(sys.argv[1])["code_tasks_sha256"])' "$f165_ws" | tr -d '\r')"
+    "$PY_EXE" - "$f164_imp_host" "$f165_cur" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(("# Impact Report\r- **Code + Tasks SHA-256**: " + sys.argv[2] + "\r").encode("utf-8"))
+PY
     f165_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2],tag=process.argv[3]; a.strictEqual(o.action,"reuse",tag+" action"); a.strictEqual(o.recorded_hash,h,tag+" recorded_hash"); a.strictEqual(o.should_run,false,tag+" should_run");' "$f165_d1" "$f165_cur" "${label}(NEW-165-002 CR-only reuse)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["action"]=="reuse", tag+" action"; assert o["recorded_hash"]==h, tag+" recorded_hash"; assert o["should_run"] is False, tag+" should_run"' "$f165_d1" "$f165_cur" "${label}(NEW-165-002 CR-only reuse)"
 
-    node - "$f164_imp_host" "$f164_fake" <<'JS'
-const fs = require("fs");
-fs.writeFileSync(process.argv[2], "# Impact Report\r```bash\r- **Code + Tasks SHA-256**: " + process.argv[3] + "\r```\r", "utf8");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(("# Impact Report\r```bash\r- **Code + Tasks SHA-256**: " + sys.argv[2] + "\r```\r").encode("utf-8"))
+PY
     f165_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),tag=process.argv[2]; a.strictEqual(o.recorded_hash,null,tag+" recorded_hash=null"); a.strictEqual(o.action,"run_impact",tag+" action=run_impact"); a.strictEqual(o.should_run,true,tag+" should_run=true");' "$f165_d1" "${label}(NEW-165-002 CR-only fence)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert o["recorded_hash"] is None, tag+" recorded_hash=null"; assert o["action"]=="run_impact", tag+" action=run_impact"; assert o["should_run"] is True, tag+" should_run=true"' "$f165_d1" "${label}(NEW-165-002 CR-only fence)"
     autoloop_stamp_impact_hash "$f164_imp" "$f165_cur" >/dev/null
-    node - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-002 CR-only fence stamped)" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [p, fake, cur, tag] = process.argv.slice(2);
-const buf = fs.readFileSync(p);
-assert.ok(!(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf), tag + ": BOM-free");
-assert.ok(!buf.includes(13), tag + ": pure LF (0 CR bytes)");
-const t = buf.toString("utf8");
-assert.ok(t.includes("```bash\n- **Code + Tasks SHA-256**: " + fake + "\n```"), tag + ": preserves fenced fake hash");
-assert.ok(t.includes("- **Code + Tasks SHA-256**: " + cur), tag + ": stamps real hash");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-002 CR-only fence stamped)" <<'PY'
+import pathlib, sys
+p, fake, cur, tag = sys.argv[1:]
+buf = pathlib.Path(p).read_bytes()
+assert not buf.startswith(b"\xef\xbb\xbf"), tag + ": BOM-free"
+assert b"\r" not in buf, tag + ": pure LF (0 CR bytes)"
+t = buf.decode("utf-8")
+assert ("```bash\n- **Code + Tasks SHA-256**: " + fake + "\n```") in t, tag + ": preserves fenced fake hash"
+assert ("- **Code + Tasks SHA-256**: " + cur) in t, tag + ": stamps real hash"
+PY
     f165_d2="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2],tag=process.argv[3]; a.strictEqual(o.action,"reuse",tag+" action"); a.strictEqual(o.recorded_hash,h,tag+" recorded_hash"); a.strictEqual(o.should_run,false,tag+" should_run");' "$f165_d2" "$f165_cur" "${label}(NEW-165-002 CR-only fence dec2)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["action"]=="reuse", tag+" action"; assert o["recorded_hash"]==h, tag+" recorded_hash"; assert o["should_run"] is False, tag+" should_run"' "$f165_d2" "$f165_cur" "${label}(NEW-165-002 CR-only fence dec2)"
 
     # NEW-165-003: Multiline HTML comments (<!-- ... -->) in autoloop-protocol.md (Python & Node)
     # (a) Multiline general comment containing current hash
-    node - "$f164_imp_host" "$f165_cur" <<'JS'
-const fs = require("fs");
-fs.writeFileSync(process.argv[2], "# Impact Report\n\n<!--\n- **Code + Tasks SHA-256**: " + process.argv[3] + "\n-->\n", "utf8");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f165_cur" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(("# Impact Report\n\n<!--\n- **Code + Tasks SHA-256**: " + sys.argv[2] + "\n-->\n").encode("utf-8"))
+PY
     f165_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),tag=process.argv[2]; a.strictEqual(o.recorded_hash,null,tag+" recorded_hash=null"); a.strictEqual(o.action,"run_impact",tag+" action=run_impact"); a.strictEqual(o.should_run,true,tag+" should_run=true");' "$f165_d1" "${label}(NEW-165-003 ml-general)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert o["recorded_hash"] is None, tag+" recorded_hash=null"; assert o["action"]=="run_impact", tag+" action=run_impact"; assert o["should_run"] is True, tag+" should_run=true"' "$f165_d1" "${label}(NEW-165-003 ml-general)"
     autoloop_stamp_impact_hash "$f164_imp" "$f165_cur" >/dev/null
-    node - "$f164_imp_host" "$f165_cur" "${label}(NEW-165-003 ml-general stamped)" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [p, cur, tag] = process.argv.slice(2);
-const buf = fs.readFileSync(p);
-assert.ok(!buf.includes(13), tag + ": pure LF");
-const t = buf.toString("utf8");
-assert.ok(t.includes("<!--\n- **Code + Tasks SHA-256**: " + cur + "\n-->"), tag + ": comment preserved untouched");
-const outside = t.replace(/<!--[\s\S]*?-->/g, "");
-assert.ok(outside.includes("- **Code + Tasks SHA-256**: " + cur), tag + ": real hash stamped OUTSIDE HTML comment");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f165_cur" "${label}(NEW-165-003 ml-general stamped)" <<'PY'
+import pathlib, re, sys
+p, cur, tag = sys.argv[1:]
+buf = pathlib.Path(p).read_bytes()
+assert b"\r" not in buf, tag + ": pure LF"
+t = buf.decode("utf-8")
+assert ("<!--\n- **Code + Tasks SHA-256**: " + cur + "\n-->") in t, tag + ": comment preserved untouched"
+outside = re.sub(r"<!--[\s\S]*?-->", "", t)
+assert ("- **Code + Tasks SHA-256**: " + cur) in outside, tag + ": real hash stamped OUTSIDE HTML comment"
+PY
     f165_d2="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2],tag=process.argv[3]; a.strictEqual(o.action,"reuse",tag); a.strictEqual(o.recorded_hash,h,tag); a.strictEqual(o.should_run,false,tag);' "$f165_d2" "$f165_cur" "${label}(NEW-165-003 ml-general dec2)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["action"]=="reuse", tag; assert o["recorded_hash"]==h, tag; assert o["should_run"] is False, tag' "$f165_d2" "$f165_cur" "${label}(NEW-165-003 ml-general dec2)"
 
     # (b) Unclosed <!-- comment with no # heading
-    node - "$f164_imp_host" "$f164_fake" <<'JS'
-const fs = require("fs");
-fs.writeFileSync(process.argv[2], "<!--\n- **Code + Tasks SHA-256**: " + process.argv[3] + "\n", "utf8");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(("<!--\n- **Code + Tasks SHA-256**: " + sys.argv[2] + "\n").encode("utf-8"))
+PY
     f165_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),tag=process.argv[2]; a.strictEqual(o.recorded_hash,null,tag); a.strictEqual(o.action,"run_impact",tag); a.strictEqual(o.should_run,true,tag);' "$f165_d1" "${label}(NEW-165-003 unclosed)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert o["recorded_hash"] is None, tag; assert o["action"]=="run_impact", tag; assert o["should_run"] is True, tag' "$f165_d1" "${label}(NEW-165-003 unclosed)"
     autoloop_stamp_impact_hash "$f164_imp" "$f165_cur" >/dev/null
-    node - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-003 unclosed stamped)" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [p, fake, cur, tag] = process.argv.slice(2);
-const buf = fs.readFileSync(p);
-assert.ok(!buf.includes(13), tag + ": pure LF");
-const t = buf.toString("utf8");
-const snapPos = t.indexOf("## Snapshot & Scope Metadata");
-const realPos = t.indexOf("- **Code + Tasks SHA-256**: " + cur);
-const openPos = t.indexOf("<!--");
-assert.ok(snapPos >= 0 && realPos > snapPos && openPos > realPos, tag + ": Snapshot & Scope Metadata + real hash strictly BEFORE <!--");
-assert.ok(t.includes("<!--\n- **Code + Tasks SHA-256**: " + fake), tag + ": unclosed comment preserved");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-003 unclosed stamped)" <<'PY'
+import pathlib, sys
+p, fake, cur, tag = sys.argv[1:]
+buf = pathlib.Path(p).read_bytes()
+assert b"\r" not in buf, tag + ": pure LF"
+t = buf.decode("utf-8")
+snap_pos = t.find("## Snapshot & Scope Metadata")
+real_pos = t.find("- **Code + Tasks SHA-256**: " + cur)
+open_pos = t.find("<!--")
+assert snap_pos >= 0 and real_pos > snap_pos and open_pos > real_pos, tag + ": Snapshot & Scope Metadata + real hash strictly BEFORE <!--"
+assert ("<!--\n- **Code + Tasks SHA-256**: " + fake) in t, tag + ": unclosed comment preserved"
+PY
     f165_d2="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2],tag=process.argv[3]; a.strictEqual(o.action,"reuse",tag); a.strictEqual(o.recorded_hash,h,tag); a.strictEqual(o.should_run,false,tag);' "$f165_d2" "$f165_cur" "${label}(NEW-165-003 unclosed dec2)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["action"]=="reuse", tag; assert o["recorded_hash"]==h, tag; assert o["should_run"] is False, tag' "$f165_d2" "$f165_cur" "${label}(NEW-165-003 unclosed dec2)"
 
     # (c) Multiline legacy stamp <!-- \n  speckit-graph-impact-sha256: <fake>\n-->
-    node - "$f164_imp_host" "$f164_fake" <<'JS'
-const fs = require("fs");
-fs.writeFileSync(process.argv[2], "# Impact Report\n\n<!--\n  speckit-graph-impact-sha256: " + process.argv[3] + "\n-->\n", "utf8");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(("# Impact Report\n\n<!--\n  speckit-graph-impact-sha256: " + sys.argv[2] + "\n-->\n").encode("utf-8"))
+PY
     f165_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),f=process.argv[2],tag=process.argv[3]; a.strictEqual(o.recorded_hash,f,tag+" recorded_hash==fake"); a.strictEqual(o.action,"run_impact",tag); a.strictEqual(o.should_run,true,tag);' "$f165_d1" "$f164_fake" "${label}(NEW-165-003 ml-legacy)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); f=sys.argv[2]; tag=sys.argv[3]; assert o["recorded_hash"]==f, tag+" recorded_hash==fake"; assert o["action"]=="run_impact", tag; assert o["should_run"] is True, tag' "$f165_d1" "$f164_fake" "${label}(NEW-165-003 ml-legacy)"
     autoloop_stamp_impact_hash "$f164_imp" "$f165_cur" >/dev/null
-    node - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-003 ml-legacy stamped)" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [p, fake, cur, tag] = process.argv.slice(2);
-const buf = fs.readFileSync(p);
-assert.ok(!buf.includes(13), tag + ": pure LF");
-const t = buf.toString("utf8");
-assert.ok(!t.includes("speckit-graph-impact-sha256") && !t.includes(fake), tag + ": multiline legacy comment cleanly stripped");
-assert.ok(t.includes("- **Code + Tasks SHA-256**: " + cur), tag + ": real hash stamped");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-003 ml-legacy stamped)" <<'PY'
+import pathlib, sys
+p, fake, cur, tag = sys.argv[1:]
+buf = pathlib.Path(p).read_bytes()
+assert b"\r" not in buf, tag + ": pure LF"
+t = buf.decode("utf-8")
+assert "speckit-graph-impact-sha256" not in t and fake not in t, tag + ": multiline legacy comment cleanly stripped"
+assert ("- **Code + Tasks SHA-256**: " + cur) in t, tag + ": real hash stamped"
+PY
     f165_d2="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2],tag=process.argv[3]; a.strictEqual(o.action,"reuse",tag); a.strictEqual(o.recorded_hash,h,tag); a.strictEqual(o.should_run,false,tag);' "$f165_d2" "$f165_cur" "${label}(NEW-165-003 ml-legacy dec2)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["action"]=="reuse", tag; assert o["recorded_hash"]==h, tag; assert o["should_run"] is False, tag' "$f165_d2" "$f165_cur" "${label}(NEW-165-003 ml-legacy dec2)"
 
     # NEW-165-006: List-item 4-space indented fence in autoloop-protocol.md (Python & Node)
-    node - "$f164_imp_host" "$f164_fake" <<'JS'
-const fs = require("fs");
-fs.writeFileSync(process.argv[2], "# Impact Report\n\n- Example:\n    ```bash\n- **Code + Tasks SHA-256**: " + process.argv[3] + "\n    ```\n", "utf8");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(("# Impact Report\n\n- Example:\n    ```bash\n- **Code + Tasks SHA-256**: " + sys.argv[2] + "\n    ```\n").encode("utf-8"))
+PY
     f165_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),tag=process.argv[2]; a.strictEqual(o.recorded_hash,null,tag); a.strictEqual(o.action,"run_impact",tag); a.strictEqual(o.should_run,true,tag);' "$f165_d1" "${label}(NEW-165-006 list-item fence)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert o["recorded_hash"] is None, tag; assert o["action"]=="run_impact", tag; assert o["should_run"] is True, tag' "$f165_d1" "${label}(NEW-165-006 list-item fence)"
     autoloop_stamp_impact_hash "$f164_imp" "$f165_cur" >/dev/null
-    node - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-006 list-item fence stamped)" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [p, fake, cur, tag] = process.argv.slice(2);
-const buf = fs.readFileSync(p);
-assert.ok(!buf.includes(13), tag + ": pure LF");
-const t = buf.toString("utf8");
-assert.ok(t.includes("- Example:\n    ```bash\n- **Code + Tasks SHA-256**: " + fake + "\n    ```"), tag + ": entire - Example: block preserved untouched");
-assert.ok(t.includes("- **Code + Tasks SHA-256**: " + cur), tag + ": real hash stamped outside list-item fence");
-JS
+    "$PY_EXE" - "$f164_imp_host" "$f164_fake" "$f165_cur" "${label}(NEW-165-006 list-item fence stamped)" <<'PY'
+import pathlib, sys
+p, fake, cur, tag = sys.argv[1:]
+buf = pathlib.Path(p).read_bytes()
+assert b"\r" not in buf, tag + ": pure LF"
+t = buf.decode("utf-8")
+assert ("- Example:\n    ```bash\n- **Code + Tasks SHA-256**: " + fake + "\n    ```") in t, tag + ": entire - Example: block preserved untouched"
+assert ("- **Code + Tasks SHA-256**: " + cur) in t, tag + ": real hash stamped outside list-item fence"
+PY
     f165_d2="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),h=process.argv[2],tag=process.argv[3]; a.strictEqual(o.action,"reuse",tag); a.strictEqual(o.recorded_hash,h,tag); a.strictEqual(o.should_run,false,tag);' "$f165_d2" "$f165_cur" "${label}(NEW-165-006 list-item fence dec2)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["action"]=="reuse", tag; assert o["recorded_hash"]==h, tag; assert o["should_run"] is False, tag' "$f165_d2" "$f165_cur" "${label}(NEW-165-006 list-item fence dec2)"
+
+    # NEW-167-001: CR-only & mixed-EOL + UTF-8 BOM tasks.md in autoloop_workspace_status & autoloop_graph_impact_decision (0-byte mutation)
+    local eol167_dir="${base}/new167_001_eol"
+    mkdir -p "${eol167_dir}/src" "${eol167_dir}/specs/001-eol"
+    printf 'def main(): return 1\n' > "${eol167_dir}/src/app.py"
+    local eol167_tasks="${eol167_dir}/specs/001-eol/tasks.md"
+    local eol167_tasks_host
+    eol167_tasks_host="$(host_path "$eol167_tasks")"
+    local eol167_kind eol167_sha_before eol167_ws eol167_dec eol167_sha_after
+    for eol167_kind in cr_only mixed_eol; do
+      rm -f "${eol167_dir}/specs/001-eol/impact-report.md"
+      "$PY_EXE" - "$eol167_tasks_host" "$eol167_kind" <<'PY'
+import pathlib, sys
+p, kind = sys.argv[1:]
+if kind == "cr_only":
+    raw = b"\xef\xbb\xbf## Phase 1: Setup\r- [X] T001 Init\r## Phase 2: Core\r- [ ] T002 [P] Auth\r- [ ] T003 [P] Billing\r- [ ] T004 Docs\r"
+else:
+    raw = b"\xef\xbb\xbf## Phase 1: Setup\r\n- [X] T001 Init\r## Phase 2: Core\n- [ ] T002 [P] Auth\r- [ ] T003 [P] Billing\r\n- [ ] T004 Docs\r"
+pathlib.Path(p).write_bytes(raw)
+PY
+      eol167_sha_before="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$eol167_tasks_host" | tr -d '\r')"
+      eol167_ws="$(autoloop_workspace_status "specs/001-eol/tasks.md" "$eol167_dir" | tr -d '\r')"
+      eol167_dec="$(autoloop_graph_impact_decision "specs/001-eol/tasks.md" "$eol167_dir" "team" 1 "running" | tr -d '\r')"
+      eol167_sha_after="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$eol167_tasks_host" | tr -d '\r')"
+      "$PY_EXE" - "$eol167_ws" "$eol167_dec" "$eol167_sha_before" "$eol167_sha_after" "${label}(NEW-167-001 ${eol167_kind})" <<'PY'
+import json, sys
+ws, dec, sha_before, sha_after, tag = sys.argv[1:]
+w = json.loads(ws)
+d = json.loads(dec)
+assert w["open_task_ids"] == ["T002", "T003", "T004"], f"{tag}: open_task_ids={w['open_task_ids']}"
+assert w["checked_task_ids"] == ["T001"], f"{tag}: checked_task_ids={w['checked_task_ids']}"
+assert w["open_count"] == 3 and w["checked_count"] == 1, f"{tag}: counts={w['open_count']}/{w['checked_count']}"
+assert w["max_task_num"] == 4 and w["max_phase_num"] == 2, f"{tag}: max={w['max_task_num']}/{w['max_phase_num']}"
+assert d["should_run"] is True and d["action"] == "run_impact", f"{tag}: decision={d}"
+assert d["open_count"] == 3 and d["open_parallel_count"] == 2, f"{tag}: dec counts={d['open_count']}/{d['open_parallel_count']}"
+assert sha_after == sha_before, f"{tag}: tasks.md mutated on disk!"
+PY
+    done
+
+    # NEW-167-007: 2nd-level (8-space) & 3rd-level (12-space) nested sub-list fenced code blocks + post-list 08_4space_indented (Python & Node)
+    local f167_case f167_d1 f167_d2
+    for f167_case in nested_8sp_bt nested_8sp_tilde nested_12sp_bt nested_8sp_unclosed nested_12sp_unclosed_tilde post_list_4sp_indented; do
+      "$PY_EXE" - "$f164_imp_host" "$f167_case" "$f164_fake" <<'PY'
+import pathlib, sys
+p, name, fake = sys.argv[1:]
+bodies = {
+    "nested_8sp_bt": "\n".join([
+        "# Impact Report",
+        "",
+        "- Outer item:",
+        "    - Inner item:",
+        "        ```bash",
+        "        - **Code + Tasks SHA-256**: " + fake,
+        "        <!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "        ```",
+    ]) + "\n",
+    "nested_8sp_tilde": "\n".join([
+        "# Impact Report",
+        "",
+        "- Outer item:",
+        "    - Inner item:",
+        "        ~~~bash",
+        "        - **Code + Tasks SHA-256**: " + fake,
+        "        <!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "        ~~~",
+    ]) + "\n",
+    "nested_12sp_bt": "\n".join([
+        "# Impact Report",
+        "",
+        "- Level 1:",
+        "    - Level 2:",
+        "        - Level 3:",
+        "            ```bash",
+        "            - **Code + Tasks SHA-256**: " + fake,
+        "            <!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "            ```",
+    ]) + "\n",
+    "nested_8sp_unclosed": "\n".join([
+        "- Level 1:",
+        "    - Level 2:",
+        "        ```bash",
+        "        - **Code + Tasks SHA-256**: " + fake,
+        "        <!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "        echo still_open",
+    ]) + "\n",
+    "nested_12sp_unclosed_tilde": "\n".join([
+        "- Level 1:",
+        "    - Level 2:",
+        "        - Level 3:",
+        "            ~~~bash",
+        "            - **Code + Tasks SHA-256**: " + fake,
+        "            <!-- speckit-graph-impact-sha256: " + fake + " -->",
+    ]) + "\n",
+    "post_list_4sp_indented": "\n".join([
+        "- Level 1:",
+        "    - Level 2:",
+        "        nested item text",
+        "",
+        "Top-level paragraph exiting nested list:",
+        "",
+        "    ```bash",
+        "    - **Code + Tasks SHA-256**: " + fake,
+        "    <!-- speckit-graph-impact-sha256: " + fake + " -->",
+        "    ```",
+        "",
+        "Trailing text.",
+    ]) + "\n",
+}
+pathlib.Path(p).write_bytes(bodies[name].encode("utf-8"))
+PY
+      f167_d1="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert o["recorded_hash"] is None, tag+" recorded_hash must be null"; assert o["should_run"] is True, tag+" should_run=true"; assert o["action"]=="run_impact", tag+" action=run_impact"' "$f167_d1" "${label}(NEW-167-007 ${f167_case})"
+      autoloop_stamp_impact_hash "$f164_imp" "$f165_cur" >/dev/null
+      "$PY_EXE" - "$f164_imp_host" "$f167_case" "$f164_fake" "$f165_cur" "${label}(NEW-167-007 ${f167_case} stamped)" <<'PY'
+import pathlib, sys
+p, name, fake, cur, tag = sys.argv[1:]
+raw = pathlib.Path(p).read_bytes()
+assert b"\r" not in raw, tag + ": pure LF"
+t = raw.decode("utf-8")
+assert ("- **Code + Tasks SHA-256**: " + cur) in t, tag + ": real hash stamped"
+if name == "nested_8sp_bt":
+    assert ("        ```bash\n        - **Code + Tasks SHA-256**: " + fake + "\n        <!-- speckit-graph-impact-sha256: " + fake + " -->\n        ```") in t, tag + ": 8-space fence preserved"
+elif name == "nested_8sp_tilde":
+    assert ("        ~~~bash\n        - **Code + Tasks SHA-256**: " + fake + "\n        <!-- speckit-graph-impact-sha256: " + fake + " -->\n        ~~~") in t, tag + ": 8-space tilde preserved"
+elif name == "nested_12sp_bt":
+    assert ("            ```bash\n            - **Code + Tasks SHA-256**: " + fake + "\n            <!-- speckit-graph-impact-sha256: " + fake + " -->\n            ```") in t, tag + ": 12-space fence preserved"
+elif name == "nested_8sp_unclosed":
+    s_pos = t.find("## Snapshot & Scope Metadata")
+    f_pos = t.find("        ```bash")
+    assert s_pos >= 0 and f_pos > s_pos, tag + ": stamped strictly BEFORE 8-space unclosed fence"
+    assert ("        ```bash\n        - **Code + Tasks SHA-256**: " + fake) in t, tag + ": unclosed fence preserved"
+elif name == "nested_12sp_unclosed_tilde":
+    s_pos = t.find("## Snapshot & Scope Metadata")
+    f_pos = t.find("            ~~~bash")
+    assert s_pos >= 0 and f_pos > s_pos, tag + ": stamped strictly BEFORE 12-space unclosed tilde fence"
+    assert ("            ~~~bash\n            - **Code + Tasks SHA-256**: " + fake) in t, tag + ": unclosed tilde preserved"
+elif name == "post_list_4sp_indented":
+    assert ("    ```bash\n    - **Code + Tasks SHA-256**: " + fake + "\n    <!-- speckit-graph-impact-sha256: " + fake + " -->\n    ```") in t, tag + ": 08_4space_indented block preserved after nested list exit"
+PY
+      f167_d2="$(autoloop_graph_impact_decision "specs/001-m/tasks.md" "$f164_dir" "team" 1 "running")"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); h=sys.argv[2]; tag=sys.argv[3]; assert o["should_run"] is False, tag+" reuse should_run=false"; assert o["action"]=="reuse", tag+" reuse action=reuse"; assert o["recorded_hash"]==h, tag+" recorded_hash==cur"' "$f167_d2" "$f165_cur" "${label}(NEW-167-007 ${f167_case} dec2)"
+    done
   )
 }
 
@@ -1772,25 +1912,29 @@ JS
 )
 
 # Re-run with python3/python masked to verify pure Node.js fallback parity
-AUTO_NODE_DIR="${TMP_BASE}/autoloop_node"
-mkdir -p "${AUTO_NODE_DIR}/git/specs/001/checklists" "${AUTO_NODE_DIR}/git/src" "${AUTO_NODE_DIR}/git/.specify" "${AUTO_NODE_DIR}/nongit/specs/001" "${AUTO_NODE_DIR}/nongit/src" "${AUTO_NODE_DIR}/nongit/.specify"
-(
-  python3() { return 127; }
-  python() { return 127; }
-  cd "${AUTO_NODE_DIR}/git"
-  git init -b main >/dev/null 2>&1
-  git config user.email "test@example.com"
-  git config user.name "Test"
-  printf '.specify/.autoloop-state.json\n.specify/.team-implement-state.json\n' > .gitignore
-  printf 'def f(): return 1\n' > src/app.py
-  printf '## Phase 1: Setup\n- [X] T001 Init\n## Phase 2: Core\n- [ ] T002 Build\n- [ ] T003 Test\n' > specs/001/tasks.md
-  printf '%s\n' '- [x] Ready' > specs/001/checklists/ux.md
-  git add .
-  git commit -m "init" >/dev/null 2>&1
-  printf 'x = 1\n' > "${AUTO_NODE_DIR}/nongit/src/app.py"
-  printf '## Phase 1\n- [ ] T001 Open\n' > "${AUTO_NODE_DIR}/nongit/specs/001/tasks.md"
-  run_autoloop_bash_suite "Bash(Node)" "${AUTO_NODE_DIR}"
-)
+if [ "$HAS_NODE" -eq 1 ]; then
+  AUTO_NODE_DIR="${TMP_BASE}/autoloop_node"
+  mkdir -p "${AUTO_NODE_DIR}/git/specs/001/checklists" "${AUTO_NODE_DIR}/git/src" "${AUTO_NODE_DIR}/git/.specify" "${AUTO_NODE_DIR}/nongit/specs/001" "${AUTO_NODE_DIR}/nongit/src" "${AUTO_NODE_DIR}/nongit/.specify"
+  (
+    python3() { return 127; }
+    python() { return 127; }
+    cd "${AUTO_NODE_DIR}/git"
+    git init -b main >/dev/null 2>&1
+    git config user.email "test@example.com"
+    git config user.name "Test"
+    printf '.specify/.autoloop-state.json\n.specify/.team-implement-state.json\n' > .gitignore
+    printf 'def f(): return 1\n' > src/app.py
+    printf '## Phase 1: Setup\n- [X] T001 Init\n## Phase 2: Core\n- [ ] T002 Build\n- [ ] T003 Test\n' > specs/001/tasks.md
+    printf '%s\n' '- [x] Ready' > specs/001/checklists/ux.md
+    git add .
+    git commit -m "init" >/dev/null 2>&1
+    printf 'x = 1\n' > "${AUTO_NODE_DIR}/nongit/src/app.py"
+    printf '## Phase 1\n- [ ] T001 Open\n' > "${AUTO_NODE_DIR}/nongit/specs/001/tasks.md"
+    run_autoloop_bash_suite "Bash(Node)" "${AUTO_NODE_DIR}"
+  )
+else
+  echo "[INFO] node not on PATH; skipping Autoloop(Node) fallback sub-suite."
+fi
 
 echo "[Bash] Testing v1.5.0 UTF-8 BOM tolerance (Python + Node) across autoloop, teamwork, and install.sh..."
 BOM_DIR="${TMP_BASE}/bom_v150"
@@ -1807,95 +1951,99 @@ run_bom_suite() {
   printf '\xef\xbb\xbf## Phase 1: Setup\n- [ ] T001 Init\n' > "${tasks_f}"
   local ws_out
   ws_out="$(autoloop_workspace_status "specs/001/tasks.md" "${base}")"
-  assert_eq "$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.max_phase_num + "|" + o.open_task_ids.join(","));' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
+  assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(str(o["max_phase_num"])+"|"+",".join(o["open_task_ids"]))' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
 
-  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.6.7 without BOM
-  printf '\xef\xbb\xbf{"version":"1.6.7","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
+  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.6.8 without BOM
+  printf '\xef\xbb\xbf{"version":"1.6.8","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
   assert_eq "$(autoloop_step_state "$auto_st" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: autoloop_step_state reads BOM state JSON"
-  assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); console.log(bom+"|"+JSON.parse(b.toString("utf8")).version);' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.6.7" "${label}: autoloop_step_state rewrites BOM-free version 1.6.7"
+  assert_eq "$("$PY_EXE" -c 'import json,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); print(str(bom).lower()+"|"+json.loads(b.decode("utf-8"))["version"])' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.6.8" "${label}: autoloop_step_state rewrites BOM-free version 1.6.8"
 
   # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo + AUD-002/015 omitted fields test
   (
     cd "${base}"
     local tr_bom
     tr_bom="$(capture_verified_trace "" "specs/001/tasks.md" "src/app.py")"
-    node - "$(host_path "$team_st")" "$tr_bom" <<'JS'
-const fs = require("fs");
-const [sp, trStr] = process.argv.slice(2);
-const tr = JSON.parse(trStr);
-const st = {
-  version: "1.6.7",
-  feature_dir: "specs/001",
-  tasks_file: "specs/001/tasks.md",
-  isolation_mode: "inherit",
-  updated_at: "2026-12-15T00:00:00Z",
-  waves: [{
-    wave_id: "wave-1",
-    task_ids: ["T001"],
-    base_sha: null,
-    integrated_sha: null,
-    status: "verified",
-    worker_branches: [],
-    worker_commits: {},
-    integrated_workers: [],
-    wave_files: tr.wave_files,
-    verified_head_sha: tr.verified_head_sha,
-    verified_fingerprint: tr.verified_fingerprint,
-    verified_uncommitted: tr.verified_uncommitted,
-    fix_round: 0,
-    updated_at: "2026-12-15T00:00:00Z"
-  }]
-};
-fs.writeFileSync(sp, "\uFEFF" + JSON.stringify(st, null, 2) + "\n", "utf8");
-JS
+    "$PY_EXE" - "$(host_path "$team_st")" "$tr_bom" <<'PY'
+import json, pathlib, sys
+sp, tr_str = sys.argv[1:]
+tr = json.loads(tr_str)
+st = {
+    "version": "1.6.8",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "inherit",
+    "updated_at": "2026-12-15T00:00:00Z",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001"],
+        "base_sha": None,
+        "integrated_sha": None,
+        "status": "verified",
+        "worker_branches": [],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "wave_files": tr["wave_files"],
+        "verified_head_sha": tr["verified_head_sha"],
+        "verified_fingerprint": tr["verified_fingerprint"],
+        "verified_uncommitted": tr["verified_uncommitted"],
+        "fix_round": 0,
+        "updated_at": "2026-12-15T00:00:00Z",
+    }],
+}
+pathlib.Path(sp).write_bytes(b"\xef\xbb\xbf" + (json.dumps(st, indent=2) + "\n").encode("utf-8"))
+PY
     local res_bom
     res_bom="$(resolve_verified_resume "$team_st" "wave-1" "specs/001/tasks.md")"
     printf '%s\n' "$res_bom" | grep -q '"valid":true'
 
     # AUD-002/AUD-015: BOM state JSON with omitted updated_at and verified_* downgrades cleanly
-    node - "$(host_path "$team_st")" <<'JS'
-const fs = require("fs");
-const st = {
-  version: "1.6.7",
-  feature_dir: "specs/001",
-  tasks_file: "specs/001/tasks.md",
-  isolation_mode: "inherit",
-  waves: [{
-    wave_id: "wave-1",
-    task_ids: ["T001"],
-    base_sha: null,
-    status: "verified",
-    worker_branches: [],
-    worker_commits: {},
-    integrated_workers: [],
-    wave_files: ["src/app.py"],
-    fix_round: 0
-  }]
-};
-fs.writeFileSync(process.argv[2], "\uFEFF" + JSON.stringify(st, null, 2) + "\n", "utf8");
-JS
+    "$PY_EXE" - "$(host_path "$team_st")" <<'PY'
+import json, pathlib, sys
+st = {
+    "version": "1.6.8",
+    "feature_dir": "specs/001",
+    "tasks_file": "specs/001/tasks.md",
+    "isolation_mode": "inherit",
+    "waves": [{
+        "wave_id": "wave-1",
+        "task_ids": ["T001"],
+        "base_sha": None,
+        "status": "verified",
+        "worker_branches": [],
+        "worker_commits": {},
+        "integrated_workers": [],
+        "wave_files": ["src/app.py"],
+        "fix_round": 0,
+    }],
+}
+pathlib.Path(sys.argv[1]).write_bytes(b"\xef\xbb\xbf" + (json.dumps(st, indent=2) + "\n").encode("utf-8"))
+PY
     if resolve_verified_resume "$team_st" "wave-1" "specs/001/tasks.md" >/dev/null; then
       echo "ASSERT FAILED: ${label}(AUD-002/015): omitted verified_* should downgrade" >&2
       exit 1
     fi
-    node - "$(host_path "$team_st")" "$label" <<'JS'
-const assert = require("assert"), fs = require("fs");
-const b = fs.readFileSync(process.argv[2]);
-assert.ok(!(b[0]===0xEF && b[1]===0xBB && b[2]===0xBF), process.argv[3] + ": BOM stripped on rewrite");
-const st = JSON.parse(b.toString("utf8"));
-assert.strictEqual(st.waves[0].status, "integrated");
-assert.ok(typeof st.updated_at === "string" && st.updated_at.length > 0);
-assert.ok(typeof st.waves[0].updated_at === "string" && st.waves[0].updated_at.length > 0);
-JS
+    "$PY_EXE" - "$(host_path "$team_st")" "$label" <<'PY'
+import json, pathlib, sys
+b = pathlib.Path(sys.argv[1]).read_bytes()
+assert not b.startswith(b"\xef\xbb\xbf"), sys.argv[2] + ": BOM stripped on rewrite"
+st = json.loads(b.decode("utf-8"))
+assert st["waves"][0]["status"] == "integrated"
+assert isinstance(st.get("updated_at"), str) and len(st["updated_at"]) > 0
+assert isinstance(st["waves"][0].get("updated_at"), str) and len(st["waves"][0]["updated_at"]) > 0
+PY
   )
 }
 
 run_bom_suite "Bash(Python BOM)" "${BOM_DIR}/py"
-(
-  python3() { return 127; }
-  python() { return 127; }
-  run_bom_suite "Bash(Node BOM)" "${BOM_DIR}/node"
-)
+if [ "$HAS_NODE" -eq 1 ]; then
+  (
+    python3() { return 127; }
+    python() { return 127; }
+    run_bom_suite "Bash(Node BOM)" "${BOM_DIR}/node"
+  )
+else
+  echo "[INFO] node not on PATH; skipping Bash(Node BOM) fallback sub-suite."
+fi
 
 # BOM AGENTS.md test for install.sh (genuinely isolated Python AND Node paths, incl. AUD-025 duplicate managed blocks!)
 printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
@@ -1908,20 +2056,122 @@ printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
   chmod +x "${NO_NODE_BIN}/node"
   PATH="${NO_NODE_BIN}:${CLEAN_NO_NODE_PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
 )
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); console.log(bom+"|"+t.includes("# Existing Rules Python")+"|"+t.includes("v1.6.7"));' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.6.7 bridge"
+assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); print("|".join(str(x).lower() for x in (bom,"# Existing Rules Python" in t,"v1.6.8" in t)))' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.6.8 bridge"
 
 # AUD-025: Node-only fallback replaces duplicate managed blocks (/g flag) AND strips BOM + CRLF
-printf '\xef\xbb\xbf# Existing Rules Node\r\n\r\n<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_BLOCK_1\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_BLOCK_2\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n' > "${BOM_DIR}/ws_node/AGENTS.md"
-(
-  # Mask BOTH python3 AND python via PATH shims so install.sh MUST use Node fallback
-  NO_PY_BIN="${TMP_BASE}/no_py_bin"
-  mkdir -p "${NO_PY_BIN}"
-  printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN}/python3"
-  printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN}/python"
-  chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
-  PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
-)
-assert_eq "$(node -e 'const b=require("fs").readFileSync(process.argv[1]); const bom=(b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF); const t=b.toString("utf8"); const cr=b.includes(13); console.log([bom,cr,t.includes("# Existing Rules Node"),t.includes("v1.6.7"),t.includes("STALE_BLOCK_1"),t.includes("STALE_BLOCK_2")].join("|"));' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|false|true|true|false|false" "AUD-025: install.sh (Node forced) strips BOM/CRLF and replaces ALL duplicate managed blocks"
+if [ "$HAS_NODE" -eq 1 ]; then
+  printf '\xef\xbb\xbf# Existing Rules Node\r\n\r\n<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_BLOCK_1\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_BLOCK_2\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n' > "${BOM_DIR}/ws_node/AGENTS.md"
+  (
+    # Mask BOTH python3 AND python via PATH shims so install.sh MUST use Node fallback
+    NO_PY_BIN="${TMP_BASE}/no_py_bin"
+    mkdir -p "${NO_PY_BIN}"
+    printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN}/python3"
+    printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN}/python"
+    chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
+    PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
+  )
+  assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); cr=b"\r" in b; print("|".join(str(x).lower() for x in (bom,cr,"# Existing Rules Node" in t,"v1.6.8" in t,"STALE_BLOCK_1" in t,"STALE_BLOCK_2" in t)))' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|false|true|true|false|false" "AUD-025: install.sh (Node forced) strips BOM/CRLF and replaces ALL duplicate managed blocks"
+else
+  echo "[INFO] node not on PATH; skipping install.sh Node.js fallback sub-suite."
+fi
+
+# NEW-167-008: Idempotent duplicate SPECKIT-PLUS-BRIDGE collapse across codex & workspace (2 & 3 duplicate blocks, Python & Node parity)
+echo "[Bash] Testing NEW-167-008 duplicate SPECKIT-PLUS-BRIDGE block collapse (codex + workspace, 2 & 3 blocks, Python + Node)..."
+DUP167_DIR="${TMP_BASE}/new167_008_dup_bridge"
+mkdir -p "${DUP167_DIR}"
+NO_NODE_BIN_167="${TMP_BASE}/no_node_bin_167"
+mkdir -p "${NO_NODE_BIN_167}"
+printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_NODE_BIN_167}/node"
+chmod +x "${NO_NODE_BIN_167}/node"
+NO_PY_BIN_167="${TMP_BASE}/no_py_bin_167"
+mkdir -p "${NO_PY_BIN_167}"
+printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN_167}/python3"
+printf '#!/usr/bin/env bash\nexit 127\n' > "${NO_PY_BIN_167}/python"
+chmod +x "${NO_PY_BIN_167}/python3" "${NO_PY_BIN_167}/python"
+CLEAN_NO_NODE_167="$(printf '%s' "${PATH}" | tr ':' '\n' | grep -vi 'nodejs' | paste -sd: -)"
+
+for dup_tgt in codex workspace; do
+  for dup_cnt in 2 3; do
+    for dup_rt in py node; do
+      if [ "$dup_rt" = "node" ] && [ "$HAS_NODE" -ne 1 ]; then
+        continue
+      fi
+      dup_root="${DUP167_DIR}/${dup_tgt}_${dup_cnt}_${dup_rt}"
+      mkdir -p "${dup_root}"
+      dup_agents="${dup_root}/AGENTS.md"
+      "$PY_EXE" - "$(host_path "$dup_agents")" "$dup_cnt" <<'PY'
+import pathlib, sys
+p, cnt = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+if cnt == 2:
+    body = (
+        "# Custom Header\r\n\r\n"
+        "<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_DUP_1\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n"
+        "# Custom Middle Section\r\nKeep middle verbatim.\r\n\r\n"
+        "<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_DUP_2\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n"
+        "# Custom Footer Section\r\nKeep footer verbatim.\r\n"
+    )
+else:
+    body = (
+        "# Custom Header\r\n\r\n"
+        "<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_DUP_1\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n"
+        "# Custom Middle 1\r\nKeep mid1 verbatim.\r\n\r\n"
+        "<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_DUP_2\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n"
+        "# Custom Middle 2\r\nKeep mid2 verbatim.\r\n\r\n"
+        "<!-- SPECKIT-PLUS-BRIDGE:START -->\r\nSTALE_DUP_3\r\n<!-- SPECKIT-PLUS-BRIDGE:END -->\r\n\r\n"
+        "# Custom Footer Section\r\nKeep footer verbatim.\r\n"
+    )
+p.write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
+PY
+      if [ "$dup_rt" = "py" ]; then
+        dup_path="${NO_NODE_BIN_167}:${CLEAN_NO_NODE_167}"
+      else
+        dup_path="${NO_PY_BIN_167}:${PATH}"
+      fi
+      if [ "$dup_tgt" = "codex" ]; then
+        PATH="${dup_path}" "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${dup_root}" >/dev/null
+      else
+        PATH="${dup_path}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${dup_root}" >/dev/null
+      fi
+      dup_sha_pass1="$("$PY_EXE" - "$(host_path "$dup_agents")" "$(host_path "${REPO_ROOT}/rules/AGENTS.md")" "${dup_tgt}/${dup_cnt}/${dup_rt}" "$dup_cnt" <<'PY'
+import hashlib, pathlib, re, sys
+p, canon_p, tag, cnt = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+raw = p.read_bytes()
+assert not raw.startswith(b"\xef\xbb\xbf"), f"NEW-167-008({tag}): BOM found"
+assert b"\r" not in raw, f"NEW-167-008({tag}): CR found"
+txt = raw.decode("utf-8")
+start = "<!-- SPECKIT-PLUS-BRIDGE:START -->"
+end = "<!-- SPECKIT-PLUS-BRIDGE:END -->"
+assert txt.count(start) == 1 and txt.count(end) == 1, f"NEW-167-008({tag}): managed_block_count != 1 ({txt.count(start)}/{txt.count(end)})"
+assert "STALE_DUP_" not in txt, f"NEW-167-008({tag}): stale duplicate block content leaked"
+assert "\n\n\n" not in txt, f"NEW-167-008({tag}): triple-newline gap found"
+assert "# Custom Header" in txt and "# Custom Footer Section\nKeep footer verbatim." in txt, f"NEW-167-008({tag}): header/footer lost"
+if cnt == 2:
+    assert "# Custom Middle Section\nKeep middle verbatim." in txt, f"NEW-167-008({tag}): middle text lost"
+else:
+    assert "# Custom Middle 1\nKeep mid1 verbatim." in txt and "# Custom Middle 2\nKeep mid2 verbatim." in txt, f"NEW-167-008({tag}): mid1/mid2 lost"
+m = re.search(re.escape(start) + r"\n(.*?)\n" + re.escape(end), txt, re.S)
+assert m is not None, f"NEW-167-008({tag}): managed block extraction failed"
+inner = m.group(1).strip()
+canon = canon_p.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n").strip()
+assert hashlib.sha256(inner.encode("utf-8")).hexdigest() == hashlib.sha256(canon.encode("utf-8")).hexdigest(), f"NEW-167-008({tag}): canonical SHA-256 mismatch"
+assert inner == canon, f"NEW-167-008({tag}): inner body mismatch"
+print(hashlib.sha256(raw).hexdigest())
+PY
+)"
+      # Idempotency re-run check
+      if [ "$dup_tgt" = "codex" ]; then
+        PATH="${dup_path}" "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${dup_root}" >/dev/null
+      else
+        PATH="${dup_path}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${dup_root}" >/dev/null
+      fi
+      dup_sha_pass2="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "$dup_agents")" | tr -d '\r')"
+      assert_eq "$dup_sha_pass2" "$(printf '%s' "$dup_sha_pass1" | tr -d '\r')" "NEW-167-008(${dup_tgt}/${dup_cnt}/${dup_rt}): re-run is byte-for-byte idempotent"
+    done
+    if [ "$HAS_NODE" -eq 1 ]; then
+      cmp -s "${DUP167_DIR}/${dup_tgt}_${dup_cnt}_py/AGENTS.md" "${DUP167_DIR}/${dup_tgt}_${dup_cnt}_node/AGENTS.md" || { echo "ASSERT FAILED: NEW-167-008(${dup_tgt}/${dup_cnt}): Python and Node outputs differ" >&2; exit 1; }
+    fi
+  done
+done
 
 # Bash .gitignore preflight UTF-8 BOM line-1 test (autoloop + teamwork)
 GI_BOM_REPO="${TMP_BASE}/gi_bom_repo"
@@ -1946,26 +2196,26 @@ mkdir -p "${GI_BOM_REPO}"
 BRACKET_SH="${TMP_BASE}/bracket_targets[v1.6]"
 mkdir -p "${BRACKET_SH}/ws[v1.6]"
 "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.6]" >/dev/null
-grep -q '"version": "1.6.7"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.6.8"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
 [ -f "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/assets/logo.svg" ]
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_agy[v1.6]" "AUD-001(install.sh agy)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.6]" >/dev/null
-grep -q 'v1.6.7' "${BRACKET_SH}/cfg_codex[v1.6]/AGENTS.md"
+grep -q 'v1.6.8' "${BRACKET_SH}/cfg_codex[v1.6]/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_codex[v1.6]" "AUD-001(install.sh codex)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.6]" >/dev/null
-grep -q 'v1.6.7' "${BRACKET_SH}/cfg_claude[v1.6]/rules/speckit-bridge.md"
+grep -q 'v1.6.8' "${BRACKET_SH}/cfg_claude[v1.6]/rules/speckit-bridge.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_claude[v1.6]" "AUD-001(install.sh claude)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.6]" >/dev/null
 grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
-grep -q 'v1.6.7' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
+grep -q 'v1.6.8' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_cursor[v1.6]" "AUD-001(install.sh cursor)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.6]" >/dev/null
-grep -q 'v1.6.7' "${BRACKET_SH}/ws[v1.6]/AGENTS.md"
+grep -q 'v1.6.8' "${BRACKET_SH}/ws[v1.6]/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/ws[v1.6]" "AUD-001(install.sh workspace)"
 
 # AUD-014: Reject empty/whitespace --workspace-path and warn when --config-root is passed with --target workspace
@@ -2147,24 +2397,29 @@ for mode in ("py", "node", "posix"):
         (d / name).write_bytes(data)
 PY
 bash -c 'source "$1"; PY_RT="$2"; PY_WIN32="$3"; NODE_BIN=""; NODE_WIN32="false"; normalize_utf8_lf "$4"' _ "$NORM_HELPER_SH" "$PY_BIN" "$([ "$IS_WIN_PY" -eq 1 ] && echo true || echo false)" "${NORM_PAR_DIR}/py"
-bash -c '
-  source "$1"
-  PY_RT=""; PY_WIN32="false"
-  NODE_BIN="$(command -v node)"
-  NODE_WIN32="false"
-  if command -v cygpath >/dev/null 2>&1 && "$NODE_BIN" -e "process.exit(process.platform===\"win32\"?0:1)" 2>/dev/null; then
-    NODE_WIN32="true"
-  fi
-  normalize_utf8_lf "$2"
-' _ "$NORM_HELPER_SH" "${NORM_PAR_DIR}/node"
+if [ "$HAS_NODE" -eq 1 ]; then
+  bash -c '
+    source "$1"
+    PY_RT=""; PY_WIN32="false"
+    NODE_BIN="$(command -v node)"
+    NODE_WIN32="false"
+    if command -v cygpath >/dev/null 2>&1 && "$NODE_BIN" -e "process.exit(process.platform===\"win32\"?0:1)" 2>/dev/null; then
+      NODE_WIN32="true"
+    fi
+    normalize_utf8_lf "$2"
+  ' _ "$NORM_HELPER_SH" "${NORM_PAR_DIR}/node"
+else
+  echo "[INFO] node not on PATH; skipping normalize_utf8_lf Node.js parity branch."
+fi
 bash -c '
   source "$1"
   PY_RT=""; PY_WIN32="false"; NODE_BIN=""; NODE_WIN32="false"
   normalize_utf8_lf "$2"
 ' _ "$NORM_HELPER_SH" "${NORM_PAR_DIR}/posix"
-"$PY_BIN" - "$(host_path "${NORM_PAR_DIR}")" <<'PY'
+"$PY_BIN" - "$(host_path "${NORM_PAR_DIR}")" "$HAS_NODE" <<'PY'
 import pathlib, sys
 base = pathlib.Path(sys.argv[1])
+has_node = sys.argv[2] == "1"
 bom = b"\xef\xbb\xbf"
 expected = {
     "a.js": b"const x = 1;\nconst y = 2;\n",
@@ -2179,7 +2434,8 @@ expected = {
     "empty.txt": b"",
     ".md": bom + b"dotfile\r\n",
 }
-for mode in ("py", "node", "posix"):
+modes = ("py", "node", "posix") if has_node else ("py", "posix")
+for mode in modes:
     for name, exp in expected.items():
         act = (base / mode / name).read_bytes()
         assert act == exp, f"NEW-007({mode}) {name}: {act!r} != {exp!r}"
@@ -2200,7 +2456,7 @@ skill_count_full="$(find "${INST_FULL}/skills" -mindepth 1 -maxdepth 1 -type d -
 assert_eq "$skill_count_full" "13" "install.sh default installs all 13 skills"
 [ ! -e "${INST_FULL}/plugins/speckit-graph" ]
 [ ! -e "${INST_FULL}/skills/speckit-graph" ]
-grep -q '"version": "1.6.7"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.6.8"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 [ -f "${INST_FULL}/plugins/speckit-bridge/assets/logo.svg" ]
 assert_dir_utf8_no_bom_lf "${INST_FULL}" "AUD-001(install.sh antigravity full)"
@@ -2217,7 +2473,7 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 [ -f "${INST_ADDON}/skills/speckit-autoloop/references/autoloop-protocol.md" ]
 [ ! -e "${INST_ADDON}/plugins/speckit-graph" ]
 [ ! -e "${INST_ADDON}/skills/speckit-graph" ]
-grep -q '"version": "1.6.7"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.6.8"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 [ -f "${INST_ADDON}/plugins/speckit-bridge/assets/logo.svg" ]
 
@@ -2273,7 +2529,7 @@ run_graph_bash_suite() {
   custom_gp="$(speckit_graph_resolve_path "${rp_dir}" "" "custom_out" | tr -d '\r')"
   printf '%s\n' "$custom_gp" | grep -q '/custom_out/graph\.json$'
 
-  # 1b-ext. NEW-165-007: speckit_graph_resolve_path CWD fallback symmetry (no sibling/child-subdir decoy; parent-CWD no doubling)
+  # 1b-ext. NEW-165-007 (Part 1): speckit_graph_resolve_path CWD fallback symmetry (no sibling/child-subdir decoy across abs & relative RepoRoot; parent-CWD no doubling)
   local rp165_par="${root_dir}/rp165_007_par"
   local rp165_repo="${rp165_par}/proj[v1.6]"
   local rp165_sib="${root_dir}/rp165_007_sib"
@@ -2282,25 +2538,27 @@ run_graph_bash_suite() {
   printf '{}\n' > "${rp165_repo}/graphify-out/graph.json"
   printf '{"decoy":"sib"}\n' > "${rp165_sib}/custom/graph.json"
   printf '{"decoy":"sub"}\n' > "${rp165_sub}/custom/graph.json"
-  local rp165_got_sib rp165_got_sub rp165_got_par
+  local rp165_got_sib rp165_got_sub rp165_got_par rp165_got_sib_rel rp165_got_sub_rel
   rp165_got_sib="$(cd "$rp165_sib" && speckit_graph_resolve_path "$rp165_repo" "custom/graph.json" | tr -d '\r')"
   rp165_got_sub="$(cd "$rp165_sub" && speckit_graph_resolve_path "$rp165_repo" "custom/graph.json" | tr -d '\r')"
+  rp165_got_sib_rel="$(cd "$rp165_sib" && speckit_graph_resolve_path "../rp165_007_par/proj[v1.6]" "custom/graph.json" | tr -d '\r')"
+  rp165_got_sub_rel="$(cd "$rp165_sub" && speckit_graph_resolve_path ".." "custom/graph.json" | tr -d '\r')"
   rp165_got_par="$(cd "$rp165_par" && speckit_graph_resolve_path "proj[v1.6]" "proj[v1.6]/graphify-out/graph.json" | tr -d '\r')"
-  node - "$(host_path "$rp165_repo")" "$rp165_got_sib" "$rp165_got_sub" "$rp165_got_par" "${label}(NEW-165-007)" <<'JS'
-const assert = require("assert");
-const path = require("path");
-const [repoHost, gotSib, gotSub, gotPar, tag] = process.argv.slice(2);
-const norm = (p) => {
-  const s = p.replace(/\\/g, "/");
-  return process.platform === "win32" ? s.toLowerCase() : s;
-};
-const expCustom = path.resolve(repoHost, "custom/graph.json").replace(/\\/g, "/");
-const expPar = path.resolve(repoHost, "graphify-out/graph.json").replace(/\\/g, "/");
-assert.strictEqual(norm(gotSib), norm(expCustom), tag + " sib: must resolve to RepoRoot/custom/graph.json, got " + gotSib);
-assert.strictEqual(norm(gotSub), norm(expCustom), tag + " sub: must resolve to RepoRoot/custom/graph.json, got " + gotSub);
-assert.strictEqual(norm(gotPar), norm(expPar), tag + " parent: must resolve without doubling, got " + gotPar);
-assert.ok(!gotPar.includes("proj[v1.6]/proj[v1.6]"), tag + " parent: doubled proj[v1.6]");
-JS
+  "$PY_EXE" - "$(host_path "$rp165_repo")" "$rp165_got_sib" "$rp165_got_sub" "$rp165_got_sib_rel" "$rp165_got_sub_rel" "$rp165_got_par" "${label}(NEW-165-007 Part 1)" <<'PY'
+import os, sys
+repo_host, got_sib, got_sub, got_sib_rel, got_sub_rel, got_par, tag = sys.argv[1:]
+def norm(p):
+    s = p.replace("\\", "/")
+    return s.lower() if sys.platform == "win32" else s
+exp_custom = os.path.abspath(os.path.join(repo_host, "custom/graph.json")).replace("\\", "/")
+exp_par = os.path.abspath(os.path.join(repo_host, "graphify-out/graph.json")).replace("\\", "/")
+assert norm(got_sib) == norm(exp_custom), f"{tag} sib: expected {exp_custom}, got {got_sib}"
+assert norm(got_sub) == norm(exp_custom), f"{tag} sub: expected {exp_custom}, got {got_sub}"
+assert norm(got_sib_rel) == norm(exp_custom), f"{tag} sib_rel(../proj[v1.6]): expected {exp_custom}, got {got_sib_rel}"
+assert norm(got_sub_rel) == norm(exp_custom), f"{tag} sub_rel(..): expected {exp_custom}, got {got_sub_rel}"
+assert norm(got_par) == norm(exp_par), f"{tag} parent: expected {exp_par}, got {got_par}"
+assert "proj[v1.6]/proj[v1.6]" not in got_par, f"{tag} parent: doubled proj[v1.6]"
+PY
 
   # 1c. AUD-030: --graph-path src/graph.json excludes src/graph.json without hiding drifted src/app.py
   local gp_drift="${root_dir}/src_drift[v1.6.3]"
@@ -2319,7 +2577,7 @@ JS
   printf '{"built_at_commit":"%s","nodes":[],"edges":[]}\n' "$sd_base" > "${gp_drift}/src/graph.json"
   printf 'def f(): return 2\n' > "${gp_drift}/src/app.py"
   sd_out="$(speckit_graph_git_drift "${gp_drift}" "src/graph.json" "$sd_base" | tr -d '\r')"
-  node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.stale_files.join(","),"src/app.py",process.argv[2]);' "$sd_out" "${label}(AUD-030): --graph-path src/graph.json drift"
+  "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert ",".join(o["stale_files"])=="src/app.py", sys.argv[2]' "$sd_out" "${label}(AUD-030): --graph-path src/graph.json drift"
 
   # 2. Setup Git repo with deterministic commit hashes and UTF-8 BOM fixtures
   printf 'def verify_token(): return True\n' > "${proj}/src/auth.py"
@@ -2348,46 +2606,46 @@ JS
   printf '{}\n' > "${proj}/.specify/state.json"
   printf '# Temp\n' > "${proj}/specs/001-demo/impact-report.md"
 
-  node - "$(host_path "${proj}/graphify-out/graph.json")" "$(host_path "${proj}/graphify-out/graph_unreach.json")" "$(host_path "${proj}/graphify-out/graph_edges.json")" "$base_sha" <<'JS'
-const fs = require("fs");
-const [pLinks, pUnreach, pEdges, baseSha] = process.argv.slice(2);
-const nodes = [
-  { id: "f_auth", label: "auth.py", source_file: "src/auth.py", source_location: "L1", file_type: "code" },
-  { id: "n_verify", label: "verify_token()", source_file: "src/auth.py", source_location: "L10", file_type: "code" },
-  { id: "f_api", label: "src/api.py", source_file: "src/api.py", source_location: "L5", file_type: "code" },
-  { id: "n_login", label: "handle_login()", source_file: "src/api.py", source_location: "L12", file_type: "code" },
-  { id: "n_cli", label: "run_cli()", source_file: "src/cli.py", source_location: "L8", file_type: "code" },
-  { id: "n_worker", label: "run_worker()", source_file: "src/worker.py", source_location: "L4", file_type: "code" },
-  { id: "n_charge", label: "charge_card()", source_file: "src/billing.py", source_location: "L9", file_type: "code" },
-  { id: "n_tauth", label: "test_verify_token()", source_file: "tests/test_auth.py", source_location: "L3", file_type: "code" },
-  { id: "n_ext1", label: "jwt.decode()", source_file: "jwt.py", external: true, file_type: "code" },
-  { id: "n_ext2", label: "os.getenv()", source_file: "os.py", type: "external", file_type: "code" },
-  { id: "n_doc", label: "Spec Doc", source_file: "specs/001-demo/spec.md", file_type: "document" },
-  { id: "n_concept", label: "Auth Concept", source_file: "src/auth.py", file_type: "concept" },
-  { id: "n_mdcode", label: "Readme Sym", source_file: "README.md", file_type: "code" }
-];
-const links = [
-  { source: "f_auth", target: "n_verify", relation: "defines" },
-  { source: "f_api", target: "n_login", relation: "defines" },
-  { source: "n_login", target: "n_verify", relation: "calls", source_location: "L14" },
-  { source: "n_verify", target: "n_cli", relation: "calls", reverse_call: { source_location: "L9" } },
-  { source: "n_worker", target: "n_verify", relation: "calls", source_location: "L6" },
-  { source: "n_tauth", target: "n_verify", relation: "calls", source_location: "L4" },
-  { source: "n_verify", target: "n_ext1", relation: "calls" },
-  { source: "n_verify", target: "n_ext2", relation: "calls" }
-];
-fs.writeFileSync(pLinks, "\uFEFF" + JSON.stringify({ built_at_commit: baseSha, nodes, links }, null, 2) + "\n", "utf8");
-fs.writeFileSync(pUnreach, JSON.stringify({ built_at_commit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", nodes, links }, null, 2) + "\n", "utf8");
-fs.writeFileSync(pEdges, JSON.stringify({
-  nodes,
-  edges: [
-    { source: "n_login", target: "n_verify", relation: "calls", source_location: "L14" },
-    { source: "n_cli", target: "n_verify", relation: "imports", source_location: "L2" },
-    { source: "n_worker", target: "n_verify", relation: "calls", source_location: "L6" },
-    { source: "n_tauth", target: "n_verify", relation: "calls", source_location: "L4" }
-  ]
-}, null, 2) + "\n", "utf8");
-JS
+  "$PY_EXE" - "$(host_path "${proj}/graphify-out/graph.json")" "$(host_path "${proj}/graphify-out/graph_unreach.json")" "$(host_path "${proj}/graphify-out/graph_edges.json")" "$base_sha" <<'PY'
+import json, pathlib, sys
+p_links, p_unreach, p_edges, base_sha = sys.argv[1:]
+nodes = [
+    {"id": "f_auth", "label": "auth.py", "source_file": "src/auth.py", "source_location": "L1", "file_type": "code"},
+    {"id": "n_verify", "label": "verify_token()", "source_file": "src/auth.py", "source_location": "L10", "file_type": "code"},
+    {"id": "f_api", "label": "src/api.py", "source_file": "src/api.py", "source_location": "L5", "file_type": "code"},
+    {"id": "n_login", "label": "handle_login()", "source_file": "src/api.py", "source_location": "L12", "file_type": "code"},
+    {"id": "n_cli", "label": "run_cli()", "source_file": "src/cli.py", "source_location": "L8", "file_type": "code"},
+    {"id": "n_worker", "label": "run_worker()", "source_file": "src/worker.py", "source_location": "L4", "file_type": "code"},
+    {"id": "n_charge", "label": "charge_card()", "source_file": "src/billing.py", "source_location": "L9", "file_type": "code"},
+    {"id": "n_tauth", "label": "test_verify_token()", "source_file": "tests/test_auth.py", "source_location": "L3", "file_type": "code"},
+    {"id": "n_ext1", "label": "jwt.decode()", "source_file": "jwt.py", "external": True, "file_type": "code"},
+    {"id": "n_ext2", "label": "os.getenv()", "source_file": "os.py", "type": "external", "file_type": "code"},
+    {"id": "n_doc", "label": "Spec Doc", "source_file": "specs/001-demo/spec.md", "file_type": "document"},
+    {"id": "n_concept", "label": "Auth Concept", "source_file": "src/auth.py", "file_type": "concept"},
+    {"id": "n_mdcode", "label": "Readme Sym", "source_file": "README.md", "file_type": "code"},
+]
+links = [
+    {"source": "f_auth", "target": "n_verify", "relation": "defines"},
+    {"source": "f_api", "target": "n_login", "relation": "defines"},
+    {"source": "n_login", "target": "n_verify", "relation": "calls", "source_location": "L14"},
+    {"source": "n_verify", "target": "n_cli", "relation": "calls", "reverse_call": {"source_location": "L9"}},
+    {"source": "n_worker", "target": "n_verify", "relation": "calls", "source_location": "L6"},
+    {"source": "n_tauth", "target": "n_verify", "relation": "calls", "source_location": "L4"},
+    {"source": "n_verify", "target": "n_ext1", "relation": "calls"},
+    {"source": "n_verify", "target": "n_ext2", "relation": "calls"},
+]
+pathlib.Path(p_links).write_bytes(b"\xef\xbb\xbf" + (json.dumps({"built_at_commit": base_sha, "nodes": nodes, "links": links}, indent=2) + "\n").encode("utf-8"))
+pathlib.Path(p_unreach).write_bytes((json.dumps({"built_at_commit": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "nodes": nodes, "links": links}, indent=2) + "\n").encode("utf-8"))
+pathlib.Path(p_edges).write_bytes((json.dumps({
+    "nodes": nodes,
+    "edges": [
+        {"source": "n_login", "target": "n_verify", "relation": "calls", "source_location": "L14"},
+        {"source": "n_cli", "target": "n_verify", "relation": "imports", "source_location": "L2"},
+        {"source": "n_worker", "target": "n_verify", "relation": "calls", "source_location": "L6"},
+        {"source": "n_tauth", "target": "n_verify", "relation": "calls", "source_location": "L4"},
+    ],
+}, indent=2) + "\n").encode("utf-8"))
+PY
 
   # Unborn HEAD + Non-Git fixtures
   mkdir -p "${unborn}/src" "${unborn}/graphify-out" "${nongit}/graphify-out"
@@ -2427,7 +2685,7 @@ EOF
 
     imp_links_json="$(speckit_graph_local_impact "proj[v1.6]/graphify-out/graph.json" "proj[v1.6]/specs/001-demo/tasks.md" "proj[v1.6]/specs/001-demo/plan.md" "" "proj[v1.6]" "proj[v1.6]/specs/001-demo/impact-report.md" | tr -d '\r')"
     imp_edges_json="$(speckit_graph_local_impact "proj[v1.6]/graphify-out/graph_edges.json" "proj[v1.6]/specs/001-demo/tasks.md" "proj[v1.6]/specs/001-demo/plan.md" "" "proj[v1.6]" "" | tr -d '\r')"
-    findings_json="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).recommended_findings));' "$imp_links_json")"
+    findings_json="$("$PY_EXE" -c 'import json,sys; sys.stdout.write(json.dumps(json.loads(sys.argv[1])["recommended_findings"]))' "$imp_links_json")"
 
     cat <<'EOF' > "proj[v1.6]/specs/001-demo/tasks_apply.md"
 ## Phase 1: Setup
@@ -2437,87 +2695,83 @@ EOF
 - [ ] T010 Implement login handler in `src/api.py`
 EOF
     local sha_init sha_after_empty sha_after_ro sha_after_apply sha_after_idemp
-    sha_init="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    sha_init="$("$PY_EXE" -c 'import hashlib,pathlib,sys; sys.stdout.write(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
 
     app_empty_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" '[]' | tr -d '\r')"
-    sha_after_empty="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    sha_after_empty="$("$PY_EXE" -c 'import hashlib,pathlib,sys; sys.stdout.write(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
     assert_eq "$sha_after_empty" "$sha_init" "${label}: empty findings leaves tasks_apply.md 0-byte unchanged"
 
     app_ro_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" "$findings_json" | tr -d '\r')"
-    sha_after_ro="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    sha_after_ro="$("$PY_EXE" -c 'import hashlib,pathlib,sys; sys.stdout.write(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
     assert_eq "$sha_after_ro" "$sha_init" "${label}: Read-Only preview leaves tasks_apply.md 0-byte unchanged"
 
     app_do_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" "$findings_json" --apply | tr -d '\r')"
-    sha_after_apply="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    sha_after_apply="$("$PY_EXE" -c 'import hashlib,pathlib,sys; sys.stdout.write(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
     if [ "$sha_after_apply" = "$sha_init" ]; then
       echo "ASSERT FAILED: ${label}: --apply did not append tasks" >&2
       exit 1
     fi
 
     app_idemp_json="$(speckit_graph_apply_tasks "proj[v1.6]/specs/001-demo/tasks_apply.md" "$findings_json" --apply | tr -d '\r')"
-    sha_after_idemp="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
+    sha_after_idemp="$("$PY_EXE" -c 'import hashlib,pathlib,sys; sys.stdout.write(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "${proj}/specs/001-demo/tasks_apply.md")")"
     assert_eq "$sha_after_idemp" "$sha_after_apply" "${label}: idempotent --apply with open covering tasks leaves tasks_apply.md 0-byte unchanged"
 
-    node - "$label" "$base_sha" "$head_sha" "$(host_path "${proj}/specs/001-demo/graph-context.md")" "$(host_path "${proj}/specs/001-demo/impact-report.md")" "$(host_path "${proj}/specs/001-demo/tasks_apply.md")" "$(host_path "$out_summary_file")" "$scout_json" "$scout_unreach_json" "$scout_unborn_json" "$scout_nongit_json" "$imp_links_json" "$imp_edges_json" "$app_empty_json" "$app_ro_json" "$app_do_json" "$app_idemp_json" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [label, baseSha, headSha, ctxPath, impPath, tasksAppPath, outPath, sStr, sUnStr, sUbStr, sNgStr, iLinksStr, iEdgesStr, aEmpStr, aRoStr, aDoStr, aIdStr] = process.argv.slice(2);
-const s = JSON.parse(sStr), sUn = JSON.parse(sUnStr), sUb = JSON.parse(sUbStr), sNg = JSON.parse(sNgStr);
-const iL = JSON.parse(iLinksStr), iE = JSON.parse(iEdgesStr);
-const aEmp = JSON.parse(aEmpStr), aRo = JSON.parse(aRoStr), aDo = JSON.parse(aDoStr), aId = JSON.parse(aIdStr);
+    "$PY_EXE" - "$label" "$base_sha" "$head_sha" "$(host_path "${proj}/specs/001-demo/graph-context.md")" "$(host_path "${proj}/specs/001-demo/impact-report.md")" "$(host_path "${proj}/specs/001-demo/tasks_apply.md")" "$(host_path "$out_summary_file")" "$scout_json" "$scout_unreach_json" "$scout_unborn_json" "$scout_nongit_json" "$imp_links_json" "$imp_edges_json" "$app_empty_json" "$app_ro_json" "$app_do_json" "$app_idemp_json" <<'PY'
+import json, pathlib, sys
+label, base_sha, head_sha, ctx_path, imp_path, tasks_app_path, out_path, s_str, s_un_str, s_ub_str, s_ng_str, i_links_str, i_edges_str, a_emp_str, a_ro_str, a_do_str, a_id_str = sys.argv[1:]
+s, s_un, s_ub, s_ng = json.loads(s_str), json.loads(s_un_str), json.loads(s_ub_str), json.loads(s_ng_str)
+i_l, i_e = json.loads(i_links_str), json.loads(i_edges_str)
+a_emp, a_ro, a_do, a_id = json.loads(a_emp_str), json.loads(a_ro_str), json.loads(a_do_str), json.loads(a_id_str)
 
-assert.strictEqual(s.backend, "local_graph_json", label + ": scout backend");
-assert.strictEqual(s.graph_commit, baseSha, label + ": scout graph_commit");
-assert.strictEqual(s.head_sha, headSha, label + ": scout head_sha");
-assert.strictEqual(s.graph_commit_reachable, true, label + ": scout reachable");
-assert.strictEqual(s.stale_files.join(","), "src/auth.py,src/untracked.py", label + ": scout stale_files exclusions");
-assert.strictEqual(s.ranked_files[0].file, "src/auth.py", label + ": scout ranked_files[0]");
-const symLabels = s.reusable_symbols.map(x => x.label);
-assert.ok(symLabels.includes("verify_token()"), label + ": scout includes verify_token()");
-for (const bad of ["auth.py", "src/api.py", "jwt.decode()", "os.getenv()", "Spec Doc", "Auth Concept", "Readme Sym"]) {
-  assert.ok(!symLabels.includes(bad), label + ": scout filters " + bad);
-}
-assert.strictEqual(sUn.graph_commit_reachable, false, label + ": unreachable SHA");
-assert.strictEqual(sUb.graph_commit, null, label + ": unborn missing SHA");
-assert.strictEqual(sUb.head_sha, null, label + ": unborn HEAD null");
-assert.strictEqual(sUb.stale_files.join(","), "src/seed.py", label + ": unborn untracked stale");
-assert.strictEqual(sNg.head_sha, null, label + ": nongit HEAD null");
-assert.strictEqual(sNg.stale_files.length, 0, label + ": nongit stale empty");
+assert s["backend"] == "local_graph_json", label + ": scout backend"
+assert s["graph_commit"] == base_sha, label + ": scout graph_commit"
+assert s["head_sha"] == head_sha, label + ": scout head_sha"
+assert s["graph_commit_reachable"] is True, label + ": scout reachable"
+assert ",".join(s["stale_files"]) == "src/auth.py,src/untracked.py", label + ": scout stale_files exclusions"
+assert s["ranked_files"][0]["file"] == "src/auth.py", label + ": scout ranked_files[0]"
+sym_labels = [x["label"] for x in s["reusable_symbols"]]
+assert "verify_token()" in sym_labels, label + ": scout includes verify_token()"
+for bad in ("auth.py", "src/api.py", "jwt.decode()", "os.getenv()", "Spec Doc", "Auth Concept", "Readme Sym"):
+    assert bad not in sym_labels, label + ": scout filters " + bad
+assert s_un["graph_commit_reachable"] is False, label + ": unreachable SHA"
+assert s_ub["graph_commit"] is None, label + ": unborn missing SHA"
+assert s_ub["head_sha"] is None, label + ": unborn HEAD null"
+assert ",".join(s_ub["stale_files"]) == "src/seed.py", label + ": unborn untracked stale"
+assert s_ng["head_sha"] is None, label + ": nongit HEAD null"
+assert len(s_ng["stale_files"]) == 0, label + ": nongit stale empty"
 
-assert.strictEqual(iL.target_files.join(","), "src/api.py,src/auth.py,src/billing.py", label + ": impact links targets (Entity.field & spec.md guard)");
-assert.strictEqual(iL.unaddressed_callers.map(c => `${c.caller_file}:${c.relation}`).join(","), "src/cli.py:calls", label + ": impact links reverse_call caller");
-assert.strictEqual(iL.linked_tests.map(t => t.test_file).join(","), "tests/test_auth.py", label + ": impact links linked_tests");
-assert.strictEqual(iL.missing_tests.map(t => t.target_file).join(","), "src/api.py,src/billing.py", label + ": impact links missing_tests");
-assert.strictEqual(iL.parallel_collisions.map(c => `${c.task_a}<->${c.task_b}:${c.relation}`).join(","), "T002<->T010:calls,T002<->T100:same_file,T010<->T100:calls", label + ": impact links numeric [P] collisions");
+assert ",".join(i_l["target_files"]) == "src/api.py,src/auth.py,src/billing.py", label + ": impact links targets (Entity.field & spec.md guard)"
+assert ",".join(f"{c['caller_file']}:{c['relation']}" for c in i_l["unaddressed_callers"]) == "src/cli.py:calls", label + ": impact links reverse_call caller"
+assert ",".join(t["test_file"] for t in i_l["linked_tests"]) == "tests/test_auth.py", label + ": impact links linked_tests"
+assert ",".join(t["target_file"] for t in i_l["missing_tests"]) == "src/api.py,src/billing.py", label + ": impact links missing_tests"
+assert ",".join(f"{c['task_a']}<->{c['task_b']}:{c['relation']}" for c in i_l["parallel_collisions"]) == "T002<->T010:calls,T002<->T100:same_file,T010<->T100:calls", label + ": impact links numeric [P] collisions"
 
-assert.strictEqual(iE.graph_commit, null, label + ": impact edges missing built_at_commit");
-assert.strictEqual(iE.unaddressed_callers.map(c => `${c.caller_file}:${c.relation}`).join(","), "src/cli.py:imports", label + ": impact edges caller");
-assert.strictEqual(iE.parallel_collisions.map(c => `${c.task_a}<->${c.task_b}:${c.relation}`).join(","), "T002<->T010:calls,T002<->T100:same_file,T010<->T100:calls", label + ": impact edges collisions");
+assert i_e["graph_commit"] is None, label + ": impact edges missing built_at_commit"
+assert ",".join(f"{c['caller_file']}:{c['relation']}" for c in i_e["unaddressed_callers"]) == "src/cli.py:imports", label + ": impact edges caller"
+assert ",".join(f"{c['task_a']}<->{c['task_b']}:{c['relation']}" for c in i_e["parallel_collisions"]) == "T002<->T010:calls,T002<->T100:same_file,T010<->T100:calls", label + ": impact edges collisions"
 
-assert.strictEqual(aEmp.outcome, "no_gaps", label + ": apply empty");
-assert.strictEqual(aEmp.tasks_modified, false, label + ": apply empty unmodified");
-assert.strictEqual(aRo.outcome, "preview_ready", label + ": apply preview");
-assert.strictEqual(aRo.net_new_count, 3, label + ": completed - [X] does not suppress");
-assert.strictEqual(aDo.outcome, "tasks_appended", label + ": apply appended");
-assert.strictEqual(aDo.appended_count, 3, label + ": apply count 3");
-assert.strictEqual(aId.outcome, "open_tasks_pending", label + ": apply idempotent");
-assert.strictEqual(aId.covering_open_tasks.join(","), "T011,T012,T013", label + ": covering open tasks");
+assert a_emp["outcome"] == "no_gaps", label + ": apply empty"
+assert a_emp["tasks_modified"] is False, label + ": apply empty unmodified"
+assert a_ro["outcome"] == "preview_ready", label + ": apply preview"
+assert a_ro["net_new_count"] == 3, label + ": completed - [X] does not suppress"
+assert a_do["outcome"] == "tasks_appended", label + ": apply appended"
+assert a_do["appended_count"] == 3, label + ": apply count 3"
+assert a_id["outcome"] == "open_tasks_pending", label + ": apply idempotent"
+assert ",".join(a_id["covering_open_tasks"]) == "T011,T012,T013", label + ": covering open tasks"
 
-for (const fp of [ctxPath, impPath, tasksAppPath]) {
-  const buf = fs.readFileSync(fp);
-  assert.ok(!(buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF), label + ": BOM-free " + fp);
-  assert.ok(!buf.toString("utf8").includes("\r"), label + ": LF-only " + fp);
-}
-const ctxTxt = fs.readFileSync(ctxPath, "utf8");
-for (const h of ["# Graph Context (Auth Hardening)", "## Snapshot & Integrity Metadata", "- **Feature / Topic**: Auth Hardening", "- **Bound Feature**: specs/001-demo", "## Relevant Touchpoints & Ranked Files", "## Reuse Map (Existing Utilities, Patterns & Contracts)", "## Prior Workspace Memory & Gotchas"]) {
-  assert.ok(ctxTxt.includes(h), label + ": ctx section " + h);
-}
-const impTxt = fs.readFileSync(impPath, "utf8");
-for (const h of ["# Change Impact Report (001-demo)", "## Snapshot & Scope Metadata", "## Unaddressed Callers & Cross-Repository Consumers", "## Linked Tests & Missing Test Coverage Gaps", "## Parallel [P] Task Dependency Collisions & Safe Wave Splitting", "## Recommended Remediation Tasks"]) {
-  assert.ok(impTxt.includes(h), label + ": imp section " + h);
-}
-fs.writeFileSync(outPath, JSON.stringify({ s, sUn, sUb, sNg, iL, iE, aEmp, aRo, aDo, aId, ctxTxt, impTxt, tasksTxt: fs.readFileSync(tasksAppPath, "utf8") }, null, 2) + "\n", "utf8");
-JS
+for fp in (ctx_path, imp_path, tasks_app_path):
+    buf = pathlib.Path(fp).read_bytes()
+    assert not buf.startswith(b"\xef\xbb\xbf"), label + ": BOM-free " + fp
+    assert b"\r" not in buf, label + ": LF-only " + fp
+ctx_txt = pathlib.Path(ctx_path).read_text(encoding="utf-8")
+for h in ("# Graph Context (Auth Hardening)", "## Snapshot & Integrity Metadata", "- **Feature / Topic**: Auth Hardening", "- **Bound Feature**: specs/001-demo", "## Relevant Touchpoints & Ranked Files", "## Reuse Map (Existing Utilities, Patterns & Contracts)", "## Prior Workspace Memory & Gotchas"):
+    assert h in ctx_txt, label + ": ctx section " + h
+imp_txt = pathlib.Path(imp_path).read_text(encoding="utf-8")
+for h in ("# Change Impact Report (001-demo)", "## Snapshot & Scope Metadata", "## Unaddressed Callers & Cross-Repository Consumers", "## Linked Tests & Missing Test Coverage Gaps", "## Parallel [P] Task Dependency Collisions & Safe Wave Splitting", "## Recommended Remediation Tasks"):
+    assert h in imp_txt, label + ": imp section " + h
+tasks_txt = pathlib.Path(tasks_app_path).read_text(encoding="utf-8")
+pathlib.Path(out_path).write_text(json.dumps({"s": s, "sUn": s_un, "sUb": s_ub, "sNg": s_ng, "iL": i_l, "iE": i_e, "aEmp": a_emp, "aRo": a_ro, "aDo": a_do, "aId": a_id, "ctxTxt": ctx_txt, "impTxt": imp_txt, "tasksTxt": tasks_txt}, indent=2) + "\n", encoding="utf-8", newline="\n")
+PY
 
     # M2 Regression tests inside both Python & Node runtimes: Defect #1, Defect #2, Gap #3, and space+bracket 'my proj[v1.6]'
     local m2_dir="${root_dir}/m2_reg[v1.6]"
@@ -2549,7 +2803,7 @@ EOF
     local d1_prev d1_app
     d1_prev="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_def1.md" "$f_api" | tr -d '\r')"
     d1_app="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_def1.md" "$f_api" --apply | tr -d '\r')"
-    node -e 'const a=require("assert"),p=JSON.parse(process.argv[1]),q=JSON.parse(process.argv[2]); a.strictEqual(p.outcome,"preview_ready"); a.strictEqual(p.net_new_count,1); a.strictEqual(q.outcome,"tasks_appended"); a.strictEqual(q.appended_count,1);' "$d1_prev" "$d1_app"
+    "$PY_EXE" -c 'import json,sys; p=json.loads(sys.argv[1]); q=json.loads(sys.argv[2]); assert p["outcome"]=="preview_ready" and p["net_new_count"]==1; assert q["outcome"]=="tasks_appended" and q["appended_count"]==1' "$d1_prev" "$d1_app"
 
     local gen_idx=0
     for gen_line in \
@@ -2561,20 +2815,20 @@ EOF
       printf '## Phase 1: Tests\n%s\n' "$gen_line" > "${m2_dir}/specs/001-reg/tasks_gen_${gen_idx}.md"
       local g_out
       g_out="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_gen_${gen_idx}.md" "$f_api" --apply | tr -d '\r')"
-      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]); a.strictEqual(o.covering_open_tasks.join(","),"T010");' "$g_out" "${label}: genuine test case ${gen_idx}"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="open_tasks_pending", sys.argv[2]; assert ",".join(o["covering_open_tasks"])=="T010"' "$g_out" "${label}: genuine test case ${gen_idx}"
     done
 
     for bad1 in 'tests/test_ab.py' 'tests/ba_test.py'; do
       printf '## Phase 1: Tests\n- [ ] T010 Add tests in %s\n' "$bad1" > "${m2_dir}/specs/001-reg/tasks_1c_bad.md"
       local o_bad1
       o_bad1="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_1c_bad.md" "$f_a" | tr -d '\r')"
-      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]);' "$o_bad1" "${label}: 1-char bad ${bad1}"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="preview_ready", sys.argv[2]' "$o_bad1" "${label}: 1-char bad ${bad1}"
     done
     for good1 in 'tests/test_a.py' 'a_test.py'; do
       printf '## Phase 1: Tests\n- [ ] T010 Add tests in %s\n' "$good1" > "${m2_dir}/specs/001-reg/tasks_1c_good.md"
       local o_good1
       o_good1="$(speckit_graph_apply_tasks "m2_reg[v1.6]/specs/001-reg/tasks_1c_good.md" "$f_a" --apply | tr -d '\r')"
-      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]);' "$o_good1" "${label}: 1-char good ${good1}"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="open_tasks_pending", sys.argv[2]' "$o_good1" "${label}: 1-char good ${good1}"
     done
 
     # Defect #2: punctuated file:line citations preserved in target_files
@@ -2584,7 +2838,7 @@ EOF
 EOF
     local d2_imp
     d2_imp="$(speckit_graph_local_impact "m2_reg[v1.6]/graphify-out/graph.json" "m2_reg[v1.6]/specs/001-reg/tasks_def2.md" "" "" "m2_reg[v1.6]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.target_files.join(","),"src/api.py,src/auth.py,src/b.py,src/id.py",process.argv[2]);' "$d2_imp" "${label}: Defect #2 punctuated file:line"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert ",".join(o["target_files"])=="src/api.py,src/auth.py,src/b.py,src/id.py", sys.argv[2]' "$d2_imp" "${label}: Defect #2 punctuated file:line"
 
     # Gap #3: short-stem paired test isolation in local_impact
     cat <<'EOF' > "${m2_dir}/specs/001-reg/tasks_gap3_false.md"
@@ -2594,7 +2848,7 @@ EOF
 EOF
     local g3_false
     g3_false="$(speckit_graph_local_impact "m2_reg[v1.6]/graphify-out/graph.json" "m2_reg[v1.6]/specs/001-reg/tasks_gap3_false.md" "" "" "m2_reg[v1.6]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.missing_tests.map(x=>x.target_file).join(","),"src/a.py,src/id.py",process.argv[2]);' "$g3_false" "${label}: Gap #3 false pair rejected"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert ",".join(x["target_file"] for x in o["missing_tests"])=="src/a.py,src/id.py", sys.argv[2]' "$g3_false" "${label}: Gap #3 false pair rejected"
 
     cat <<'EOF' > "${m2_dir}/specs/001-reg/tasks_gap3_true.md"
 ## Phase 1: Core
@@ -2603,7 +2857,7 @@ EOF
 EOF
     local g3_true
     g3_true="$(speckit_graph_local_impact "m2_reg[v1.6]/graphify-out/graph.json" "m2_reg[v1.6]/specs/001-reg/tasks_gap3_true.md" "" "" "m2_reg[v1.6]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.missing_tests.length,0,process.argv[2]);' "$g3_true" "${label}: Gap #3 true pair accepted"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert len(o["missing_tests"])==0, sys.argv[2]' "$g3_true" "${label}: Gap #3 true pair accepted"
 
     # Gate 2 regressions (items 2-5) in both Python & Node runtimes
     local g2_dir="${root_dir}/gate2_reg[v1.6]"
@@ -2629,7 +2883,7 @@ JSON
     # Gate 2(5): "links": [] + "edges": [...] fallback
     local g2_s
     g2_s="$(speckit_graph_local_scout "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]" "" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),s=JSON.parse(process.argv[1]); a.strictEqual(s.edge_count,1,process.argv[2]); const sym=s.reusable_symbols.find(x=>x.file==="src/api.py"); a.strictEqual(sym.in_degree,1);' "$g2_s" "${label}: Gate 2(5) links:[] + edges[]"
+    "$PY_EXE" -c 'import json,sys; s=json.loads(sys.argv[1]); assert s["edge_count"]==1, sys.argv[2]; sym=next(x for x in s["reusable_symbols"] if x["file"]=="src/api.py"); assert sym["in_degree"]==1' "$g2_s" "${label}: Gate 2(5) links:[] + edges[]"
 
     # Gate 2(2): Markdown links & #L fragments + src/[id].tsx preservation
     cat <<'EOF' > "${g2_dir}/specs/001-g2/tasks_mdlinks.md"
@@ -2638,32 +2892,32 @@ JSON
 EOF
     local g2_md
     g2_md="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]/specs/001-g2/tasks_mdlinks.md" "" "" "gate2_reg[v1.6]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.target_files.join(","),"src/[id].tsx,src/api.py",process.argv[2]); a.strictEqual(o.unaddressed_callers[0].caller_file,"src/caller.py");' "$g2_md" "${label}: Gate 2(2+5) markdown links & src/[id].tsx"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert ",".join(o["target_files"])=="src/[id].tsx,src/api.py", sys.argv[2]; assert o["unaddressed_callers"][0]["caller_file"]=="src/caller.py"' "$g2_md" "${label}: Gate 2(2+5) markdown links & src/[id].tsx"
 
     # Gate 2(3): Uppercase path canonicalization (SRC/API.PY -> src/api.py)
     printf '## Phase 1: Core\n- [ ] T001 Update SRC/API.PY\n' > "${g2_dir}/specs/001-g2/tasks_upper.md"
     local g2_up1 g2_up2
     g2_up1="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]/specs/001-g2/tasks_upper.md" "" "" "gate2_reg[v1.6]" "" | tr -d '\r')"
     g2_up2="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "" "" "SRC/API.PY" "gate2_reg[v1.6]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o1=JSON.parse(process.argv[1]),o2=JSON.parse(process.argv[2]); a.strictEqual(o1.target_files.join(","),"src/api.py",process.argv[3]); a.strictEqual(o1.unaddressed_callers[0].caller_file,"src/caller.py"); a.strictEqual(o2.target_files.join(","),"src/api.py"); a.strictEqual(o2.unaddressed_callers[0].caller_file,"src/caller.py");' "$g2_up1" "$g2_up2" "${label}: Gate 2(3) uppercase canonicalization"
+    "$PY_EXE" -c 'import json,sys; o1=json.loads(sys.argv[1]); o2=json.loads(sys.argv[2]); assert ",".join(o1["target_files"])=="src/api.py", sys.argv[3]; assert o1["unaddressed_callers"][0]["caller_file"]=="src/caller.py"; assert ",".join(o2["target_files"])=="src/api.py"; assert o2["unaddressed_callers"][0]["caller_file"]=="src/caller.py"' "$g2_up1" "$g2_up2" "${label}: Gate 2(3) uppercase canonicalization"
 
     # Gate 2(4): spec/ directory parity (spec/foo.rb vs specs/001/spec.md & spec.md)
     local f_foo='[{"source_ref":"impact:test:src/foo.rb","category":"missing_test","target_file":"src/foo.rb","caller_file":"","summary":"Add or update automated tests covering '\''src/foo.rb'\''"}]'
     printf '## Phase 1: Tests\n- [ ] T010 Add spec/foo.rb\n' > "${g2_dir}/specs/001-g2/tasks_spec_ok.md"
     local g2_sp_ok
     g2_sp_ok="$(speckit_graph_apply_tasks "gate2_reg[v1.6]/specs/001-g2/tasks_spec_ok.md" "$f_foo" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]); a.strictEqual(o.covering_open_tasks.join(","),"T010");' "$g2_sp_ok" "${label}: Gate 2(4) spec/foo.rb suppresses"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="open_tasks_pending", sys.argv[2]; assert ",".join(o["covering_open_tasks"])=="T010"' "$g2_sp_ok" "${label}: Gate 2(4) spec/foo.rb suppresses"
 
     for bad_spec in 'specs/001/spec.md' 'spec.md'; do
       printf '## Phase 1: Core\n- [ ] T010 Implement src/foo.rb per %s\n' "$bad_spec" > "${g2_dir}/specs/001-g2/tasks_spec_bad.md"
       local g2_sp_bad
       g2_sp_bad="$(speckit_graph_apply_tasks "gate2_reg[v1.6]/specs/001-g2/tasks_spec_bad.md" "$f_foo" | tr -d '\r')"
-      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]);' "$g2_sp_bad" "${label}: Gate 2(4) ${bad_spec} does not suppress"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="preview_ready", sys.argv[2]' "$g2_sp_bad" "${label}: Gate 2(4) ${bad_spec} does not suppress"
     done
     printf '## Phase 1: Core\n- [ ] T001 Implement src/foo.rb\n- [ ] T002 Add spec/foo.rb\n' > "${g2_dir}/specs/001-g2/tasks_spec_imp.md"
     local g2_sp_imp
     g2_sp_imp="$(speckit_graph_local_impact "gate2_reg[v1.6]/graphify-out/graph.json" "gate2_reg[v1.6]/specs/001-g2/tasks_spec_imp.md" "" "" "gate2_reg[v1.6]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.missing_tests.length,0,process.argv[2]);' "$g2_sp_imp" "${label}: Gate 2(4) spec/foo.rb paired in local_impact"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert len(o["missing_tests"])==0, sys.argv[2]' "$g2_sp_imp" "${label}: Gate 2(4) spec/foo.rb paired in local_impact"
 
     # Space + bracket path fixture ('my proj[v1.6]') for scout, impact, and apply_tasks
     local sp_br="${root_dir}/my proj[v1.6]"
@@ -2700,9 +2954,9 @@ JSON
       local sp_s sp_i sp_f sp_a
       sp_s="$(speckit_graph_local_scout "graphify-out/graph.json" "." "core" "specs/001-sp/graph-context.md" "15" "Space Bracket" "specs/001-sp" | tr -d '\r')"
       sp_i="$(speckit_graph_local_impact "graphify-out/graph.json" "specs/001-sp/tasks.md" "specs/001-sp/plan.md" "" "." "specs/001-sp/impact-report.md" | tr -d '\r')"
-      sp_f="$(node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).recommended_findings));' "$sp_i")"
+      sp_f="$("$PY_EXE" -c 'import json,sys; sys.stdout.write(json.dumps(json.loads(sys.argv[1])["recommended_findings"]))' "$sp_i")"
       sp_a="$(speckit_graph_apply_tasks "specs/001-sp/tasks.md" "$sp_f" --apply | tr -d '\r')"
-      node -e 'const a=require("assert"),s=JSON.parse(process.argv[1]),i=JSON.parse(process.argv[2]),ap=JSON.parse(process.argv[3]); a.strictEqual(s.backend,"local_graph_json"); a.strictEqual(i.unaddressed_callers[0].caller_file,"src/caller.py"); a.strictEqual(ap.outcome,"tasks_appended");' "$sp_s" "$sp_i" "$sp_a"
+      "$PY_EXE" -c 'import json,sys; s=json.loads(sys.argv[1]); i=json.loads(sys.argv[2]); ap=json.loads(sys.argv[3]); assert s["backend"]=="local_graph_json"; assert i["unaddressed_callers"][0]["caller_file"]=="src/caller.py"; assert ap["outcome"]=="tasks_appended"' "$sp_s" "$sp_i" "$sp_a"
       [ -f "specs/001-sp/graph-context.md" ]
       [ -f "specs/001-sp/impact-report.md" ]
     )
@@ -2744,7 +2998,7 @@ JSON
 EOF
     local adv_imp7
     adv_imp7="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "adv_reg[v1.6.3]/specs/001-adv/tasks_aud007.md" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.target_files.join(","),"src/[id].tsx,src/api.py,src/auth.py",process.argv[2]+" targets"); a.strictEqual(o.missing_tests.map(x=>x.target_file).join(","),"src/[id].tsx,src/api.py,src/auth.py",process.argv[2]+" missing_tests"); a.strictEqual(o.unaddressed_callers.map(x=>x.caller_file).join(","),"src/cli.py",process.argv[2]+" callers"); a.strictEqual(o.parallel_collisions.map(c=>`${c.task_a}<->${c.task_b}:${c.relation}`).join(","),"T002<->T003:calls",process.argv[2]+" [P] collisions");' "$adv_imp7" "${label}(AUD-007/030)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); tag=sys.argv[2]; assert ",".join(o["target_files"])=="src/[id].tsx,src/api.py,src/auth.py", tag+" targets"; assert ",".join(x["target_file"] for x in o["missing_tests"])=="src/[id].tsx,src/api.py,src/auth.py", tag+" missing_tests"; assert ",".join(x["caller_file"] for x in o["unaddressed_callers"])=="src/cli.py", tag+" callers"; assert ",".join(c["task_a"]+"<->"+c["task_b"]+":"+c["relation"] for c in o["parallel_collisions"])=="T002<->T003:calls", tag+" [P] collisions"' "$adv_imp7" "${label}(AUD-007/030)"
 
     cat <<'EOF' > "${adv_dir}/specs/001-adv/tasks_aud008.md"
 ## Phase 1: Core
@@ -2757,7 +3011,7 @@ EOF
 EOF
     local adv_imp8 adv_imp8_v1 adv_f8 adv_p8 adv_cov8
     adv_imp8="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "adv_reg[v1.6.3]/specs/001-adv/tasks_aud008.md" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),m=o.missing_tests.map(x=>x.target_file); a.ok(m.includes("src/v2/auth.py"),process.argv[2]+" v2/auth"); a.ok(m.includes("src/routes/index.ts"),process.argv[2]+" routes/index.ts"); a.ok(m.includes("src/auth.py"),process.argv[2]+" no tests yet");' "$adv_imp8" "${label}(AUD-008 local_impact)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); m=[x["target_file"] for x in o["missing_tests"]]; tag=sys.argv[2]; assert "src/v2/auth.py" in m, tag+" v2/auth"; assert "src/routes/index.ts" in m, tag+" routes/index.ts"; assert "src/auth.py" in m, tag+" no tests yet"' "$adv_imp8" "${label}(AUD-008 local_impact)"
 
     cat <<'EOF' > "${adv_dir}/specs/001-adv/tasks_aud008_v1.md"
 ## Phase 1: Core
@@ -2765,35 +3019,35 @@ EOF
 - [ ] T011 Update `src/v2/auth.py` token signing
 EOF
     adv_imp8_v1="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "adv_reg[v1.6.3]/specs/001-adv/tasks_aud008_v1.md" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),m=o.missing_tests.map(x=>x.target_file); a.ok(!m.includes("src/v1/auth.py"),process.argv[2]+" v1 covered"); a.ok(m.includes("src/v2/auth.py"),process.argv[2]+" v2 not suppressed");' "$adv_imp8_v1" "${label}(AUD-008 v1 vs v2)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); m=[x["target_file"] for x in o["missing_tests"]]; tag=sys.argv[2]; assert "src/v1/auth.py" not in m, tag+" v1 covered"; assert "src/v2/auth.py" in m, tag+" v2 not suppressed"' "$adv_imp8_v1" "${label}(AUD-008 v1 vs v2)"
 
     adv_f8='[{"source_ref":"impact:test:src/v2/auth.py","category":"missing_test","target_file":"src/v2/auth.py","caller_file":"","summary":"Add tests for src/v2/auth.py"},{"source_ref":"impact:test:src/routes/index.ts","category":"missing_test","target_file":"src/routes/index.ts","caller_file":"","summary":"Add tests for src/routes/index.ts"},{"source_ref":"impact:test:src/auth.py","category":"missing_test","target_file":"src/auth.py","caller_file":"","summary":"Add tests for src/auth.py"},{"source_ref":"impact:caller:src/cli.py->src/auth.py","category":"unaddressed_caller","target_file":"src/auth.py","caller_file":"src/cli.py","summary":"Verify caller src/cli.py for src/auth.py"}]'
     adv_p8="$(speckit_graph_apply_tasks "adv_reg[v1.6.3]/specs/001-adv/tasks_aud008.md" "$adv_f8" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]); a.strictEqual(o.net_new_count,4,process.argv[2]);' "$adv_p8" "${label}(AUD-008 apply)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="preview_ready" and o["net_new_count"]==4, sys.argv[2]' "$adv_p8" "${label}(AUD-008 apply)"
 
     printf '## Phase 1: Core\n- [ ] T020 Update call site in `src/cli.py` for `src/auth.py` contract change\n' > "${adv_dir}/specs/001-adv/tasks_aud008_cov.md"
     adv_cov8="$(speckit_graph_apply_tasks "adv_reg[v1.6.3]/specs/001-adv/tasks_aud008_cov.md" '[{"source_ref":"impact:caller:src/cli.py->src/auth.py","category":"unaddressed_caller","target_file":"src/auth.py","caller_file":"src/cli.py","summary":"Verify caller src/cli.py for src/auth.py"}]' | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]); a.strictEqual(o.covering_open_tasks.join(","),"T020");' "$adv_cov8" "${label}(AUD-008 genuine caller)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="open_tasks_pending", sys.argv[2]; assert ",".join(o["covering_open_tasks"])=="T020"' "$adv_cov8" "${label}(AUD-008 genuine caller)"
 
     # NEW-003: Caller refactor & negated test gerund regression checks (Python & Node)
     printf '## Phase 1: Core\n- [ ] T015 Refactor `src/cli.py`\n' > "${adv_dir}/specs/001-adv/tasks_new003_ref_only.md"
     local n3_ref_only n3_ref_for n3_imp_caller n3_neg_imp n3_neg_apply
     n3_ref_only="$(speckit_graph_apply_tasks "adv_reg[v1.6.3]/specs/001-adv/tasks_new003_ref_only.md" '[{"source_ref":"impact:caller:src/cli.py->src/auth.py","category":"unaddressed_caller","target_file":"src/auth.py","caller_file":"src/cli.py","summary":"Verify caller src/cli.py for src/auth.py"}]' | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]+" refactor only"); a.strictEqual(o.net_new_count,1);' "$n3_ref_only" "${label}(NEW-003)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="preview_ready" and o["net_new_count"]==1, sys.argv[2]+" refactor only"' "$n3_ref_only" "${label}(NEW-003)"
 
     printf '## Phase 1: Core\n- [ ] T015 Refactor `src/cli.py` for `src/auth.py`\n' > "${adv_dir}/specs/001-adv/tasks_new003_ref_for.md"
     n3_ref_for="$(speckit_graph_apply_tasks "adv_reg[v1.6.3]/specs/001-adv/tasks_new003_ref_for.md" '[{"source_ref":"impact:caller:src/cli.py->src/auth.py","category":"unaddressed_caller","target_file":"src/auth.py","caller_file":"src/cli.py","summary":"Verify caller src/cli.py for src/auth.py"}]' | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]+" refactor for"); a.strictEqual(o.covering_open_tasks.join(","),"T015");' "$n3_ref_for" "${label}(NEW-003)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="open_tasks_pending", sys.argv[2]+" refactor for"; assert ",".join(o["covering_open_tasks"])=="T015"' "$n3_ref_for" "${label}(NEW-003)"
 
     printf '## Phase 1: Core\n- [ ] T015 Update impacted caller `src/cli.py`\n' > "${adv_dir}/specs/001-adv/tasks_new003_imp_caller.md"
     n3_imp_caller="$(speckit_graph_apply_tasks "adv_reg[v1.6.3]/specs/001-adv/tasks_new003_imp_caller.md" '[{"source_ref":"impact:caller:src/cli.py->src/auth.py","category":"unaddressed_caller","target_file":"src/auth.py","caller_file":"src/cli.py","summary":"Verify caller src/cli.py for src/auth.py"}]' | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]+" impacted caller"); a.strictEqual(o.covering_open_tasks.join(","),"T015");' "$n3_imp_caller" "${label}(NEW-003)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="open_tasks_pending", sys.argv[2]+" impacted caller"; assert ",".join(o["covering_open_tasks"])=="T015"' "$n3_imp_caller" "${label}(NEW-003)"
 
     printf '## Phase 1: Core\n- [ ] T014 Implement `src/auth.py` (without adding tests)\n- [ ] T016 Implement `src/api.py` (without writing unit tests)\n' > "${adv_dir}/specs/001-adv/tasks_new003_neg.md"
     n3_neg_imp="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "adv_reg[v1.6.3]/specs/001-adv/tasks_new003_neg.md" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]),m=o.missing_tests.map(x=>x.target_file); a.ok(m.includes("src/auth.py")&&m.includes("src/api.py"),process.argv[2]+" negated gerunds");' "$n3_neg_imp" "${label}(NEW-003)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); m=[x["target_file"] for x in o["missing_tests"]]; assert "src/auth.py" in m and "src/api.py" in m, sys.argv[2]+" negated gerunds"' "$n3_neg_imp" "${label}(NEW-003)"
     n3_neg_apply="$(speckit_graph_apply_tasks "adv_reg[v1.6.3]/specs/001-adv/tasks_new003_neg.md" '[{"source_ref":"impact:test:src/auth.py","category":"missing_test","target_file":"src/auth.py","caller_file":"","summary":"Add tests for src/auth.py"},{"source_ref":"impact:test:src/api.py","category":"missing_test","target_file":"src/api.py","caller_file":"","summary":"Add tests for src/api.py"}]' | tr -d '\r')"
-    node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]+" apply negated gerunds"); a.strictEqual(o.net_new_count,2);' "$n3_neg_apply" "${label}(NEW-003)"
+    "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="preview_ready" and o["net_new_count"]==2, sys.argv[2]+" apply negated gerunds"' "$n3_neg_apply" "${label}(NEW-003)"
 
     # NEW-163-003: Full 8 negative + 4 positive test-coverage classification matrix (Python & Node)
     local n163_f='[{"source_ref":"impact:test:src/auth.py","category":"missing_test","target_file":"src/auth.py","caller_file":"","summary":"Add tests for src/auth.py"}]'
@@ -2803,7 +3057,7 @@ EOF
       n163_tf="${adv_dir}/specs/001-adv/tasks_new163_neg_${n163_i}.md"
       printf '## Phase 1: Core\n%s\n' "$n163_line" > "$n163_tf"
       n163_res="$(speckit_graph_apply_tasks "$n163_tf" "$n163_f" | tr -d '\r')"
-      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"preview_ready",process.argv[2]+": must NOT cover -> "+process.argv[3]); a.strictEqual(o.net_new_count,1,process.argv[2]+": net_new_count=1");' "$n163_res" "${label}(NEW-163-003 neg#${n163_i})" "$n163_line"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="preview_ready", sys.argv[2]+": must NOT cover -> "+sys.argv[3]; assert o["net_new_count"]==1, sys.argv[2]+": net_new_count=1"' "$n163_res" "${label}(NEW-163-003 neg#${n163_i})" "$n163_line"
     done <<'EOF_N163_NEG'
 - [ ] T003 Edit src/auth.py (without implementing tests)
 - [ ] T006 Edit src/auth.py (tests not added)
@@ -2819,7 +3073,7 @@ EOF_N163_NEG
       n163_tf="${adv_dir}/specs/001-adv/tasks_new163_pos_${n163_tid}.md"
       printf '## Phase 1: Core\n%s\n' "$n163_line" > "$n163_tf"
       n163_res="$(speckit_graph_apply_tasks "$n163_tf" "$n163_f" | tr -d '\r')"
-      node -e 'const a=require("assert"),o=JSON.parse(process.argv[1]); a.strictEqual(o.outcome,"open_tasks_pending",process.argv[2]+": MUST cover -> "+process.argv[3]); a.strictEqual(o.covering_open_tasks.join(","),process.argv[4],process.argv[2]+": covering id");' "$n163_res" "${label}(NEW-163-003 pos ${n163_tid})" "$n163_line" "$n163_tid"
+      "$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["outcome"]=="open_tasks_pending", sys.argv[2]+": MUST cover -> "+sys.argv[3]; assert ",".join(o["covering_open_tasks"])==sys.argv[4], sys.argv[2]+": covering id"' "$n163_res" "${label}(NEW-163-003 pos ${n163_tid})" "$n163_line" "$n163_tid"
     done <<'EOF_N163_POS'
 T020|- [ ] T020 Add unit tests for src/auth.py
 T021|- [ ] T021 Edit src/auth.py and add unit tests
@@ -2835,14 +3089,14 @@ EOF_N163_POS
       printf '## Phase 1: Core\n%s\n' "$n164_line" > "$n164_tf"
       n164_res="$(speckit_graph_apply_tasks "$n164_tf" "$n163_f" | tr -d '\r')"
       n164_imp="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n164_tf" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-      node - "$n164_res" "$n164_imp" "${label}(NEW-164-004 neg#${n164_i})" "$n164_line" <<'JS'
-const assert = require("assert");
-const [apS, impS, tag, line] = process.argv.slice(2);
-const ap = JSON.parse(apS), imp = JSON.parse(impS);
-assert.strictEqual(ap.outcome, "preview_ready", tag + " apply must NOT cover -> " + line);
-assert.strictEqual(ap.net_new_count, 1, tag + " apply net_new_count=1");
-assert.ok(imp.missing_tests.map(x => x.target_file).includes("src/auth.py"), tag + " local_impact must flag src/auth.py -> " + line);
-JS
+      "$PY_EXE" - "$n164_res" "$n164_imp" "${label}(NEW-164-004 neg#${n164_i})" "$n164_line" <<'PY'
+import json, sys
+ap_s, imp_s, tag, line = sys.argv[1:]
+ap, imp = json.loads(ap_s), json.loads(imp_s)
+assert ap["outcome"] == "preview_ready", tag + " apply must NOT cover -> " + line
+assert ap["net_new_count"] == 1, tag + " apply net_new_count=1"
+assert "src/auth.py" in [x["target_file"] for x in imp["missing_tests"]], tag + " local_impact must flag src/auth.py -> " + line
+PY
     done <<'EOF_N164_NEG'
 - [ ] T101 Add unit tests for src/other.py, and refactor src/auth.py
 - [ ] T102 While adding unit tests for src/other.py, edit src/auth.py
@@ -2859,14 +3113,14 @@ EOF_N164_NEG
       printf '## Phase 1: Core\n%s\n' "$n164_line" > "$n164_tf"
       n164_res="$(speckit_graph_apply_tasks "$n164_tf" "$n163_f" | tr -d '\r')"
       n164_imp="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n164_tf" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-      node - "$n164_res" "$n164_imp" "${label}(NEW-164-004 pos ${n164_tid})" "$n164_line" "$n164_tid" <<'JS'
-const assert = require("assert");
-const [apS, impS, tag, line, tid] = process.argv.slice(2);
-const ap = JSON.parse(apS), imp = JSON.parse(impS);
-assert.strictEqual(ap.outcome, "open_tasks_pending", tag + " apply MUST cover -> " + line);
-assert.strictEqual(ap.covering_open_tasks.join(","), tid, tag + " covering id");
-assert.ok(!imp.missing_tests.map(x => x.target_file).includes("src/auth.py"), tag + " local_impact must suppress src/auth.py -> " + line);
-JS
+      "$PY_EXE" - "$n164_res" "$n164_imp" "${label}(NEW-164-004 pos ${n164_tid})" "$n164_line" "$n164_tid" <<'PY'
+import json, sys
+ap_s, imp_s, tag, line, tid = sys.argv[1:]
+ap, imp = json.loads(ap_s), json.loads(imp_s)
+assert ap["outcome"] == "open_tasks_pending", tag + " apply MUST cover -> " + line
+assert ",".join(ap["covering_open_tasks"]) == tid, tag + " covering id"
+assert "src/auth.py" not in [x["target_file"] for x in imp["missing_tests"]], tag + " local_impact must suppress src/auth.py -> " + line
+PY
     done <<'EOF_N164_POS'
 T120|- [ ] T120 Add unit tests for src/update.py, src/other.py, and src/auth.py
 T121|- [ ] T121 Edit src/auth.py and update tests/test_auth.py
@@ -2880,14 +3134,14 @@ EOF_N164_POS
       printf '## Phase 1: Core\n%s\n' "$n165_line" > "$n165_tf"
       n165_res="$(speckit_graph_apply_tasks "$n165_tf" "$n163_f" | tr -d '\r')"
       n165_imp="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n165_tf" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-      node - "$n165_res" "$n165_imp" "${label}(NEW-165-004 neg#${n165_i})" "$n165_line" <<'JS'
-const assert = require("assert");
-const [apS, impS, tag, line] = process.argv.slice(2);
-const ap = JSON.parse(apS), imp = JSON.parse(impS);
-assert.strictEqual(ap.outcome, "preview_ready", tag + " apply must NOT cover -> " + line);
-assert.strictEqual(ap.net_new_count, 1, tag + " apply net_new_count=1");
-assert.ok(imp.missing_tests.map(x => x.target_file).includes("src/auth.py"), tag + " local_impact must flag src/auth.py -> " + line);
-JS
+      "$PY_EXE" - "$n165_res" "$n165_imp" "${label}(NEW-165-004 neg#${n165_i})" "$n165_line" <<'PY'
+import json, sys
+ap_s, imp_s, tag, line = sys.argv[1:]
+ap, imp = json.loads(ap_s), json.loads(imp_s)
+assert ap["outcome"] == "preview_ready", tag + " apply must NOT cover -> " + line
+assert ap["net_new_count"] == 1, tag + " apply net_new_count=1"
+assert "src/auth.py" in [x["target_file"] for x in imp["missing_tests"]], tag + " local_impact must flag src/auth.py -> " + line
+PY
     done <<'EOF_N165_NEG'
 - [ ] T201 Add unit tests for src/other.py then patch src/auth.py
 - [ ] T202 Add unit tests for src/other.py, also configure src/auth.py
@@ -2907,19 +3161,177 @@ EOF_N165_NEG
       printf '## Phase 1: Core\n%s\n' "$n165_line" > "$n165_tf"
       n165_res="$(speckit_graph_apply_tasks "$n165_tf" "$n163_f" | tr -d '\r')"
       n165_imp="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n165_tf" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
-      node - "$n165_res" "$n165_imp" "${label}(NEW-165-004 pos ${n165_tid})" "$n165_line" "$n165_tid" <<'JS'
-const assert = require("assert");
-const [apS, impS, tag, line, tid] = process.argv.slice(2);
-const ap = JSON.parse(apS), imp = JSON.parse(impS);
-assert.strictEqual(ap.outcome, "open_tasks_pending", tag + " apply MUST cover -> " + line);
-assert.strictEqual(ap.covering_open_tasks.join(","), tid, tag + " covering id");
-assert.ok(!imp.missing_tests.map(x => x.target_file).includes("src/auth.py"), tag + " local_impact must suppress src/auth.py -> " + line);
-JS
+      "$PY_EXE" - "$n165_res" "$n165_imp" "${label}(NEW-165-004 pos ${n165_tid})" "$n165_line" "$n165_tid" <<'PY'
+import json, sys
+ap_s, imp_s, tag, line, tid = sys.argv[1:]
+ap, imp = json.loads(ap_s), json.loads(imp_s)
+assert ap["outcome"] == "open_tasks_pending", tag + " apply MUST cover -> " + line
+assert ",".join(ap["covering_open_tasks"]) == tid, tag + " covering id"
+assert "src/auth.py" not in [x["target_file"] for x in imp["missing_tests"]], tag + " local_impact must suppress src/auth.py -> " + line
+PY
     done <<'EOF_N165_POS'
 T302|- [ ] T302 Add unit tests for src/other.py (fix edge cases) and add unit tests for src/auth.py
 T303|- [ ] T303 Update src/auth.py and src/other.py with unit tests
 T304|- [ ] T304 Add unit tests for src/other.py and also src/auth.py
 EOF_N165_POS
+
+    # NEW-167-006: Passive test negation with intervening target phrase (T111/T117/T118 negative, T112-T116 positive multi-clause boundaries, Python & Node)
+    local n167_t111="${adv_dir}/specs/001-adv/tasks_new167_t111.md"
+    local n167_t112="${adv_dir}/specs/001-adv/tasks_new167_t112.md"
+    local n167_t113="${adv_dir}/specs/001-adv/tasks_new167_t113.md"
+    local n167_t114="${adv_dir}/specs/001-adv/tasks_new167_t114.md"
+    local n167_t115="${adv_dir}/specs/001-adv/tasks_new167_t115.md"
+    local n167_t116="${adv_dir}/specs/001-adv/tasks_new167_t116.md"
+    local n167_t117="${adv_dir}/specs/001-adv/tasks_new167_t117.md"
+    local n167_t118="${adv_dir}/specs/001-adv/tasks_new167_t118.md"
+    printf '## Phase 1: Core\n- [ ] T111 Update src/auth.py (tests for src/auth.py are not needed)\n' > "$n167_t111"
+    printf '## Phase 1: Core\n- [ ] T112 Update src/auth.py and add unit tests for src/auth.py (e2e tests for legacy UI are not needed)\n' > "$n167_t112"
+    printf '## Phase 1: Core\n- [ ] T113 Add unit tests for src/auth.py, manual smoke tests for legacy UI are not needed\n' > "$n167_t113"
+    printf '## Phase 1: Core\n- [ ] T114 Add unit tests for src/auth.py -- e2e tests for legacy UI are not needed\n' > "$n167_t114"
+    "$PY_EXE" - "$(host_path "$n167_t115")" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes("## Phase 1: Core\n- [ ] T115 Add unit tests for src/auth.py \u2014 e2e tests for legacy UI are not needed\n".encode("utf-8"))
+PY
+    printf '## Phase 1: Core\n- [ ] T116 Add unit tests for src/auth.py and e2e tests for legacy UI are not needed\n' > "$n167_t116"
+    printf '## Phase 1: Core\n- [ ] T117 Update src/app_tests_cfg.py (tests for src/tests/auth.py are not needed)\n' > "$n167_t117"
+    printf '## Phase 1: Core\n- [ ] T118 Update src/auth.py (tests for src/tests/auth.py are not needed)\n' > "$n167_t118"
+    local n167_f_cfg='[{"source_ref":"impact:test:src/app_tests_cfg.py","category":"missing_test","target_file":"src/app_tests_cfg.py","caller_file":"","summary":"Add tests for src/app_tests_cfg.py"}]'
+    local n167_a111 n167_i111 n167_a112 n167_i112 n167_a113 n167_i113 n167_a114 n167_i114 n167_a115 n167_i115 n167_a116 n167_i116 n167_a117_auth n167_a117_cfg n167_i117 n167_a118 n167_i118
+    n167_a111="$(speckit_graph_apply_tasks "$n167_t111" "$n163_f" | tr -d '\r')"
+    n167_i111="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t111" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    n167_a112="$(speckit_graph_apply_tasks "$n167_t112" "$n163_f" | tr -d '\r')"
+    n167_i112="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t112" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    n167_a113="$(speckit_graph_apply_tasks "$n167_t113" "$n163_f" | tr -d '\r')"
+    n167_i113="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t113" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    n167_a114="$(speckit_graph_apply_tasks "$n167_t114" "$n163_f" | tr -d '\r')"
+    n167_i114="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t114" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    n167_a115="$(speckit_graph_apply_tasks "$n167_t115" "$n163_f" | tr -d '\r')"
+    n167_i115="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t115" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    n167_a116="$(speckit_graph_apply_tasks "$n167_t116" "$n163_f" | tr -d '\r')"
+    n167_i116="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t116" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    n167_a117_auth="$(speckit_graph_apply_tasks "$n167_t117" "$n163_f" | tr -d '\r')"
+    n167_a117_cfg="$(speckit_graph_apply_tasks "$n167_t117" "$n167_f_cfg" | tr -d '\r')"
+    n167_i117="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t117" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    n167_a118="$(speckit_graph_apply_tasks "$n167_t118" "$n163_f" | tr -d '\r')"
+    n167_i118="$(speckit_graph_local_impact "adv_reg[v1.6.3]/graphify-out/graph.json" "$n167_t118" "" "" "adv_reg[v1.6.3]" "" | tr -d '\r')"
+    "$PY_EXE" - "$n167_a111" "$n167_i111" "$n167_a112" "$n167_i112" "$n167_a113" "$n167_i113" "$n167_a114" "$n167_i114" "$n167_a115" "$n167_i115" "$n167_a116" "$n167_i116" "$n167_a117_auth" "$n167_a117_cfg" "$n167_i117" "$n167_a118" "$n167_i118" "${label}(NEW-167-006)" <<'PY'
+import json, sys
+a111, i111, a112, i112, a113, i113, a114, i114, a115, i115, a116, i116, a117_auth, a117_cfg, i117, a118, i118, tag = sys.argv[1:]
+a1, i1 = json.loads(a111), json.loads(i111)
+a2, i2 = json.loads(a112), json.loads(i112)
+a3, i3 = json.loads(a113), json.loads(i113)
+a4, i4 = json.loads(a114), json.loads(i114)
+a5, i5 = json.loads(a115), json.loads(i115)
+a6, i6 = json.loads(a116), json.loads(i116)
+a7_auth, a7_cfg, i7 = json.loads(a117_auth), json.loads(a117_cfg), json.loads(i117)
+a8, i8 = json.loads(a118), json.loads(i118)
+assert a1["outcome"] == "preview_ready" and a1["net_new_count"] == 1, f"{tag} T111 apply={a1}"
+assert "src/auth.py" in [x["target_file"] for x in i1["missing_tests"]], f"{tag} T111 local_impact={i1['missing_tests']}"
+assert a2["outcome"] == "open_tasks_pending" and a2["covering_open_tasks"] == ["T112"], f"{tag} T112 apply={a2}"
+assert "src/auth.py" not in [x["target_file"] for x in i2["missing_tests"]], f"{tag} T112 local_impact={i2['missing_tests']}"
+assert a3["outcome"] == "open_tasks_pending" and a3["covering_open_tasks"] == ["T113"], f"{tag} T113 apply={a3}"
+assert "src/auth.py" not in [x["target_file"] for x in i3["missing_tests"]], f"{tag} T113 local_impact={i3['missing_tests']}"
+assert a4["outcome"] == "open_tasks_pending" and a4["covering_open_tasks"] == ["T114"], f"{tag} T114 apply={a4}"
+assert "src/auth.py" not in [x["target_file"] for x in i4["missing_tests"]], f"{tag} T114 local_impact={i4['missing_tests']}"
+assert a5["outcome"] == "open_tasks_pending" and a5["covering_open_tasks"] == ["T115"], f"{tag} T115 apply={a5}"
+assert "src/auth.py" not in [x["target_file"] for x in i5["missing_tests"]], f"{tag} T115 local_impact={i5['missing_tests']}"
+assert a6["outcome"] == "open_tasks_pending" and a6["covering_open_tasks"] == ["T116"], f"{tag} T116 apply={a6}"
+assert "src/auth.py" not in [x["target_file"] for x in i6["missing_tests"]], f"{tag} T116 local_impact={i6['missing_tests']}"
+assert a7_auth["outcome"] == "preview_ready" and a7_auth["net_new_count"] == 1, f"{tag} T117 apply(auth)={a7_auth}"
+assert a7_cfg["outcome"] == "preview_ready" and a7_cfg["net_new_count"] == 1, f"{tag} T117 apply(cfg)={a7_cfg}"
+assert "src/app_tests_cfg.py" in [x["target_file"] for x in i7["missing_tests"]], f"{tag} T117 local_impact={i7['missing_tests']}"
+assert a8["outcome"] == "preview_ready" and a8["net_new_count"] == 1, f"{tag} T118 apply={a8}"
+assert "src/auth.py" in [x["target_file"] for x in i8["missing_tests"]], f"{tag} T118 local_impact={i8['missing_tests']}"
+PY
+
+    # NEW-167-001: CR-only & mixed-EOL + UTF-8 BOM tasks.md & plan.md across resolve_mode, local_impact, and apply_tasks (Python & Node)
+    local ge167_dir="${root_dir}/new167_001_eol[v1.6]"
+    mkdir -p "${ge167_dir}/src" "${ge167_dir}/specs/001-eol" "${ge167_dir}/graphify-out"
+    printf 'def verify_auth(): return True\n' > "${ge167_dir}/src/auth.py"
+    printf 'def handle_api(): return True\n' > "${ge167_dir}/src/api.py"
+    printf 'def run_cli(): return True\n' > "${ge167_dir}/src/cli.py"
+    cat <<'JSON' > "${ge167_dir}/graphify-out/graph.json"
+{
+  "nodes": [
+    { "id": "n_auth", "label": "verify_auth()", "source_file": "src/auth.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_api", "label": "handle_api()", "source_file": "src/api.py", "source_location": "L1", "file_type": "code" },
+    { "id": "n_cli", "label": "run_cli()", "source_file": "src/cli.py", "source_location": "L1", "file_type": "code" }
+  ],
+  "links": [
+    { "source": "n_api", "target": "n_auth", "relation": "calls", "source_location": "L5" },
+    { "source": "n_cli", "target": "n_auth", "relation": "calls", "source_location": "L9" }
+  ]
+}
+JSON
+    local ge167_tasks="${ge167_dir}/specs/001-eol/tasks.md"
+    local ge167_plan="${ge167_dir}/specs/001-eol/plan.md"
+    local ge167_tasks_host ge167_plan_host
+    ge167_tasks_host="$(host_path "$ge167_tasks")"
+    ge167_plan_host="$(host_path "$ge167_plan")"
+    # (a) resolve_mode: CR-only + BOM all checked -> sync; mixed-EOL + BOM open -> impact
+    "$PY_EXE" - "$ge167_tasks_host" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(b"\xef\xbb\xbf## Phase 1: Setup\r- [X] T001 Init\r- [x] T002 Done\r")
+PY
+    assert_eq "$(speckit_graph_resolve_mode "${ge167_dir}/specs/001-eol" | tr -d '\r')" "sync" "${label}(NEW-167-001): CR-only + BOM all checked -> sync"
+    "$PY_EXE" - "$ge167_tasks_host" "$ge167_plan_host" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(b"\xef\xbb\xbf## Phase 1: Core\r- [ ] T001 [P] Harden `src/auth.py`\r- [ ] T002 [P] Update `src/api.py`\r")
+pathlib.Path(sys.argv[2]).write_bytes(b"\xef\xbb\xbf# Plan\rTouchpoints: `src/auth.py`, `src/api.py`.\r")
+PY
+    assert_eq "$(speckit_graph_resolve_mode "${ge167_dir}/specs/001-eol" | tr -d '\r')" "impact" "${label}(NEW-167-001): CR-only + BOM open -> impact"
+    local ge167_t_sha0 ge167_p_sha0 ge167_imp ge167_t_sha1 ge167_p_sha1
+    ge167_t_sha0="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_tasks_host" | tr -d '\r')"
+    ge167_p_sha0="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_plan_host" | tr -d '\r')"
+    ge167_imp="$(speckit_graph_local_impact "${ge167_dir}/graphify-out/graph.json" "$ge167_tasks" "$ge167_plan" "" "$ge167_dir" "" | tr -d '\r')"
+    ge167_t_sha1="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_tasks_host" | tr -d '\r')"
+    ge167_p_sha1="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_plan_host" | tr -d '\r')"
+    assert_eq "$ge167_t_sha1" "$ge167_t_sha0" "${label}(NEW-167-001): local_impact leaves CR-only tasks.md 0-byte untouched"
+    assert_eq "$ge167_p_sha1" "$ge167_p_sha0" "${label}(NEW-167-001): local_impact leaves CR-only plan.md 0-byte untouched"
+    "$PY_EXE" - "$ge167_imp" "${label}(NEW-167-001 CR-only local_impact)" <<'PY'
+import json, sys
+o, tag = json.loads(sys.argv[1]), sys.argv[2]
+assert o["target_files"] == ["src/api.py", "src/auth.py"], f"{tag}: target_files={o['target_files']}"
+assert [c["caller_file"] for c in o["unaddressed_callers"]] == ["src/cli.py"], f"{tag}: callers={o['unaddressed_callers']}"
+assert [f"{c['task_a']}<->{c['task_b']}:{c['relation']}" for c in o["parallel_collisions"]] == ["T001<->T002:calls"], f"{tag}: collisions={o['parallel_collisions']}"
+assert [m["target_file"] for m in o["missing_tests"]] == ["src/api.py", "src/auth.py"], f"{tag}: missing_tests={o['missing_tests']}"
+PY
+    # (b) apply_tasks preview on CR-only + BOM tasks.md with covering open task -> open_tasks_pending & raw CR untouched
+    "$PY_EXE" - "$ge167_tasks_host" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(b"\xef\xbb\xbf## Phase 1: Tests\r- [ ] T010 Add unit tests for `src/auth.py`\r")
+PY
+    local ge167_cov_sha0 ge167_cov_res ge167_cov_sha1
+    ge167_cov_sha0="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_tasks_host" | tr -d '\r')"
+    ge167_cov_res="$(speckit_graph_apply_tasks "$ge167_tasks" "$n163_f" | tr -d '\r')"
+    ge167_cov_sha1="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_tasks_host" | tr -d '\r')"
+    assert_eq "$ge167_cov_sha1" "$ge167_cov_sha0" "${label}(NEW-167-001): apply_tasks preview leaves raw CR bytes untouched"
+    "$PY_EXE" - "$ge167_cov_res" "$ge167_tasks_host" "${label}(NEW-167-001 CR-only apply_tasks)" <<'PY'
+import json, pathlib, sys
+o, p, tag = json.loads(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+assert o["outcome"] == "open_tasks_pending", f"{tag}: outcome={o['outcome']}"
+assert o["covering_open_tasks"] == ["T010"] and o["skipped_count"] == 1 and o["net_new_count"] == 0 and o["tasks_modified"] is False, f"{tag}: {o}"
+raw = p.read_bytes()
+assert raw.startswith(b"\xef\xbb\xbf") and b"\r" in raw and b"\n" not in raw, f"{tag}: raw CR/BOM bytes altered"
+PY
+    # (c) Mixed-EOL + BOM tasks.md in local_impact & apply_tasks preview
+    "$PY_EXE" - "$ge167_tasks_host" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(b"\xef\xbb\xbf## Phase 1: Core\r\n- [ ] T001 [P] Harden `src/auth.py`\r- [ ] T002 [P] Update `src/api.py`\n")
+PY
+    local ge167_mix_sha0 ge167_mix_imp ge167_mix_app ge167_mix_sha1
+    ge167_mix_sha0="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_tasks_host" | tr -d '\r')"
+    ge167_mix_imp="$(speckit_graph_local_impact "${ge167_dir}/graphify-out/graph.json" "$ge167_tasks" "$ge167_plan" "" "$ge167_dir" "" | tr -d '\r')"
+    ge167_mix_app="$(speckit_graph_apply_tasks "$ge167_tasks" "$n163_f" | tr -d '\r')"
+    ge167_mix_sha1="$("$PY_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ge167_tasks_host" | tr -d '\r')"
+    assert_eq "$ge167_mix_sha1" "$ge167_mix_sha0" "${label}(NEW-167-001): mixed-EOL tasks.md 0-byte untouched"
+    "$PY_EXE" - "$ge167_mix_imp" "$ge167_mix_app" "${label}(NEW-167-001 mixed-EOL)" <<'PY'
+import json, sys
+imp, app, tag = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3]
+assert imp["target_files"] == ["src/api.py", "src/auth.py"], f"{tag}: target_files={imp['target_files']}"
+assert [f"{c['task_a']}<->{c['task_b']}:{c['relation']}" for c in imp["parallel_collisions"]] == ["T001<->T002:calls"], f"{tag}: collisions"
+assert app["outcome"] == "preview_ready" and app["net_new_count"] == 1 and app["tasks_modified"] is False, f"{tag}: app={app}"
+PY
 
     # NEW-001: End-to-end hooks.after_tasks -> /speckit-autoloop --graph cache interop (Non-Git + Git, Python & Node)
     local n1_mode n1_dir n1_imp_res n1_auto_ws n1_dec
@@ -2942,24 +3354,21 @@ EOF_N165_POS
       n1_imp_res="$(speckit_graph_local_impact "${n1_dir}/graphify-out/graph.json" "${n1_dir}/specs/001-n1/tasks.md" "" "" "$n1_dir" "${n1_dir}/specs/001-n1/impact-report.md" | tr -d '\r')"
       n1_auto_ws="$(autoloop_workspace_status "specs/001-n1/tasks.md" "$n1_dir" | tr -d '\r')"
       n1_dec="$(autoloop_graph_impact_decision "specs/001-n1/tasks.md" "$n1_dir" "team" 1 "running" | tr -d '\r')"
-      node - "$n1_imp_res" "$n1_auto_ws" "$n1_dec" "$(host_path "${n1_dir}/specs/001-n1/impact-report.md")" "${label}(NEW-001 ${n1_mode})" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [impS, wsS, decS, impPath, tag] = process.argv.slice(2);
-const imp = JSON.parse(impS);
-const ws = JSON.parse(wsS);
-const dec = JSON.parse(decS);
-assert.strictEqual(imp.code_tasks_sha256, ws.code_tasks_sha256, tag + ": code_tasks_sha256 mismatch");
-const txt = fs.readFileSync(impPath, "utf8");
-assert.ok(txt.includes("- **Code + Tasks SHA-256**: " + ws.code_tasks_sha256), tag + ": impact-report.md missing stamped hash");
-assert.strictEqual(dec.should_run, false, tag + ": should_run must be false");
-assert.strictEqual(dec.action, "reuse", tag + ": action must be reuse");
-assert.strictEqual(dec.recorded_hash, dec.current_hash, tag + ": recorded_hash must equal current_hash");
-JS
+      "$PY_EXE" - "$n1_imp_res" "$n1_auto_ws" "$n1_dec" "$(host_path "${n1_dir}/specs/001-n1/impact-report.md")" "${label}(NEW-001 ${n1_mode})" <<'PY'
+import json, pathlib, sys
+imp_s, ws_s, dec_s, imp_path, tag = sys.argv[1:]
+imp, ws, dec = json.loads(imp_s), json.loads(ws_s), json.loads(dec_s)
+assert imp["code_tasks_sha256"] == ws["code_tasks_sha256"], tag + ": code_tasks_sha256 mismatch"
+txt = pathlib.Path(imp_path).read_text(encoding="utf-8")
+assert ("- **Code + Tasks SHA-256**: " + ws["code_tasks_sha256"]) in txt, tag + ": impact-report.md missing stamped hash"
+assert dec["should_run"] is False, tag + ": should_run must be false"
+assert dec["action"] == "reuse", tag + ": action must be reuse"
+assert dec["recorded_hash"] == dec["current_hash"], tag + ": recorded_hash must equal current_hash"
+PY
     done
 
     # NEW-163-001: speckit_graph_local_impact from PWD != RepoRoot with decoy specs/ in CWD (Python & Node)
-    local x163_repo="${root_dir}/new163_001_repo[v1.6.7]"
+    local x163_repo="${root_dir}/new163_001_repo[v1.6.8]"
     local x163_decoy="${root_dir}/new163_001_decoy_cwd"
     mkdir -p "${x163_repo}/src" "${x163_repo}/specs/001-n1" "${x163_repo}/graphify-out" "${x163_decoy}/src" "${x163_decoy}/specs/001-n1"
     printf 'def real_fn(): return 42\n' > "${x163_repo}/src/real_mod.py"
@@ -2973,23 +3382,20 @@ JS
     x163_imp="$(cd "$x163_decoy" && speckit_graph_local_impact "graphify-out/graph.json" "specs/001-n1/tasks.md" "specs/001-n1/plan.md" "" "$x163_repo" "specs/001-n1/impact-report.md" | tr -d '\r')"
     x163_ws="$(autoloop_workspace_status "specs/001-n1/tasks.md" "$x163_repo" | tr -d '\r')"
     x163_dec="$(autoloop_graph_impact_decision "specs/001-n1/tasks.md" "$x163_repo" "team" 1 "running" | tr -d '\r')"
-    node - "$x163_imp" "$x163_ws" "$x163_dec" "$(host_path "${x163_repo}/specs/001-n1/impact-report.md")" "$(host_path "${x163_decoy}/specs/001-n1/impact-report.md")" "${label}(NEW-163-001)" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [impS, wsS, decS, realImpPath, decoyImpPath, tag] = process.argv.slice(2);
-const imp = JSON.parse(impS);
-const ws = JSON.parse(wsS);
-const dec = JSON.parse(decS);
-assert.ok(imp.target_files.includes("src/real_mod.py"), tag + ": target_files must include src/real_mod.py");
-assert.ok(!imp.target_files.includes("src/decoy_mod.py"), tag + ": target_files must exclude decoy src/decoy_mod.py");
-assert.ok(imp.code_tasks_sha256 && imp.code_tasks_sha256 === ws.code_tasks_sha256, tag + ": code_tasks_sha256 mismatch");
-assert.ok(fs.existsSync(realImpPath), tag + ": impact-report.md must exist under RepoRoot");
-assert.ok(!fs.existsSync(decoyImpPath), tag + ": impact-report.md must NOT be created in decoy CWD");
-const txt = fs.readFileSync(realImpPath, "utf8");
-assert.ok(txt.includes("- **Code + Tasks SHA-256**: " + ws.code_tasks_sha256), tag + ": impact-report.md missing stamped hash");
-assert.strictEqual(dec.should_run, false, tag + ": should_run must be false");
-assert.strictEqual(dec.action, "reuse", tag + ": action must be reuse");
-JS
+    "$PY_EXE" - "$x163_imp" "$x163_ws" "$x163_dec" "$(host_path "${x163_repo}/specs/001-n1/impact-report.md")" "$(host_path "${x163_decoy}/specs/001-n1/impact-report.md")" "${label}(NEW-163-001)" <<'PY'
+import json, pathlib, sys
+imp_s, ws_s, dec_s, real_imp_path, decoy_imp_path, tag = sys.argv[1:]
+imp, ws, dec = json.loads(imp_s), json.loads(ws_s), json.loads(dec_s)
+assert "src/real_mod.py" in imp["target_files"], tag + ": target_files must include src/real_mod.py"
+assert "src/decoy_mod.py" not in imp["target_files"], tag + ": target_files must exclude decoy src/decoy_mod.py"
+assert imp["code_tasks_sha256"] and imp["code_tasks_sha256"] == ws["code_tasks_sha256"], tag + ": code_tasks_sha256 mismatch"
+assert pathlib.Path(real_imp_path).exists(), tag + ": impact-report.md must exist under RepoRoot"
+assert not pathlib.Path(decoy_imp_path).exists(), tag + ": impact-report.md must NOT be created in decoy CWD"
+txt = pathlib.Path(real_imp_path).read_text(encoding="utf-8")
+assert ("- **Code + Tasks SHA-256**: " + ws["code_tasks_sha256"]) in txt, tag + ": impact-report.md missing stamped hash"
+assert dec["should_run"] is False, tag + ": should_run must be false"
+assert dec["action"] == "reuse", tag + ": action must be reuse"
+PY
 
     # NEW-164-001: ForOutput decoy CWD (sibling + child subdir) vs parent-CWD for BOTH local_scout and local_impact (Python & Node)
     local x164_par="${root_dir}/new164_001_parent"
@@ -3106,26 +3512,34 @@ JS
       [ ! -e "${x165_par}/${out_c}" ] || { echo "ASSERT FAILED: ${label}(NEW-165-001 c): leaked ${out_c} under par_with_specs/" >&2; exit 1; }
     done
 
-    # NEW-164-005: speckit_graph_code_tasks_sha256 with relative tasks.md from different CWD (Python & Node)
-    local x164_5_repo="${root_dir}/new164_005_repo[v1.6]"
+    # NEW-164-005 + NEW-165-007 (Part 2): speckit_graph_code_tasks_sha256 decoy-CWD parity matching autoloop_workspace_status (Python & Node)
+    local x164_5_par="${root_dir}/new165_007_ct_par"
+    local x164_5_repo="${x164_5_par}/new164_005_repo[v1.6]"
     local x164_5_other="${root_dir}/new164_005_other_cwd"
-    mkdir -p "${x164_5_repo}/src" "${x164_5_repo}/specs/001-t" "${x164_5_other}/specs/001-t"
+    local x164_5_sub="${x164_5_repo}/sub"
+    mkdir -p "${x164_5_repo}/src" "${x164_5_repo}/specs/001-t" "${x164_5_other}/specs/001-t" "${x164_5_sub}/specs/001-t" "${x164_5_par}/specs/001-t"
     printf 'def real(): return 1\n' > "${x164_5_repo}/src/app.py"
     printf '## Phase 1\n- [ ] T001 Real task\n' > "${x164_5_repo}/specs/001-t/tasks.md"
     printf '## Phase 1\n- [ ] T001 Decoy task\n' > "${x164_5_other}/specs/001-t/tasks.md"
-    local x164_5_hash x164_5_ws
+    printf '## Phase 1\n- [ ] T001 Child decoy task\n' > "${x164_5_sub}/specs/001-t/tasks.md"
+    printf '## Phase 1\n- [ ] T001 Parent decoy task\n' > "${x164_5_par}/specs/001-t/tasks.md"
+    local x164_5_hash x165_7_rel_hash x165_7_sub_hash x165_7_par_hash x164_5_ws
     x164_5_hash="$(cd "$x164_5_other" && speckit_graph_code_tasks_sha256 "specs/001-t/tasks.md" "$x164_5_repo" | tr -d '\r')"
+    x165_7_rel_hash="$(cd "$x164_5_other" && speckit_graph_code_tasks_sha256 "specs/001-t/tasks.md" "../new165_007_ct_par/new164_005_repo[v1.6]" | tr -d '\r')"
+    x165_7_sub_hash="$(cd "$x164_5_sub" && speckit_graph_code_tasks_sha256 "specs/001-t/tasks.md" ".." | tr -d '\r')"
+    x165_7_par_hash="$(cd "$x164_5_par" && speckit_graph_code_tasks_sha256 "specs/001-t/tasks.md" "new164_005_repo[v1.6]" | tr -d '\r')"
     x164_5_ws="$(autoloop_workspace_status "specs/001-t/tasks.md" "$x164_5_repo" | tr -d '\r')"
-    node - "$x164_5_hash" "$x164_5_ws" "${label}(NEW-164-005)" <<'JS'
-const assert = require("assert");
-const [gotStr, wsStr, tag] = process.argv.slice(2);
-const got = JSON.parse(gotStr);
-const ws = JSON.parse(wsStr);
-assert.match(got.code_tasks_sha256, /^[0-9a-f]{64}$/, tag + ": expected 64-hex code_tasks_sha256");
-assert.strictEqual(got.code_tasks_sha256, ws.code_tasks_sha256, tag + ": relative tasks.md from different CWD must match RepoRoot code_tasks_sha256");
-assert.strictEqual(got.code_fingerprint, ws.code_fingerprint, tag + ": code_fingerprint must match RepoRoot");
-assert.strictEqual(got.tasks_sha256, ws.tasks_sha256, tag + ": tasks_sha256 must match RepoRoot");
-JS
+    "$PY_EXE" - "$x164_5_hash" "$x165_7_rel_hash" "$x165_7_sub_hash" "$x165_7_par_hash" "$x164_5_ws" "${label}(NEW-164-005+NEW-165-007 Part 2)" <<'PY'
+import json, re, sys
+h_abs, h_rel, h_sub, h_par, ws_str, tag = sys.argv[1:]
+ws = json.loads(ws_str)
+for sub_lbl, got_str in (("sib_abs", h_abs), ("sib_rel", h_rel), ("child_dotdot", h_sub), ("parent", h_par)):
+    got = json.loads(got_str)
+    assert re.fullmatch(r"[0-9a-f]{64}", got["code_tasks_sha256"]), f"{tag}({sub_lbl}): expected 64-hex code_tasks_sha256"
+    assert got["code_tasks_sha256"] == ws["code_tasks_sha256"], f"{tag}({sub_lbl}): code_tasks_sha256 mismatch"
+    assert got["code_fingerprint"] == ws["code_fingerprint"], f"{tag}({sub_lbl}): code_fingerprint mismatch"
+    assert got["tasks_sha256"] == ws["tasks_sha256"], f"{tag}({sub_lbl}): tasks_sha256 mismatch"
+PY
 
     # v1.6.3 R1: speckit_graph_hooks (before_plan, after_tasks, after_converge + legacy migration + AUD-006 YAML surgery) across Python 3 & Node.js fallback
     local hk_empty="${root_dir}/hooks proj[v1.6.3]"
@@ -3203,8 +3617,8 @@ YAML
     r_on="$(speckit_graph_hooks "${hk_rich}" "on" | tr -d '\r')"
     r_yml_on="$(cat "${hk_rich}/.specify/extensions.yml")"
     # Optional PyYAML verification with explicit skip message if absent (AUD-023)
-    if "$PY_BIN" -c 'import yaml' >/dev/null 2>&1; then
-      "$PY_BIN" - "$(host_path "${hk_rich}/.specify/extensions.yml")" "$label" <<'PY'
+    if "$PY_EXE" -c 'import yaml' >/dev/null 2>&1; then
+      "$PY_EXE" - "$(host_path "${hk_rich}/.specify/extensions.yml")" "$label" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1], "r", encoding="utf-8"))
 lbl = sys.argv[2]
@@ -3236,94 +3650,94 @@ PY
 
     printf '\thooks:\n  before_plan: []\n' > "${hk_part}/.specify/extensions.yml"
     local bad_sha_before bad_sha_after
-    bad_sha_before="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${hk_part}/.specify/extensions.yml")")"
+    bad_sha_before="$("$PY_EXE" -c 'import hashlib,pathlib,sys; sys.stdout.write(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "${hk_part}/.specify/extensions.yml")")"
     for bad_act in status on off; do
       if speckit_graph_hooks "${hk_part}" "${bad_act}" >/dev/null 2>&1; then
         echo "ASSERT FAILED: ${label}: tab-indented YAML should fail on ${bad_act}" >&2
         exit 1
       fi
     done
-    bad_sha_after="$(node -e 'const c=require("crypto"),fs=require("fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$(host_path "${hk_part}/.specify/extensions.yml")")"
+    bad_sha_after="$("$PY_EXE" -c 'import hashlib,pathlib,sys; sys.stdout.write(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$(host_path "${hk_part}/.specify/extensions.yml")")"
     assert_eq "$bad_sha_after" "$bad_sha_before" "${label}: invalid YAML left untouched"
 
-    node - "$label" "$(host_path "${hk_empty}/.specify/extensions.yml")" "$(host_path "${hk_rich}/.specify/extensions.yml")" "$(host_path "${root_dir}/hooks_summary.json")" "$hk_s0" "$hk_off0" "$hk_on1" "$hk_on2" "$hk_s1" "$hk_off1" "$hk_s2" "$hk_yml_on" "$hk_yml_off" "$r_pre" "$r_on" "$r_off" "$r_yml_on" "$r_yml_off" "$p_bool_st" "$p_st" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const [label, emptyYmlPath, richYmlPath, outPath, s0s, off0s, on1s, on2s, s1s, off1s, s2s, yOn, yOff, rPres, rOns, rOffs, rYOn, rYOff, pBools, pSts] = process.argv.slice(2);
-const s0 = JSON.parse(s0s), off0 = JSON.parse(off0s), on1 = JSON.parse(on1s), on2 = JSON.parse(on2s), s1 = JSON.parse(s1s), off1 = JSON.parse(off1s), s2 = JSON.parse(s2s);
-const rPre = JSON.parse(rPres), rOn = JSON.parse(rOns), rOff = JSON.parse(rOffs), pBool = JSON.parse(pBools), pSt = JSON.parse(pSts);
+    "$PY_EXE" - "$label" "$(host_path "${hk_empty}/.specify/extensions.yml")" "$(host_path "${hk_rich}/.specify/extensions.yml")" "$(host_path "${root_dir}/hooks_summary.json")" "$hk_s0" "$hk_off0" "$hk_on1" "$hk_on2" "$hk_s1" "$hk_off1" "$hk_s2" "$hk_yml_on" "$hk_yml_off" "$r_pre" "$r_on" "$r_off" "$r_yml_on" "$r_yml_off" "$p_bool_st" "$p_st" <<'PY'
+import json, pathlib, re, sys
+label, empty_yml_path, rich_yml_path, out_path, s0s, off0s, on1s, on2s, s1s, off1s, s2s, y_on, y_off, r_pres, r_ons, r_offs, r_y_on, r_y_off, p_bools, p_sts = sys.argv[1:]
+s0, off0, on1, on2, s1, off1, s2 = (json.loads(x) for x in (s0s, off0s, on1s, on2s, s1s, off1s, s2s))
+r_pre, r_on, r_off, p_bool, p_st = (json.loads(x) for x in (r_pres, r_ons, r_offs, p_bools, p_sts))
 
-assert.strictEqual(Object.keys(s0.managed_hooks).join(","), "before_plan,after_tasks,after_converge", label + ": managed_hooks keys");
-assert.strictEqual(s0.file_exists, false, label + ": s0 file_exists");
-assert.strictEqual(s0.overall_state, "off", label + ": s0 off");
-assert.strictEqual(off0.removed_count, 0, label + ": off0 removed_count");
-assert.strictEqual(on1.overall_state, "on", label + ": on1 on");
-assert.strictEqual(on1.modified, true, label + ": on1 modified");
-assert.strictEqual(on2.overall_state, "on", label + ": on2 idempotent");
-assert.strictEqual(on2.modified, false, label + ": on2 0-byte idempotent");
-assert.strictEqual((yOn.match(/command:\s*speckit\.graph/g) || []).length, 3, label + ": 3 managed commands");
-assert.strictEqual(s1.overall_state, "on", label + ": s1 on");
-assert.strictEqual(off1.overall_state, "off", label + ": off1 off");
-assert.strictEqual(off1.removed_count, 3, label + ": off1 removed 3");
-assert.ok(/^hooks:\s*\{\}/m.test(yOff), label + ": off writes hooks: {}");
-assert.strictEqual(s2.overall_state, "off", label + ": s2 off");
-assert.strictEqual(s2.file_exists, true, label + ": s2 file_exists");
+assert ",".join(s0["managed_hooks"].keys()) == "before_plan,after_tasks,after_converge", label + ": managed_hooks keys"
+assert s0["file_exists"] is False, label + ": s0 file_exists"
+assert s0["overall_state"] == "off", label + ": s0 off"
+assert off0["removed_count"] == 0, label + ": off0 removed_count"
+assert on1["overall_state"] == "on", label + ": on1 on"
+assert on1["modified"] is True, label + ": on1 modified"
+assert on2["overall_state"] == "on", label + ": on2 idempotent"
+assert on2["modified"] is False, label + ": on2 0-byte idempotent"
+assert len(re.findall(r"command:\s*speckit\.graph", y_on)) == 3, label + ": 3 managed commands"
+assert s1["overall_state"] == "on", label + ": s1 on"
+assert off1["overall_state"] == "off", label + ": off1 off"
+assert off1["removed_count"] == 3, label + ": off1 removed 3"
+assert re.search(r"^hooks:\s*\{\}", y_off, re.M) is not None, label + ": off writes hooks: {}"
+assert s2["overall_state"] == "off", label + ": s2 off"
+assert s2["file_exists"] is True, label + ": s2 file_exists"
 
-assert.strictEqual(rPre.overall_state, "partial", label + ": legacy hooks report partial");
-assert.strictEqual(rOn.overall_state, "on", label + ": rich on");
-assert.strictEqual(rOn.removed_count, 2, label + ": rich on auto-migrated 2 legacy entries");
-assert.strictEqual(rOn.unrelated_hook_count, 3, label + ": rich unrelated 3");
-for (const tok of ["---", "# Top comment", "# inline comment", "literal_block: |", "folded_block: >", "ext-alpha", "ext-beta", "other-ext", "other-analyzer", "custom-ext", "before_specify: [] # keep empty"]) {
-  assert.ok(rYOn.includes(tok), label + ": rich on preserves " + tok);
-  assert.ok(rYOff.includes(tok), label + ": rich off preserves " + tok);
-}
-assert.ok(/\n\n/.test(rYOn) && /\n\n/.test(rYOff), label + ": blank lines preserved");
-assert.strictEqual((rYOn.match(/command:\s*speckit\.graph/g) || []).length, 3, label + ": exactly 3 speckit.graph entries after legacy migration");
-assert.strictEqual(rOff.overall_state, "off", label + ": rich off");
-assert.strictEqual(rOff.removed_count, 3, label + ": rich off removed 3");
-assert.strictEqual(rOff.unrelated_hook_count, 3, label + ": rich off keeps 3 unrelated");
-assert.ok(!rYOff.includes("speckit-graph") && !rYOff.includes("speckit.graph"), label + ": rich off removes all speckit-graph");
+assert r_pre["overall_state"] == "partial", label + ": legacy hooks report partial"
+assert r_on["overall_state"] == "on", label + ": rich on"
+assert r_on["removed_count"] == 2, label + ": rich on auto-migrated 2 legacy entries"
+assert r_on["unrelated_hook_count"] == 3, label + ": rich unrelated 3"
+for tok in ("---", "# Top comment", "# inline comment", "literal_block: |", "folded_block: >", "ext-alpha", "ext-beta", "other-ext", "other-analyzer", "custom-ext", "before_specify: [] # keep empty"):
+    assert tok in r_y_on, label + ": rich on preserves " + tok
+    assert tok in r_y_off, label + ": rich off preserves " + tok
+assert "\n\n" in r_y_on and "\n\n" in r_y_off, label + ": blank lines preserved"
+assert len(re.findall(r"command:\s*speckit\.graph", r_y_on)) == 3, label + ": exactly 3 speckit.graph entries after legacy migration"
+assert r_off["overall_state"] == "off", label + ": rich off"
+assert r_off["removed_count"] == 3, label + ": rich off removed 3"
+assert r_off["unrelated_hook_count"] == 3, label + ": rich off keeps 3 unrelated"
+assert "speckit-graph" not in r_y_off and "speckit.graph" not in r_y_off, label + ": rich off removes all speckit-graph"
 
-assert.strictEqual(pBool.overall_state, "partial", label + ": AUD-006 bool partial");
-assert.strictEqual(pBool.managed_hooks.before_plan.effective_status, "active", label + ": AUD-006 enabled:yes active");
-assert.strictEqual(pBool.managed_hooks.before_plan.optional, false, label + ": AUD-006 optional:no false");
-assert.strictEqual(pBool.managed_hooks.after_tasks.effective_status, "disabled", label + ": AUD-006 enabled:no disabled");
-assert.strictEqual(pBool.managed_hooks.after_converge.effective_status, "disabled", label + ": AUD-006 enabled:off disabled");
+assert p_bool["overall_state"] == "partial", label + ": AUD-006 bool partial"
+assert p_bool["managed_hooks"]["before_plan"]["effective_status"] == "active", label + ": AUD-006 enabled:yes active"
+assert p_bool["managed_hooks"]["before_plan"]["optional"] is False, label + ": AUD-006 optional:no false"
+assert p_bool["managed_hooks"]["after_tasks"]["effective_status"] == "disabled", label + ": AUD-006 enabled:no disabled"
+assert p_bool["managed_hooks"]["after_converge"]["effective_status"] == "disabled", label + ": AUD-006 enabled:off disabled"
 
-assert.strictEqual(pSt.overall_state, "partial", label + ": partial");
-assert.strictEqual(pSt.managed_hooks.before_plan.effective_status, "active", label + ": before_plan active");
-assert.strictEqual(pSt.managed_hooks.after_tasks.effective_status, "disabled", label + ": after_tasks disabled");
-assert.strictEqual(pSt.managed_hooks.after_converge.effective_status, "skipped_by_condition", label + ": after_converge skipped_by_condition");
+assert p_st["overall_state"] == "partial", label + ": partial"
+assert p_st["managed_hooks"]["before_plan"]["effective_status"] == "active", label + ": before_plan active"
+assert p_st["managed_hooks"]["after_tasks"]["effective_status"] == "disabled", label + ": after_tasks disabled"
+assert p_st["managed_hooks"]["after_converge"]["effective_status"] == "skipped_by_condition", label + ": after_converge skipped_by_condition"
 
-for (const fp of [emptyYmlPath, richYmlPath]) {
-  const b = fs.readFileSync(fp);
-  assert.ok(!(b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF), label + ": BOM-free " + fp);
-  assert.ok(!b.toString("utf8").includes("\r"), label + ": LF-only " + fp);
-}
-fs.writeFileSync(outPath, JSON.stringify({ s0, off0, on1, on2, s1, off1, s2, yOn, yOff, rPre, rOn, rOff, rYOn, rYOff, pBool, pSt }, null, 2) + "\n", "utf8");
-JS
+for fp in (empty_yml_path, rich_yml_path):
+    b = pathlib.Path(fp).read_bytes()
+    assert not b.startswith(b"\xef\xbb\xbf"), label + ": BOM-free " + fp
+    assert b"\r" not in b, label + ": LF-only " + fp
+pathlib.Path(out_path).write_text(json.dumps({"s0": s0, "off0": off0, "on1": on1, "on2": on2, "s1": s1, "off1": off1, "s2": s2, "yOn": y_on, "yOff": y_off, "rPre": r_pre, "rOn": r_on, "rOff": r_off, "rYOn": r_y_on, "rYOff": r_y_off, "pBool": p_bool, "pSt": p_st}, indent=2) + "\n", encoding="utf-8", newline="\n")
+PY
   )
 }
 
 run_graph_bash_suite "Graph(Python)" "${GRAPH_SUITE_BASE}/py" "${GRAPH_SUITE_BASE}/py_summary.json"
-(
-  unset _SPECKIT_GRAPH_RUNTIME _SPECKIT_GRAPH_IS_WIN32
-  python3() { return 127; }
-  python() { return 127; }
-  _speckit_graph_detect_runtime
-  assert_eq "${_SPECKIT_GRAPH_RUNTIME}" "node" "Graph(Node): runtime falls back to node when python3/python return 127"
-  run_graph_bash_suite "Graph(Node)" "${GRAPH_SUITE_BASE}/node" "${GRAPH_SUITE_BASE}/node_summary.json"
-)
-node - "$(host_path "${GRAPH_SUITE_BASE}/py_summary.json")" "$(host_path "${GRAPH_SUITE_BASE}/node_summary.json")" "$(host_path "${GRAPH_SUITE_BASE}/py/hooks_summary.json")" "$(host_path "${GRAPH_SUITE_BASE}/node/hooks_summary.json")" <<'JS'
-const assert = require("assert");
-const fs = require("fs");
-const pyObj = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const nodeObj = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-assert.deepStrictEqual(nodeObj, pyObj, "v1.6.3: Python 3 and Node.js speckit-graph helper outputs must have 100% JSON & Markdown parity");
-const pyHk = JSON.parse(fs.readFileSync(process.argv[4], "utf8"));
-const nodeHk = JSON.parse(fs.readFileSync(process.argv[5], "utf8"));
-assert.deepStrictEqual(nodeHk, pyHk, "v1.6.3(R1): Python 3 and Node.js speckit_graph_hooks outputs must have 100% JSON & YAML parity");
-JS
+if [ "$HAS_NODE" -eq 1 ]; then
+  (
+    unset _SPECKIT_GRAPH_RUNTIME _SPECKIT_GRAPH_IS_WIN32
+    python3() { return 127; }
+    python() { return 127; }
+    _speckit_graph_detect_runtime
+    assert_eq "${_SPECKIT_GRAPH_RUNTIME}" "node" "Graph(Node): runtime falls back to node when python3/python return 127"
+    run_graph_bash_suite "Graph(Node)" "${GRAPH_SUITE_BASE}/node" "${GRAPH_SUITE_BASE}/node_summary.json"
+  )
+  "$PY_EXE" - "$(host_path "${GRAPH_SUITE_BASE}/py_summary.json")" "$(host_path "${GRAPH_SUITE_BASE}/node_summary.json")" "$(host_path "${GRAPH_SUITE_BASE}/py/hooks_summary.json")" "$(host_path "${GRAPH_SUITE_BASE}/node/hooks_summary.json")" <<'PY'
+import json, pathlib, sys
+py_obj = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+node_obj = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+assert node_obj == py_obj, "v1.6.8: Python 3 and Node.js speckit-graph helper outputs must have 100% JSON & Markdown parity"
+py_hk = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
+node_hk = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+assert node_hk == py_hk, "v1.6.8(R1): Python 3 and Node.js speckit_graph_hooks outputs must have 100% JSON & YAML parity"
+PY
+else
+  echo "[INFO] node not on PATH; skipping Graph(Node) fallback sub-suite."
+fi
 
 echo "[Bash] Testing v1.6.3 install.sh 6-target --with-graphify matrix (relative + bracketed [v1.6] + idempotent reinstall)..."
 G_INST_SH="${TMP_BASE}/graph_inst_sh[v1.6]"
@@ -3432,26 +3846,491 @@ for ro_pass in first_install reinstall_over_ro_dest; do
       bash "${RO_SRC}/install.sh" --with-graphify --target "${ro_tgt}" --config-root "${RO_OUT}/${ro_tgt}" >/dev/null
     fi
     assert_dir_utf8_no_bom_lf "${RO_OUT}/${ro_tgt}" "NEW-165-005(${ro_pass} ${ro_tgt})"
+    while IFS= read -r -d '' wf; do
+      [ -w "$wf" ] || { echo "ASSERT FAILED: NEW-165-005(${ro_pass} ${ro_tgt}): non-writable file ${wf}" >&2; exit 1; }
+    done < <(find "${RO_OUT}/${ro_tgt}" -type f -print0)
   done
   [ -f "${RO_OUT}/antigravity/plugins/speckit-bridge/rules/AGENTS.md" ]
-  grep -q '"version": "1.6.7"' "${RO_OUT}/antigravity/plugins/speckit-bridge/plugin.json"
-  grep -q '"version": "1.6.7"' "${RO_OUT}/antigravity/plugins/speckit-graph/plugin.json"
+  grep -q '"version": "1.6.8"' "${RO_OUT}/antigravity/plugins/speckit-bridge/plugin.json"
+  grep -q '"version": "1.6.8"' "${RO_OUT}/antigravity/plugins/speckit-graph/plugin.json"
   [ -f "${RO_OUT}/claude/rules/speckit-bridge.md" ]
-  grep -q 'v1.6.7' "${RO_OUT}/claude/rules/speckit-bridge.md"
+  grep -q 'v1.6.8' "${RO_OUT}/claude/rules/speckit-bridge.md"
   [ -f "${RO_OUT}/claude/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/cursor/rules/speckit-bridge.mdc" ]
-  grep -q 'v1.6.7' "${RO_OUT}/cursor/rules/speckit-bridge.mdc"
+  grep -q 'v1.6.8' "${RO_OUT}/cursor/rules/speckit-bridge.mdc"
   [ -f "${RO_OUT}/cursor/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/codex/AGENTS.md" ]
-  grep -q 'v1.6.7' "${RO_OUT}/codex/AGENTS.md"
+  grep -q 'v1.6.8' "${RO_OUT}/codex/AGENTS.md"
   [ -f "${RO_OUT}/codex/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/workspace/AGENTS.md" ]
-  grep -q 'v1.6.7' "${RO_OUT}/workspace/AGENTS.md"
+  grep -q 'v1.6.8' "${RO_OUT}/workspace/AGENTS.md"
   [ -f "${RO_OUT}/workspace/.agents/skills/speckit-graph/SKILL.md" ]
 done
 chmod -R u+w "${RO_SRC}" "${RO_OUT}"
 
-echo "[Bash] Testing v1.6.7 repo-wide .gitattributes, UTF-8 no-BOM LF, locked 9 core SHA-256 hashes, v1.5.1 parity, and 14-skill caps..."
+echo "[Bash] Testing NEW-167-009 fresh 0555 --target workspace, hidden read-only .md normalization, and isolated no-node PATH execution..."
+FRESH_0555_WS="${TMP_BASE}/fresh_0555_ws"
+mkdir -p "${FRESH_0555_WS}"
+chmod 0555 "${FRESH_0555_WS}"
+"${REPO_ROOT}/install.sh" --addon-only --with-graphify --target workspace --workspace-path "${FRESH_0555_WS}" >/dev/null
+[ -w "${FRESH_0555_WS}" ] || { echo "ASSERT FAILED: NEW-167-009(fresh 0555 workspace): workspace dir still non-writable" >&2; exit 1; }
+[ -d "${FRESH_0555_WS}/.agents/skills" ]
+[ -f "${FRESH_0555_WS}/.agents/skills/speckit-discuss/SKILL.md" ]
+[ -f "${FRESH_0555_WS}/.agents/skills/speckit-graph/SKILL.md" ]
+[ -f "${FRESH_0555_WS}/AGENTS.md" ]
+grep -q 'v1.6.8' "${FRESH_0555_WS}/AGENTS.md"
+assert_dir_utf8_no_bom_lf "${FRESH_0555_WS}" "NEW-167-009(fresh 0555 workspace)"
+while IFS= read -r -d '' wf; do
+  [ -w "$wf" ] || { echo "ASSERT FAILED: NEW-167-009(fresh 0555 workspace): non-writable file ${wf}" >&2; exit 1; }
+done < <(find "${FRESH_0555_WS}" -type f -print0)
+
+# Hidden read-only .md file normalization via install.sh
+HID_SRC="${TMP_BASE}/new167_009_hidden_src"
+HID_OUT="${TMP_BASE}/new167_009_hidden_out"
+mkdir -p "${HID_SRC}/rules" "${HID_SRC}/assets" "${HID_SRC}/skills" "${HID_OUT}"
+cp "${REPO_ROOT}/install.sh" "${HID_SRC}/install.sh"
+chmod +x "${HID_SRC}/install.sh"
+cp "${REPO_ROOT}/rules/AGENTS.md" "${HID_SRC}/rules/AGENTS.md"
+cp "${REPO_ROOT}/assets/logo.svg" "${HID_SRC}/assets/logo.svg"
+for hsk in speckit-discuss speckit-council speckit-team-implement speckit-autoloop; do
+  cp -R "${REPO_ROOT}/skills/${hsk}" "${HID_SRC}/skills/${hsk}"
+done
+printf '\xef\xbb\xbf# Hidden Doc\r\nLine 2\r\n' > "${HID_SRC}/skills/speckit-discuss/.hidden-doc.md"
+chmod 0444 "${HID_SRC}/skills/speckit-discuss/.hidden-doc.md"
+"${HID_SRC}/install.sh" --addon-only --target workspace --workspace-path "${HID_OUT}" >/dev/null
+chmod u+w "${HID_SRC}/skills/speckit-discuss/.hidden-doc.md"
+HID_DEST="${HID_OUT}/.agents/skills/speckit-discuss/.hidden-doc.md"
+[ -f "${HID_DEST}" ] || { echo "ASSERT FAILED: NEW-167-009(hidden): .hidden-doc.md not installed" >&2; exit 1; }
+[ -w "${HID_DEST}" ] || { echo "ASSERT FAILED: NEW-167-009(hidden): .hidden-doc.md not writable" >&2; exit 1; }
+"$PY_EXE" - "$(host_path "${HID_DEST}")" <<'PY'
+import pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+assert not raw.startswith(b"\xef\xbb\xbf"), "NEW-167-009(hidden): BOM remained in .hidden-doc.md"
+assert b"\r" not in raw, "NEW-167-009(hidden): CR remained in .hidden-doc.md"
+assert raw.decode("utf-8") == "# Hidden Doc\nLine 2\n", f"NEW-167-009(hidden): unexpected content {raw!r}"
+PY
+
+# Isolated PATH-filtered no-node subshell testing Python helpers + install.sh with zero node on PATH
+NO_NODE_PATH=""
+IFS=':' read -ra _nn_parts <<< "$PATH"
+for _pdir in "${_nn_parts[@]}"; do
+  [ -n "$_pdir" ] || continue
+  if [ -x "${_pdir}/node" ] || [ -x "${_pdir}/node.exe" ]; then
+    if [ -x "${_pdir}/bash" ] || [ -x "${_pdir}/sh" ] || [ -x "${_pdir}/git" ] || [ -x "${_pdir}/python3" ] || [ -x "${_pdir}/python" ]; then
+      _nn_tag="$("$PY_EXE" -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest()[:8])' "$_pdir" | tr -d '\r')"
+      _nn_mir="${TMP_BASE}/no_node_mirror_${_nn_tag}"
+      mkdir -p "$_nn_mir"
+      for _ent in "${_pdir}/"*; do
+        _bn="$(basename "$_ent")"
+        case "$_bn" in
+          node|node.exe|node.cmd) continue ;;
+        esac
+        ln -sf "$_ent" "${_nn_mir}/${_bn}" 2>/dev/null || true
+      done
+      NO_NODE_PATH="${NO_NODE_PATH:+${NO_NODE_PATH}:}${_nn_mir}"
+    fi
+    continue
+  fi
+  NO_NODE_PATH="${NO_NODE_PATH:+${NO_NODE_PATH}:}${_pdir}"
+done
+
+NN_DIR="${TMP_BASE}/new167_009_no_node"
+NN_PROJ="${NN_DIR}/proj"
+mkdir -p "${NN_PROJ}/src" "${NN_PROJ}/specs/001" "${NN_PROJ}/graphify-out" "${NN_DIR}/codex" "${NN_DIR}/workspace"
+printf 'def auth(): return True\n' > "${NN_PROJ}/src/app.py"
+printf '## Phase 1\n- [ ] T001 [P] Update `src/app.py`\n- [ ] T002 [P] Document API\n' > "${NN_PROJ}/specs/001/tasks.md"
+printf '{"nodes":[{"id":"n_app","label":"auth()","source_file":"src/app.py","source_location":"L1","file_type":"code"}],"links":[]}\n' > "${NN_PROJ}/graphify-out/graph.json"
+(
+  export PATH="${NO_NODE_PATH}"
+  hash -r
+  unset _SPECKIT_GRAPH_RUNTIME _SPECKIT_GRAPH_IS_WIN32
+  if command -v node >/dev/null 2>&1; then
+    echo "ASSERT FAILED: NEW-167-009(no-node): node still reachable on filtered PATH ($(command -v node))" >&2
+    exit 1
+  fi
+  cd "${NN_PROJ}"
+  nn_snap="$(wave_review_snapshot "" "specs/001/tasks.md" "src/app.py")"
+  printf '%s\n' "$nn_snap" | grep -q '^GIT|NONE$'
+  nn_ws="$(autoloop_workspace_status "specs/001/tasks.md" "$NN_PROJ" | tr -d '\r')"
+  nn_dec="$(autoloop_graph_impact_decision "specs/001/tasks.md" "$NN_PROJ" "team" 1 "running" | tr -d '\r')"
+  nn_mode="$(speckit_graph_resolve_mode "${NN_PROJ}/specs/001" | tr -d '\r')"
+  assert_eq "$nn_mode" "impact" "NEW-167-009(no-node): speckit_graph_resolve_mode"
+  nn_imp="$(speckit_graph_local_impact "${NN_PROJ}/graphify-out/graph.json" "${NN_PROJ}/specs/001/tasks.md" "" "" "$NN_PROJ" "${NN_PROJ}/specs/001/impact-report.md" | tr -d '\r')"
+  nn_f="$("$PY_EXE" -c 'import json,sys; sys.stdout.write(json.dumps(json.loads(sys.argv[1])["recommended_findings"]))' "$nn_imp")"
+  nn_app="$(speckit_graph_apply_tasks "${NN_PROJ}/specs/001/tasks.md" "$nn_f" | tr -d '\r')"
+  "$PY_EXE" - "$nn_ws" "$nn_dec" "$nn_imp" "$nn_app" <<'PY'
+import json, sys
+ws, dec, imp, app = (json.loads(x) for x in sys.argv[1:])
+assert ws["open_count"] == 2 and dec["action"] == "run_impact"
+assert imp["target_files"] == ["src/app.py"] and imp["code_tasks_sha256"] == ws["code_tasks_sha256"]
+assert app["outcome"] == "preview_ready" and app["net_new_count"] >= 1
+PY
+  "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${NN_DIR}/codex" >/dev/null
+  "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${NN_DIR}/workspace" >/dev/null
+  grep -q 'v1.6.8' "${NN_DIR}/codex/AGENTS.md"
+  grep -q 'v1.6.8' "${NN_DIR}/workspace/AGENTS.md"
+)
+assert_dir_utf8_no_bom_lf "${NN_DIR}/codex" "NEW-167-009(no-node codex)"
+assert_dir_utf8_no_bom_lf "${NN_DIR}/workspace" "NEW-167-009(no-node workspace)"
+
+echo "[Bash] Testing NEW-167-002..005 Rule 1 On /speckit-constitution behavioral contract (C-01..C-08) & 6-target installed bridge body parity..."
+B6_DIR="${TMP_BASE}/bridge_6target_parity_167"
+mkdir -p "${B6_DIR}/workspace"
+for b6_tgt in antigravity agy claude cursor codex; do
+  "${REPO_ROOT}/install.sh" --addon-only --target "${b6_tgt}" --config-root "${B6_DIR}/${b6_tgt}" >/dev/null
+done
+"${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${B6_DIR}/workspace" >/dev/null
+"$PY_EXE" - "$(host_path "${REPO_ROOT}/rules/AGENTS.md")" "$(host_path "${B6_DIR}")" "$(host_path "${TMP_BASE}")" <<'PY'
+import hashlib, json, pathlib, re, sys
+
+canon_path = pathlib.Path(sys.argv[1])
+b6_root = pathlib.Path(sys.argv[2])
+tmp_base = pathlib.Path(sys.argv[3])
+
+# 1. Contract 1 § 2: 6-Target Installed Bridge Body Parity (antigravity, agy, claude, cursor, codex, workspace)
+canon_raw = canon_path.read_bytes()
+assert not canon_raw.startswith(b"\xef\xbb\xbf") and b"\r" not in canon_raw, "Contract 1 § 2: canonical rules/AGENTS.md must be UTF-8 no-BOM LF"
+canonical = canon_raw.decode("utf-8").strip()
+canonical_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+expected_cursor_fm = "---\ndescription: SpecKit Plus Workflow Bridge Rules\nalwaysApply: true\n---"
+start_mk = "<!-- SPECKIT-PLUS-BRIDGE:START -->"
+end_mk = "<!-- SPECKIT-PLUS-BRIDGE:END -->"
+
+target_files = {
+    "antigravity": b6_root / "antigravity/plugins/speckit-bridge/rules/AGENTS.md",
+    "agy":         b6_root / "agy/plugins/speckit-bridge/rules/AGENTS.md",
+    "claude":      b6_root / "claude/rules/speckit-bridge.md",
+    "cursor":      b6_root / "cursor/rules/speckit-bridge.mdc",
+    "codex":       b6_root / "codex/AGENTS.md",
+    "workspace":   b6_root / "workspace/AGENTS.md",
+}
+for tgt, fp in target_files.items():
+    raw = fp.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), f"Contract 1 § 2({tgt}): BOM in {fp}"
+    assert b"\r" not in raw, f"Contract 1 § 2({tgt}): CR in {fp}"
+    txt = raw.decode("utf-8")
+    if tgt == "cursor":
+        m = re.match(r"^(---\n.*?\n---)\n(.*)$", txt, re.S)
+        assert m is not None, f"Contract 1 § 2(cursor): missing YAML frontmatter"
+        assert m.group(1) == expected_cursor_fm, f"Contract 1 § 2(cursor): frontmatter mismatch: {m.group(1)!r}"
+        body = m.group(2).strip()
+    elif tgt in ("codex", "workspace"):
+        assert txt.count(start_mk) == 1 and txt.count(end_mk) == 1, f"Contract 1 § 2({tgt}): expected 1 START/END block"
+        m = re.search(re.escape(start_mk) + r"\n(.*?)\n" + re.escape(end_mk), txt, re.S)
+        assert m is not None, f"Contract 1 § 2({tgt}): failed extracting inner bridge block"
+        body = m.group(1).strip()
+    else:
+        body = txt.strip()
+    body_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    assert body_sha == canonical_sha and body == canonical, f"Contract 1 § 2({tgt}): installed bridge body mismatch ({body_sha} != {canonical_sha})"
+
+# 2. Structural assertions on rules/AGENTS.md Rule 1 On /speckit-constitution (NEW-167-002..005)
+c_sec_m = re.search(r"- \*\*On `/speckit-constitution`\*\*:(.*?)(?=- \*\*On `/speckit-specify`\*\*:)", canonical, re.S)
+assert c_sec_m is not None, "NEW-167-002: On /speckit-constitution section missing in rules/AGENTS.md"
+c_sec = c_sec_m.group(1)
+p1 = c_sec.find("1. **Resolve `CANDIDATE_BRIEF`**:")
+p2 = c_sec.find("2. **Uniform `Constitution Action` Evaluation & Non-Injection Guard**")
+p3 = c_sec.find("3. **Governance-Only Extraction, Non-Binding Invariant & Context-Aware `Post-Constitution Handoff`**:")
+assert 0 <= p1 < p2 < p3, f"NEW-167-002: Steps 1/2/3 must appear in strict order ({p1}, {p2}, {p3})"
+assert "applies uniformly to ANY `CANDIDATE_BRIEF` resolved via Step 1a or Step 1b" in c_sec, "NEW-167-002: missing uniform 1a/1b guard scope"
+assert "regardless of whether `CANDIDATE_BRIEF` came from Step 1a or Step 1b" in c_sec, "NEW-167-002: missing uniform None non-injection guard"
+assert "Legacy brief fallback" in c_sec and "- **Constitution Alignment**:" in c_sec, "NEW-167-004: missing legacy Constitution Alignment fallback"
+assert "Never bind `CANDIDATE_BRIEF` to a `feature_directory`, never copy it to `<FEATURE_DIR>/discussion.md`, and never modify `.specify/feature.json` during `/speckit-constitution`" in c_sec, "NEW-167-003: missing verbatim non-binding invariant"
+assert "`/speckit-specify`" in c_sec[p3:] and "`/speckit-plan`" in c_sec[p3:] and "`<FEATURE_DIR>/spec.md`" in c_sec[p3:], "NEW-167-005: missing unbound /speckit-specify and bound /speckit-plan handoffs"
+
+# 3. Contract 1 § 1: Executable reference contract evaluator over real filesystem fixtures (C-01..C-08)
+sim = tmp_base / "rule1_constitution_contract_167"
+(sim / ".specify/discussions").mkdir(parents=True, exist_ok=True)
+(sim / ".specify/memory").mkdir(parents=True, exist_ok=True)
+(sim / "specs/002-auth").mkdir(parents=True, exist_ok=True)
+
+const_path = sim / ".specify/memory/constitution.md"
+feat_json_path = sim / ".specify/feature.json"
+idx_path = sim / ".specify/discussions/index.json"
+latest_path = sim / ".specify/discussions/latest.md"
+bound_disc_path = sim / "specs/002-auth/discussion.md"
+bound_spec_path = sim / "specs/002-auth/spec.md"
+
+const_init = "# Project Constitution (v1.0.0)\n\n## Principle I: Baseline\nAll code MUST be tested.\n"
+const_path.write_text(const_init, encoding="utf-8", newline="\n")
+feat_json_path.write_text(json.dumps({"feature_directory": "specs/002-auth"}, indent=2) + "\n", encoding="utf-8", newline="\n")
+bound_spec_path.write_text("# Feature Spec: Auth\n", encoding="utf-8", newline="\n")
+
+b_none = ".specify/discussions/20261226-010000-feat-none.md"
+(sim / b_none).write_text(
+    "# Discussion Brief: Checkout Flow\n- **Related Feature**: None (Unbound)\n\n"
+    "## 1. Problem Statement & Core Goal\nBuild checkout cart.\n\n"
+    "## 2. Codebase & Constitution Context\n"
+    "- **Constitution Status & Alignment**: Compliant with v1.0.0\n"
+    "- **Constitution Action**: None\n"
+    "- **Proposed Constitution Principles / Amendments**: None\n\n"
+    "## 3. Agreed Decisions & Trade-offs\n- Use decimal currency.\n\n"
+    "## 4. Scope Boundaries\n### In Scope\n- Cart API.\n\n"
+    "## 7. Ready-to-Use Next Prompts\n- `/speckit-specify Read .specify/discussions/20261226-010000-feat-none.md`\n",
+    encoding="utf-8", newline="\n",
+)
+
+b_legacy = ".specify/discussions/20261220-010000-legacy-brief.md"
+(sim / b_legacy).write_text(
+    "# Discussion Brief: Legacy Search\n- **Related Feature**: None\n\n"
+    "## 1. Problem Statement & Core Goal\nAdd keyword search.\n\n"
+    "## 2. Codebase & Constitution Context\n"
+    "- **Constitution Alignment**: Compliant with v1.0\n\n"
+    "## 3. Agreed Decisions & Trade-offs\n- Paginate results.\n\n"
+    "## 4. Scope Boundaries\n### In Scope\n- Search endpoint.\n",
+    encoding="utf-8", newline="\n",
+)
+
+b_amend_feat = ".specify/discussions/20261226-020000-amend-feat.md"
+(sim / b_amend_feat).write_text(
+    "# Discussion Brief: Strict UTF-8 & Billing\n- **Related Feature**: None (Unbound)\n\n"
+    "## 1. Problem Statement & Core Goal\nAdd billing invoices.\n\n"
+    "## 2. Codebase & Constitution Context\n"
+    "- **Constitution Status & Alignment**: Needs amendment\n"
+    "- **Constitution Action**: Amend\n"
+    "- **Proposed Constitution Principles / Amendments**: Principle II: All source files MUST be UTF-8 No-BOM LF.\n\n"
+    "## 3. Agreed Decisions & Trade-offs\n- Enforce LF globally (governance).\n\n"
+    "## 4. Scope Boundaries\n### In Scope\n- Billing invoice generator.\n\n"
+    "## 7. Ready-to-Use Next Prompts\n"
+    "- `/speckit-constitution Read .specify/discussions/20261226-020000-amend-feat.md`\n"
+    "- `/speckit-specify Read .specify/discussions/20261226-020000-amend-feat.md`\n",
+    encoding="utf-8", newline="\n",
+)
+
+b_gov_only = ".specify/discussions/20261226-030000-gov-only.md"
+(sim / b_gov_only).write_text(
+    "# Discussion Brief: Repo Governance\n- **Related Feature**: None (Unbound)\n\n"
+    "## 1. Problem Statement & Core Goal\nNone (governance-only session).\n\n"
+    "## 2. Codebase & Constitution Context\n"
+    "- **Constitution Status & Alignment**: Absent\n"
+    "- **Constitution Action**: Create\n"
+    "- **Proposed Constitution Principles / Amendments**: Principle I: Strict mode mandatory.\n\n"
+    "## 3. Agreed Decisions & Trade-offs\n- Adopt project-wide strict mode.\n\n"
+    "## 4. Scope Boundaries\n### In Scope\n- None.\n",
+    encoding="utf-8", newline="\n",
+)
+
+b_bound_arch = ".specify/discussions/20261226-040000-auth-bound.md"
+bound_body = (
+    "# Discussion Brief: Auth Hardening\n- **Related Feature**: specs/002-auth\n\n"
+    "## 1. Problem Statement & Core Goal\nHarden OAuth tokens.\n\n"
+    "## 2. Codebase & Constitution Context\n"
+    "- **Constitution Status & Alignment**: Needs security amendment\n"
+    "- **Constitution Action**: Amend\n"
+    "- **Proposed Constitution Principles / Amendments**: Principle III: Tokens MUST expire <= 15m.\n\n"
+    "## 3. Agreed Decisions & Trade-offs\n- Short-lived JWTs.\n\n"
+    "## 4. Scope Boundaries\n### In Scope\n- Token issuer.\n"
+)
+(sim / b_bound_arch).write_text(bound_body, encoding="utf-8", newline="\n")
+bound_disc_path.write_text(bound_body, encoding="utf-8", newline="\n")
+
+def norm_rel(p: str) -> str:
+    p = p.replace("\\", "/").strip()
+    while p.startswith("./"):
+        p = p[2:]
+    return p.rstrip("/")
+
+def sha256_file(p: pathlib.Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+def extract_explicit_path(args: str):
+    m = re.search(r"(?:\.specify/discussions/[^\s`'\"()]+?\.md|[A-Za-z0-9_./\\-]+/discussion\.md)", args)
+    return norm_rel(m.group(0)) if m else None
+
+def classify_action(brief_txt: str) -> str:
+    m = re.search(r"-\s*\*\*Constitution Action\*\*:\s*(Create|Amend|None)\b", brief_txt, re.I)
+    if m:
+        return m.group(1).capitalize()
+    # Legacy pre-v1.6.7 fallback via - **Constitution Alignment**: and Section 3
+    am = re.search(r"-\s*\*\*Constitution Alignment\*\*:\s*(.+)", brief_txt, re.I)
+    if am:
+        val = am.group(1)
+        if re.search(r"\b(propose|create|new constitution)\b", val, re.I):
+            return "Create"
+        if re.search(r"\b(amend|amendment|update principle)\b", val, re.I):
+            return "Amend"
+    sec3 = re.search(r"##\s*3\..*?(?=^##\s*4\.|\Z)", brief_txt, re.S | re.M)
+    if sec3 and re.search(r"\b(propose|amend|new)\b.*\b(constitution|principle)\b", sec3.group(0), re.I):
+        return "Amend"
+    return "None"
+
+def has_feature_scope(brief_txt: str) -> bool:
+    s1 = re.search(r"##\s*1\..*?\n(.*?)(?=^##\s*2\.|\Z)", brief_txt, re.S | re.M)
+    s4 = re.search(r"###\s*In Scope\s*\n(.*?)(?=^##|\Z)", brief_txt, re.S | re.M)
+    s1_txt = s1.group(1).strip() if s1 else ""
+    s4_txt = s4.group(1).strip() if s4 else ""
+    if not s1_txt or re.match(r"^None\b", s1_txt, re.I):
+        return False
+    if not s4_txt or re.match(r"^-?\s*None\.?$", s4_txt, re.I):
+        return False
+    return True
+
+def resolve_owner(repo: pathlib.Path, brief_rel: str, idx_data: dict, brief_txt: str):
+    if brief_rel.endswith("/discussion.md"):
+        return norm_rel(brief_rel[: -len("/discussion.md")])
+    for ent in idx_data.get("entries", []):
+        if norm_rel(ent.get("file", "")) == brief_rel and ent.get("feature_directory"):
+            return norm_rel(ent["feature_directory"])
+    rm = re.search(r"-\s*\*\*Related Feature\*\*:\s*([^\r\n]+)", brief_txt)
+    if rm:
+        val = rm.group(1).strip()
+        if val and not re.match(r"^None\b", val, re.I) and "Unbound" not in val:
+            return norm_rel(val)
+    return None
+
+def eval_constitution_rule1(repo: pathlib.Path, args: str) -> dict:
+    idx_file = repo / ".specify/discussions/index.json"
+    idx_data = json.loads(idx_file.read_text(encoding="utf-8")) if idx_file.is_file() else {"latest": None, "entries": []}
+    explicit = extract_explicit_path(args)
+    inline_text = args.strip()
+    if explicit:
+        # Strip explicit prompt boilerplate to detect separate inline governance principles
+        rem = re.sub(r"\bRead\s+" + re.escape(explicit), "", args).strip(" .,:;")
+        inline_text = "" if rem in ("", explicit) else rem
+        if not (repo / explicit).is_file():
+            return {
+                "candidate_brief": None,
+                "resolution_source": "explicit_arg",
+                "constitution_action": "None",
+                "owning_feature_dir": None,
+                "post_constitution_handoff": "none",
+                "error_missing_path": True,
+                "inject_brief_governance": False,
+                "inject_inline_governance": False,
+                "constitution_mutated": False,
+            }
+        cand = explicit
+        res_src = "explicit_arg"
+        btxt = (repo / cand).read_text(encoding="utf-8")
+        owner = resolve_owner(repo, cand, idx_data, btxt)
+    else:
+        cand, res_src, owner = None, "none", None
+        for ent in reversed(idx_data.get("entries", [])):
+            if ent.get("feature_directory") is None and (repo / norm_rel(ent["file"])).is_file():
+                cand = norm_rel(ent["file"])
+                res_src = "unbound_index"
+                break
+        if cand is None and (repo / ".specify/discussions/latest.md").is_file():
+            ltxt = (repo / ".specify/discussions/latest.md").read_text(encoding="utf-8")
+            if resolve_owner(repo, ".specify/discussions/latest.md", idx_data, ltxt) is None:
+                cand = ".specify/discussions/latest.md"
+                res_src = "unbound_latest"
+        btxt = (repo / cand).read_text(encoding="utf-8") if cand else ""
+
+    action = classify_action(btxt) if cand else "None"
+    inject_brief = False
+    inject_inline = bool(inline_text)
+    if cand and action == "None":
+        inject_brief = False
+    elif cand and action in ("Create", "Amend"):
+        if res_src == "explicit_arg" or not inline_text:
+            inject_brief = True
+        else:
+            inject_brief = True  # matching governance topic
+
+    mutated = False
+    handoff = "none"
+    if inject_brief or inject_inline:
+        cfile = repo / ".specify/memory/constitution.md"
+        cfile.write_text(cfile.read_text(encoding="utf-8") + f"\n<!-- updated:{res_src}:{action} -->\n", encoding="utf-8", newline="\n")
+        mutated = True
+        if inject_brief:
+            if owner is None and has_feature_scope(btxt):
+                handoff = "/speckit-specify"
+            elif owner is not None and (repo / owner / "spec.md").is_file():
+                handoff = "/speckit-plan"
+            else:
+                handoff = "none"
+
+    return {
+        "candidate_brief": cand,
+        "resolution_source": res_src,
+        "constitution_action": action,
+        "owning_feature_dir": owner,
+        "post_constitution_handoff": handoff,
+        "error_missing_path": False,
+        "inject_brief_governance": inject_brief,
+        "inject_inline_governance": inject_inline,
+        "constitution_mutated": mutated,
+    }
+
+def set_index(entries, latest_rel):
+    idx_path.write_text(json.dumps({"latest": latest_rel, "entries": entries}, indent=2) + "\n", encoding="utf-8", newline="\n")
+    latest_path.write_text((sim / latest_rel).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+
+def assert_invariants_preserved(idx_sha0, feat_sha0, bdisc_sha0, cid):
+    assert sha256_file(idx_path) == idx_sha0, f"{cid}: index.json MUST NOT be mutated during /speckit-constitution"
+    assert sha256_file(feat_json_path) == feat_sha0, f"{cid}: feature.json MUST NOT be mutated during /speckit-constitution"
+    assert sha256_file(bound_disc_path) == bdisc_sha0, f"{cid}: discussion.md MUST NOT be mutated during /speckit-constitution"
+
+feat_sha0 = sha256_file(feat_json_path)
+bdisc_sha0 = sha256_file(bound_disc_path)
+
+# C-01: Explicit missing path -> error without fallback to latest.md/index.json; 0 mutations
+set_index([{"slug": "amend-feat", "topic": "Billing", "file": b_amend_feat, "feature_directory": None}], b_amend_feat)
+idx0, c0 = sha256_file(idx_path), sha256_file(const_path)
+r1 = eval_constitution_rule1(sim, "Read .specify/discussions/missing.md")
+assert r1["error_missing_path"] is True and r1["candidate_brief"] is None and r1["resolution_source"] == "explicit_arg" and r1["constitution_mutated"] is False and r1["post_constitution_handoff"] == "none", f"C-01: {r1}"
+assert sha256_file(const_path) == c0, "C-01: constitution.md mutated"
+assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-01")
+
+# C-02 (NEW-167-002): Explicit path with Constitution Action: None -> reject feature injection, 0 mutations
+set_index([{"slug": "feat-none", "topic": "Checkout", "file": b_none, "feature_directory": None}], b_none)
+idx0, c0 = sha256_file(idx_path), sha256_file(const_path)
+r2 = eval_constitution_rule1(sim, f"Read {b_none}")
+assert r2["resolution_source"] == "explicit_arg" and r2["constitution_action"] == "None" and r2["inject_brief_governance"] is False and r2["constitution_mutated"] is False and r2["post_constitution_handoff"] == "none", f"C-02: {r2}"
+assert sha256_file(const_path) == c0, "C-02: constitution.md mutated"
+assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-02")
+
+# C-03: Empty args with unbound index.json brief having Constitution Action: None -> reject, 0 mutations
+r3 = eval_constitution_rule1(sim, "")
+assert r3["resolution_source"] == "unbound_index" and r3["candidate_brief"] == b_none and r3["constitution_action"] == "None" and r3["constitution_mutated"] is False and r3["post_constitution_handoff"] == "none", f"C-03: {r3}"
+assert sha256_file(const_path) == c0, "C-03: constitution.md mutated"
+assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-03")
+
+# C-04 (NEW-167-004): Legacy pre-v1.6.7 brief (Constitution Alignment: Compliant, no Constitution Action) -> effective None on BOTH empty & explicit
+set_index([{"slug": "legacy", "topic": "Legacy Search", "file": b_legacy, "feature_directory": None}], b_legacy)
+idx0, c0 = sha256_file(idx_path), sha256_file(const_path)
+for c4_arg in ("", f"Read {b_legacy}"):
+    r4 = eval_constitution_rule1(sim, c4_arg)
+    assert r4["constitution_action"] == "None" and r4["inject_brief_governance"] is False and r4["constitution_mutated"] is False, f"C-04({c4_arg!r}): {r4}"
+    assert sha256_file(const_path) == c0, "C-04: constitution.md mutated"
+    assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-04")
+
+# C-05: Inline governance without explicit path while unbound brief has Constitution Action: None -> skip brief, apply inline only
+set_index([{"slug": "feat-none", "topic": "Checkout", "file": b_none, "feature_directory": None}], b_none)
+idx0 = sha256_file(idx_path)
+r5 = eval_constitution_rule1(sim, "All scripts MUST use strict mode")
+assert r5["resolution_source"] == "unbound_index" and r5["constitution_action"] == "None" and r5["inject_brief_governance"] is False and r5["inject_inline_governance"] is True and r5["constitution_mutated"] is True and r5["post_constitution_handoff"] == "none", f"C-05: {r5}"
+assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-05")
+
+# C-06: Unbound brief with Constitution Action: Amend + feature scope -> update constitution only, keep unbound, handoff /speckit-specify
+set_index([{"slug": "amend-feat", "topic": "Billing", "file": b_amend_feat, "feature_directory": None}], b_amend_feat)
+idx0 = sha256_file(idx_path)
+for c6_arg in ("", f"Read {b_amend_feat}"):
+    r6 = eval_constitution_rule1(sim, c6_arg)
+    assert r6["constitution_action"] == "Amend" and r6["inject_brief_governance"] is True and r6["owning_feature_dir"] is None and r6["constitution_mutated"] is True and r6["post_constitution_handoff"] == "/speckit-specify", f"C-06({c6_arg!r}): {r6}"
+    assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-06")
+
+# C-07: Unbound governance-only brief (Create, no feature scope) -> update constitution only, omit /speckit-specify (handoff=none)
+set_index([{"slug": "gov-only", "topic": "Governance", "file": b_gov_only, "feature_directory": None}], b_gov_only)
+idx0 = sha256_file(idx_path)
+for c7_arg in ("", f"Read {b_gov_only}"):
+    r7 = eval_constitution_rule1(sim, c7_arg)
+    assert r7["constitution_action"] == "Create" and r7["inject_brief_governance"] is True and r7["owning_feature_dir"] is None and r7["constitution_mutated"] is True and r7["post_constitution_handoff"] == "none", f"C-07({c7_arg!r}): {r7}"
+    assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-07")
+
+# C-08 (NEW-167-005): Bound brief (specs/002-auth/discussion.md & bound archive path) with Amend + specs/002-auth/spec.md -> preserve binding, handoff /speckit-plan
+set_index([{"slug": "auth-bound", "topic": "Auth", "file": b_bound_arch, "feature_directory": "specs/002-auth"}], b_bound_arch)
+idx0 = sha256_file(idx_path)
+for c8_arg in ("Read specs/002-auth/discussion.md", f"Read {b_bound_arch}"):
+    r8 = eval_constitution_rule1(sim, c8_arg)
+    assert r8["resolution_source"] == "explicit_arg" and r8["constitution_action"] == "Amend" and r8["owning_feature_dir"] == "specs/002-auth" and r8["inject_brief_governance"] is True and r8["constitution_mutated"] is True and r8["post_constitution_handoff"] == "/speckit-plan", f"C-08({c8_arg!r}): {r8}"
+    assert_invariants_preserved(idx0, feat_sha0, bdisc_sha0, "C-08")
+PY
+
+echo "[Bash] Testing v1.6.8 repo-wide .gitattributes, UTF-8 no-BOM LF, locked 9 core SHA-256 hashes, v1.5.1 parity, and 14-skill caps..."
 "$PY_BIN" - "$(host_path "${REPO_ROOT}")" "$(host_path "${TMP_BASE}")" <<'PY'
 import hashlib, json, pathlib, re, subprocess, sys
 
@@ -3469,7 +4348,7 @@ tracked = [p for p in proc.stdout.decode("utf-8").split("\0") if p]
 if ".gitattributes" not in tracked:
     tracked.append(".gitattributes")
 assert len(tracked) >= 35, f"Expected >= 35 tracked files, found {len(tracked)}"
-stale_pat = re.compile(r"1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.0|1\.6\.1|1\.6\.2|1\.6\.3|1\.6\.4|1\.6\.5|1\.6\.6")
+stale_pat = re.compile(r"1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.[0-7]")
 for rel in tracked:
     fp = repo / rel
     raw = fp.read_bytes()
@@ -3477,19 +4356,19 @@ for rel in tracked:
     txt = raw.decode("utf-8")
     assert b"\r" not in raw, f"CR/CRLF found in {rel}"
     if fp.name not in ("Verify-SpecKitPlus.ps1", "verify_bash.sh"):
-        assert not stale_pat.search(txt), f"Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.6 version found in {rel}"
+        assert not stale_pat.search(txt), f"Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.7 version found in {rel}"
 
-# Exact locked LF SHA-256 hashes of the 9 core SKILL.md files (v1.5.1 + speckit_plus_version: 1.6.7)
+# Exact locked LF SHA-256 hashes of the 9 core SKILL.md files (v1.5.1 + speckit_plus_version: 1.6.8)
 expected_core_hashes = {
-    "speckit-analyze":      "DF4E720AB7C5E457FC23745F2482BF13C8C42FE19A10CC01A246BE9A31246000",
-    "speckit-checklist":    "727104DC7AD849C9755B66D533C4A5558AD4965E24111CCB538DC26FED5FA55A",
-    "speckit-clarify":      "5140C20CAE09C4D11D312A4CE3AD13EA6DD89848B685E5B1DFD2F96D54756806",
-    "speckit-constitution": "B1C58D5CFDCC6E592D88E6C147464045D3BB5E684066FDE5209D7C70E8E66EEB",
-    "speckit-converge":     "CA99EA843563129BA5AA8FF0D43332EED57D23319588BBC05A8B8B4426A8E659",
-    "speckit-implement":    "8BE7666EC5ABB40E56F66751067D003B94961B3DE749D45030581EB09A291FC1",
-    "speckit-plan":         "DCD3EFE7F25A669E70E1613F707AD7041FF0DDCEEEA0B295740432AE0D5412B6",
-    "speckit-specify":      "86795DA81291F086703B586C07BE2B997BC228DEE6F95553EB633D021B528004",
-    "speckit-tasks":        "75655C2FEA4C5955085787EC07DC4812B1DF5DB9098733D8684989E77A810991",
+    "speckit-analyze":      "EF18F01FD733926C0EABACDC0FE7D6D8CA36DA3F9A3970A8CB25007D42877677",
+    "speckit-checklist":    "0B0D87E39997C0D3D269CD4FE9776473FAE56A3C00FE9CEFDA081569AC027B8D",
+    "speckit-clarify":      "663EDD4044EF77667774A0181E339EC736C8C74073496A6719E73693317553FA",
+    "speckit-constitution": "B44160D61BA067CD64B46BA1D7E591C3733E1F4705C750D58A039678069F0634",
+    "speckit-converge":     "0B36CA8E2C2BEC6432D3A975303D6CAF8F8E402B42DA391BE6F70F37CEA0678C",
+    "speckit-implement":    "B5C53DA1931D44F6A88378FE8B7214F0E09A0CD3BA5B9D6FA046A15A70649E42",
+    "speckit-plan":         "94A484799461699ECC895F4B05760468230EA3B8089F84E5EF348F8336D9B0F8",
+    "speckit-specify":      "E09320C9A5B157CFB27F3EC2961695A7336338F744C2DD87EA385DCD86E28273",
+    "speckit-tasks":        "076B8B0277E2B81AB0C861DFE49CAB3F6A4424144E5B79821F83556FF58113FF",
 }
 for name, exp_sha in expected_core_hashes.items():
     sf = repo / "skills" / name / "SKILL.md"
@@ -3497,7 +4376,7 @@ for name, exp_sha in expected_core_hashes.items():
     assert act_sha == exp_sha, f"AUD-024: {name}/SKILL.md SHA-256 mismatch: {act_sha} != {exp_sha}"
     txt = sf.read_text(encoding="utf-8")
     assert re.search(r'version:\s*"1\.5\.1"', txt), f"{name}: missing version 1.5.1"
-    assert re.search(r'speckit_plus_version:\s*"1\.6\.7"', txt), f"{name}: missing speckit_plus_version 1.6.7"
+    assert re.search(r'speckit_plus_version:\s*"1\.6\.8"', txt), f"{name}: missing speckit_plus_version 1.6.8"
     assert "--script py" in txt and "Windows PowerShell 5.1" in txt, f"{name}: missing --script py or PS 5.1 notice"
 
 # 14-skill < 24,000 B cap + AUD-010 checklist < 22,500 B + NEW-164-008 autoloop < 22,700 B
@@ -3526,7 +4405,7 @@ assert "```powershell" in checklist_txt and "(matching the host OS if multiple e
 converge_txt = (repo / "skills/speckit-converge/SKILL.md").read_text(encoding="utf-8")
 assert re.search(r"/speckit-implement.*`/speckit-team-implement`.*`/speckit-autoloop`", converge_txt)
 agents_txt = (repo / "rules/AGENTS.md").read_text(encoding="utf-8")
-assert "v1.6.7" in agents_txt and "without altering any core SKILL.md file" not in agents_txt and "--addon-only" in agents_txt
+assert "v1.6.8" in agents_txt and "without altering any core SKILL.md file" not in agents_txt and "--addon-only" in agents_txt
 assert "index.json.corrupt" in agents_txt and "- **Related Feature**:" in agents_txt
 assert re.search(r"tasks_appended.*`/speckit-autoloop`", agents_txt) and re.search(r"open_tasks_pending.*`/speckit-autoloop`", agents_txt)
 council_txt = (repo / "skills/speckit-council/SKILL.md").read_text(encoding="utf-8")
@@ -3534,7 +4413,7 @@ assert "Bound Feature: Unbound" in council_txt and re.search(r"council-product.*
 discuss_txt = (repo / "skills/speckit-discuss/SKILL.md").read_text(encoding="utf-8")
 assert "Bound Feature: Unbound" in discuss_txt
 
-# v1.6.7: Constitution impact assessment, Section 2/7 templates, council roles, Rule 1 /speckit-constitution non-binding bridge & README parity
+# v1.6.7/v1.6.8: Constitution impact assessment, Section 2/7 templates, council roles, Rule 1 /speckit-constitution non-binding bridge & README parity
 discuss_tpl = (repo / "skills/speckit-discuss/references/brief-template.md").read_text(encoding="utf-8")
 council_tpl = (repo / "skills/speckit-council/references/council-brief-template.md").read_text(encoding="utf-8")
 council_roles = (repo / "skills/speckit-council/references/agent-roles-and-briefs.md").read_text(encoding="utf-8")
@@ -3542,11 +4421,11 @@ for lbl, tpl, expected_cmd in (
     ("brief-template.md", discuss_tpl, "/speckit-constitution Read .specify/discussions/<YYYYMMDD-HHMMSS>-<slug>.md"),
     ("council-brief-template.md", council_tpl, "/speckit-constitution Read .specify/discussions/council-<YYYYMMDD-HHMMSS>-<slug>.md"),
 ):
-    assert "Constitution Status & Alignment" in tpl and "Constitution Action" in tpl and "Proposed Constitution Principles / Amendments" in tpl, f"v1.6.7: {lbl} missing Section 2 Constitution fields"
-    assert expected_cmd in tpl and "/speckit-constitution Read .specify/discussions/latest.md" not in tpl, f"v1.6.7: {lbl} missing concrete Section 7 /speckit-constitution prompt"
+    assert "Constitution Status & Alignment" in tpl and "Constitution Action" in tpl and "Proposed Constitution Principles / Amendments" in tpl, f"v1.6.8: {lbl} missing Section 2 Constitution fields"
+    assert expected_cmd in tpl and "/speckit-constitution Read .specify/discussions/latest.md" not in tpl, f"v1.6.8: {lbl} missing concrete Section 7 /speckit-constitution prompt"
     c_pos = tpl.find("/speckit-constitution Read .specify/discussions/")
     s_pos = tpl.find("/speckit-specify Read .specify/discussions/")
-    assert c_pos >= 0 and s_pos > c_pos, f"v1.6.7: {lbl} must place /speckit-constitution before /speckit-specify"
+    assert c_pos >= 0 and s_pos > c_pos, f"v1.6.8: {lbl} must place /speckit-constitution before /speckit-specify"
 assert "absent_or_template" in discuss_txt and "Constitution Action" in discuss_txt and "Step 1 (Run First) -> `/speckit-constitution`" in discuss_txt and "Constitution Action: None" in discuss_txt
 assert "absent_or_template" in council_txt and "Constitution & Governance Impact" in council_txt and "Step 1 (Run First) -> `/speckit-constitution`" in council_txt and "Constitution Action: None" in council_txt
 assert "unfilled template" in council_roles and "[GOVERNANCE / CONSTITUTION UPDATE]" in council_roles and "candidates for .specify/memory/constitution.md" in council_roles
@@ -3597,7 +4476,7 @@ assert "--graph" in auto_skill_txt and "code_tasks_sha256" in auto_skill_txt and
 for doc_rel in ("addons/speckit-graph/README.md", "README.md", "README.vi.md"):
     doc_txt = (repo / doc_rel).read_text(encoding="utf-8")
     assert "uv tool install graphifyy" in doc_txt, f"{doc_rel} missing uv tool install graphifyy"
-    assert "v1.6.7" in doc_txt and "v1.5.1" in doc_txt and "hooks" in doc_txt and "before_plan" in doc_txt and "after_tasks" in doc_txt, f"{doc_rel} missing v1.6.7/v1.5.1/backbone hooks docs"
+    assert "v1.6.8" in doc_txt and "v1.5.1" in doc_txt and "hooks" in doc_txt and "before_plan" in doc_txt and "after_tasks" in doc_txt, f"{doc_rel} missing v1.6.8/v1.5.1/backbone hooks docs"
 assert "self-gated" in (repo / "addons/speckit-graph/README.md").read_text(encoding="utf-8")
 PY
 
@@ -3672,7 +4551,7 @@ if command -v graphify >/dev/null 2>&1; then
     [ -f "graphify-out/graph.json" ]
     live_s="$(speckit_graph_local_scout "graphify-out/graph.json" "." "add math" "" | tr -d '\r')"
     live_i="$(speckit_graph_local_impact "graphify-out/graph.json" "specs/001-live/tasks.md" "" "" "." "" | tr -d '\r')"
-    node -e 'const a=require("assert"),s=JSON.parse(process.argv[1]),i=JSON.parse(process.argv[2]); a.strictEqual(s.backend,"local_graph_json"); a.ok(s.code_node_count>=2); a.ok(i.target_files.includes("src/math_util.py"));' "$live_s" "$live_i"
+    "$PY_EXE" -c 'import json,sys; s=json.loads(sys.argv[1]); i=json.loads(sys.argv[2]); assert s["backend"]=="local_graph_json"; assert s["code_node_count"]>=2; assert "src/math_util.py" in i["target_files"]' "$live_s" "$live_i"
   )
 else
   echo "[INFO] Skipping live graphify CLI smoke test (graphify not on PATH)."
@@ -3696,4 +4575,4 @@ else
   echo "[WARN] Skipping agy validate (agy CLI not found)"
 fi
 
-echo "[Bash] ALL SPECKIT PLUS v1.6.7 BASH VERIFICATION CHECKS PASSED!"
+echo "[Bash] ALL SPECKIT PLUS v1.6.8 BASH VERIFICATION CHECKS PASSED!"

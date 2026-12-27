@@ -68,15 +68,37 @@ function ConvertTo-Utf8LfString {
     return $Text.TrimStart([char]0xFEFF).Replace("`r`n", "`n").Replace("`r", "`n")
 }
 
+function Write-Utf8NoBomFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Content
+    )
+    Clear-FileReadOnly $FilePath
+    if ([System.IO.File]::Exists($FilePath)) {
+        $bytes = $Utf8NoBom.GetBytes($Content)
+        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $fs.SetLength(0)
+            if ($bytes.Length -gt 0) {
+                $fs.Write($bytes, 0, $bytes.Length)
+            }
+        } finally {
+            $fs.Dispose()
+        }
+    } else {
+        [System.IO.File]::WriteAllText($FilePath, $Content, $Utf8NoBom)
+    }
+}
+
 function Convert-DirectoryTextFilesToUtf8Lf {
     param([Parameter(Mandatory = $true)][string]$DirPath)
     $textExts = @(".md", ".mdc", ".ps1", ".psm1", ".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".svg", ".txt")
-    $files = Get-ChildItem -LiteralPath $DirPath -Recurse -File
+    $files = Get-ChildItem -LiteralPath $DirPath -Recurse -File -Force
     foreach ($f in $files) {
         if (($f.Name.Length -gt 1) -and ($f.Name.Substring(1).Contains('.')) -and ($textExts -contains $f.Extension.ToLowerInvariant())) {
             $raw = [System.IO.File]::ReadAllText($f.FullName, $Utf8NoBom)
             $norm = ConvertTo-Utf8LfString $raw
-            [System.IO.File]::WriteAllText($f.FullName, $norm, $Utf8NoBom)
+            Write-Utf8NoBomFile -FilePath $f.FullName -Content $norm
         }
     }
 }
@@ -143,11 +165,14 @@ if ($Target -in @("antigravity", "agy")) {
 }
 $HadExistingGraph = Test-Path -LiteralPath $GraphDestDir
 
+if ($Target -eq "workspace") {
+    Clear-DirectoryReadOnly $WorkspacePath -NoRecurse
+}
 Clear-DirectoryReadOnly $BaseDir -NoRecurse
 Ensure-DirectoryLiteral $SkillsDir
 Clear-DirectoryReadOnly $SkillsDir -NoRecurse
 
-$SourceSkills = Get-ChildItem -LiteralPath (Join-Path $RepoRoot "skills") -Directory
+$SourceSkills = Get-ChildItem -LiteralPath (Join-Path $RepoRoot "skills") -Directory -Force | Where-Object { $_.Name -like 'speckit-*' }
 foreach ($skill in $SourceSkills) {
     if ($AddonOnly -and ($PlusSkills -notcontains $skill.Name)) {
         Write-Host "[SKIP] Core skill preserved: $($skill.Name)"
@@ -179,13 +204,13 @@ if ($Target -in @("antigravity", "agy")) {
         throw "Bridge logo file not found: $LogoSrc"
     }
     $LogoContent = ConvertTo-Utf8LfString ([System.IO.File]::ReadAllText($LogoSrc, $Utf8NoBom))
-    [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "assets\logo.svg"), $LogoContent, $Utf8NoBom)
+    Write-Utf8NoBomFile -FilePath (Join-Path $BridgePluginDir "assets\logo.svg") -Content $LogoContent
     $BridgeManifest = ConvertTo-Utf8LfString @'
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.7",
+  "version": "1.6.8",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -196,8 +221,8 @@ if ($Target -in @("antigravity", "agy")) {
   "license": "MIT"
 }
 '@
-    [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "plugin.json"), $BridgeManifest, $Utf8NoBom)
-    [System.IO.File]::WriteAllText((Join-Path $BridgePluginDir "rules\AGENTS.md"), $BridgeSource, $Utf8NoBom)
+    Write-Utf8NoBomFile -FilePath (Join-Path $BridgePluginDir "plugin.json") -Content $BridgeManifest
+    Write-Utf8NoBomFile -FilePath (Join-Path $BridgePluginDir "rules\AGENTS.md") -Content $BridgeSource
     Convert-DirectoryTextFilesToUtf8Lf -DirPath $BridgePluginDir
     Write-Host "[OK] Installed Antigravity bridge plugin -> $BridgePluginDir"
 }
@@ -205,17 +230,15 @@ elseif ($Target -eq "claude") {
     $RulesDir = Join-Path $BaseDir "rules"
     Ensure-DirectoryLiteral $RulesDir
     $ClaudeBridgeFile = Join-Path $RulesDir "speckit-bridge.md"
-    Clear-FileReadOnly $ClaudeBridgeFile
-    [System.IO.File]::WriteAllText($ClaudeBridgeFile, $BridgeSource, $Utf8NoBom)
+    Write-Utf8NoBomFile -FilePath $ClaudeBridgeFile -Content $BridgeSource
     Write-Host "[OK] Installed Claude Code bridge rule -> $ClaudeBridgeFile"
 }
 elseif ($Target -eq "cursor") {
     $RulesDir = Join-Path $BaseDir "rules"
     Ensure-DirectoryLiteral $RulesDir
     $CursorBridgeFile = Join-Path $RulesDir "speckit-bridge.mdc"
-    Clear-FileReadOnly $CursorBridgeFile
     $MdcContent = ConvertTo-Utf8LfString ("---`ndescription: SpecKit Plus Workflow Bridge Rules`nalwaysApply: true`n---`n`n" + $BridgeSource)
-    [System.IO.File]::WriteAllText($CursorBridgeFile, $MdcContent, $Utf8NoBom)
+    Write-Utf8NoBomFile -FilePath $CursorBridgeFile -Content $MdcContent
     Write-Host "[OK] Installed Cursor bridge rule -> $CursorBridgeFile"
 }
 else {
@@ -228,18 +251,24 @@ else {
     $ManagedBlock = "$StartTag`n$($BridgeSource.Trim())`n$EndTag`n"
     if (Test-Path -LiteralPath $AgentsFile) {
         $Existing = ConvertTo-Utf8LfString ([System.IO.File]::ReadAllText($AgentsFile, $Utf8NoBom))
-        $Pattern = "(?s)" + [regex]::Escape($StartTag) + ".*?" + [regex]::Escape($EndTag) + "\r?\n?"
+        $Pattern = "(?s)" + [regex]::Escape($StartTag) + ".*?" + [regex]::Escape($EndTag) + "[ \t]*\r?\n?"
         if ($Existing -match $Pattern) {
-            $Updated = [regex]::Replace($Existing, $Pattern, { param($m) $ManagedBlock })
+            $occ = [ref]0
+            $Updated = [regex]::Replace($Existing, $Pattern, {
+                param($m)
+                $occ.Value++
+                if ($occ.Value -eq 1) { $ManagedBlock } else { '' }
+            })
+            $Updated = ([regex]::Replace((ConvertTo-Utf8LfString $Updated), "`n{3,}", "`n`n")).TrimEnd("`n") + "`n"
         } elseif ([string]::IsNullOrWhiteSpace($Existing)) {
             $Updated = $ManagedBlock
         } else {
             $Updated = $Existing.TrimEnd() + "`n`n" + $ManagedBlock
         }
         $Updated = ConvertTo-Utf8LfString $Updated
-        [System.IO.File]::WriteAllText($AgentsFile, $Updated, $Utf8NoBom)
+        Write-Utf8NoBomFile -FilePath $AgentsFile -Content $Updated
     } else {
-        [System.IO.File]::WriteAllText($AgentsFile, $ManagedBlock, $Utf8NoBom)
+        Write-Utf8NoBomFile -FilePath $AgentsFile -Content $ManagedBlock
     }
     Write-Host "[OK] Installed bridge rules block -> $AgentsFile"
 }
@@ -277,4 +306,4 @@ if ($WithGraphify -or $HadExistingGraph) {
     }
 }
 
-Write-Host "`nSpecKit Plus v1.6.7 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.6.8 installation complete for target '$Target'!"
