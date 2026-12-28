@@ -6,7 +6,7 @@ metadata:
   author: "github-spec-kit"
   source: "templates/commands/tasks.md"
   version: "1.5.1"
-  speckit_plus_version: "1.6.9"
+  speckit_plus_version: "1.6.10"
 ---
 
 

@@ -44,6 +44,7 @@ fi
 # BEGIN{BINMODE=3} prevents MSYS2/Git Bash gawk text-mode \r stripping and is harmlessly ignored on BSD awk/mawk.
 _norm_one_posix() {
   local f="$1"
+  chmod u+w "${f}" 2>/dev/null || true
   if [[ ! -s "${f}" ]]; then
     return 0
   fi
@@ -54,8 +55,12 @@ _norm_one_posix() {
     ends_nl=1
   fi
   local tmp_f="${f}.tmp.$$"
-  LC_ALL=C awk -v ends_nl="${ends_nl}" 'BEGIN{BINMODE=3} NR==1{sub(/^\357\273\277/,"")} {sub(/\r$/,""); gsub(/\r/,"\n"); printf "%s%s", (NR>1 ? "\n" : ""), $0} END{if (NR>0 && ends_nl==1) printf "\n"}' "${f}" > "${tmp_f}"
-  mv -f "${tmp_f}" "${f}"
+  if LC_ALL=C awk -v ends_nl="${ends_nl}" 'BEGIN{BINMODE=3} NR==1{while (sub(/^\357\273\277/,"")) {}} {sub(/\r$/,""); gsub(/\r/,"\n"); printf "%s%s", (NR>1 ? "\n" : ""), $0} END{if (NR>0 && ends_nl==1) printf "\n"}' "${f}" > "${tmp_f}" && cat "${tmp_f}" > "${f}"; then
+    rm -f "${tmp_f}"
+  else
+    rm -f "${tmp_f}"
+    return 1
+  fi
 }
 
 normalize_utf8_lf() {
@@ -247,7 +252,7 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.9",
+  "version": "1.6.10",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -371,7 +376,7 @@ function writeInPlaceOrCreate(filePath, contentStr) {
     fs.writeFileSync(filePath, buf);
   }
 }
-const norm = (s) => s.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+const norm = (s) => s.replace(/^\uFEFF+/, "").replace(/\r\n?/g, "\n");
 const bridge = norm(fs.readFileSync(process.argv[2], "utf8")).trim();
 const targetPath = process.argv[3];
 const start = "<!-- SPECKIT-PLUS-BRIDGE:START -->";
@@ -438,4 +443,4 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   fi
 fi
 
-echo "SpecKit Plus v1.6.9 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.10 installation complete for target '${TARGET}'!"
