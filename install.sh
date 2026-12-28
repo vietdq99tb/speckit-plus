@@ -66,16 +66,28 @@ normalize_utf8_lf() {
       py_target="$(cygpath -w "${py_target}")"
     fi
     "${PY_RT}" - "${py_target}" <<'PY'
-import pathlib, sys
+import os, pathlib, sys
 exts = {".md", ".mdc", ".ps1", ".psm1", ".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".svg", ".txt"}
+def write_inplace_or_create(path_obj, raw_bytes):
+    if path_obj.exists():
+        try:
+            os.chmod(path_obj, path_obj.stat().st_mode | 0o600)
+        except OSError:
+            pass
+        with path_obj.open("r+b") as fh:
+            fh.seek(0)
+            fh.write(raw_bytes)
+            fh.truncate()
+    else:
+        path_obj.write_bytes(raw_bytes)
 root = pathlib.Path(sys.argv[1])
 files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in exts]
 for p in files:
     data = p.read_bytes()
-    if data.startswith(b"\xef\xbb\xbf"):
+    while data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
     data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    p.write_bytes(data)
+    write_inplace_or_create(p, data)
 PY
   elif [[ -n "${NODE_BIN}" ]]; then
     local node_target="${target_path}"
@@ -86,13 +98,31 @@ PY
 const fs = require("fs");
 const path = require("path");
 const exts = new Set([".md", ".mdc", ".ps1", ".psm1", ".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".svg", ".txt"]);
+function writeInPlaceOrCreate(filePath, contentStr) {
+  const buf = Buffer.from(contentStr, "utf8");
+  if (fs.existsSync(filePath)) {
+    try { fs.chmodSync(filePath, fs.statSync(filePath).mode | 0o600); } catch (_) {}
+    const fd = fs.openSync(filePath, "r+");
+    try {
+      fs.ftruncateSync(fd, 0);
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += fs.writeSync(fd, buf, offset, buf.length - offset, offset);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else {
+    fs.writeFileSync(filePath, buf);
+  }
+}
 function normFile(p) {
   let buf = fs.readFileSync(p);
-  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+  while (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
     buf = buf.subarray(3);
   }
   const s = buf.toString("utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  fs.writeFileSync(p, s, "utf8");
+  writeInPlaceOrCreate(p, s);
 }
 function walk(p) {
   const st = fs.statSync(p);
@@ -217,7 +247,7 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
   "logo": "assets/logo.svg",
   "author": {
@@ -278,7 +308,19 @@ else
       AGENTS_TARGET_PATH="$(cygpath -w "${AGENTS_TARGET_PATH}")"
     fi
     "${PY_RT}" - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'PY'
-import pathlib, re, sys
+import os, pathlib, re, sys
+def write_inplace_or_create(path_obj, raw_bytes):
+    if path_obj.exists():
+        try:
+            os.chmod(path_obj, path_obj.stat().st_mode | 0o600)
+        except OSError:
+            pass
+        with path_obj.open("r+b") as fh:
+            fh.seek(0)
+            fh.write(raw_bytes)
+            fh.truncate()
+    else:
+        path_obj.write_bytes(raw_bytes)
 bridge = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
 target = pathlib.Path(sys.argv[2])
 start, end = "<!-- SPECKIT-PLUS-BRIDGE:START -->", "<!-- SPECKIT-PLUS-BRIDGE:END -->"
@@ -300,8 +342,7 @@ if target.exists():
 else:
     updated = block
 updated = updated.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-with target.open("w", encoding="utf-8", newline="\n") as fh:
-    fh.write(updated)
+write_inplace_or_create(target, updated.encode("utf-8"))
 PY
   elif [[ -n "${NODE_BIN}" ]]; then
     BRIDGE_SRC_PATH="${REPO_ROOT}/rules/AGENTS.md"
@@ -312,6 +353,24 @@ PY
     fi
     "${NODE_BIN}" - "${BRIDGE_SRC_PATH}" "${AGENTS_TARGET_PATH}" <<'JS'
 const fs = require("fs");
+function writeInPlaceOrCreate(filePath, contentStr) {
+  const buf = Buffer.from(contentStr, "utf8");
+  if (fs.existsSync(filePath)) {
+    try { fs.chmodSync(filePath, fs.statSync(filePath).mode | 0o600); } catch (_) {}
+    const fd = fs.openSync(filePath, "r+");
+    try {
+      fs.ftruncateSync(fd, 0);
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += fs.writeSync(fd, buf, offset, buf.length - offset, offset);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else {
+    fs.writeFileSync(filePath, buf);
+  }
+}
 const norm = (s) => s.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 const bridge = norm(fs.readFileSync(process.argv[2], "utf8")).trim();
 const targetPath = process.argv[3];
@@ -336,7 +395,7 @@ if (fs.existsSync(targetPath)) {
 } else {
   updated = block;
 }
-fs.writeFileSync(targetPath, norm(updated), "utf8");
+writeInPlaceOrCreate(targetPath, norm(updated));
 JS
   else
     echo "Error: python3, python (Python 3), or node is required to update ${AGENTS_FILE} for target '${TARGET}'." >&2
@@ -379,4 +438,4 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   fi
 fi
 
-echo "SpecKit Plus v1.6.8 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.6.9 installation complete for target '${TARGET}'!"

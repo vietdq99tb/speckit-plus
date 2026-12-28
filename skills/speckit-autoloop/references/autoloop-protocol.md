@@ -1,4 +1,4 @@
-# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.8`)
+# Closed-Loop 3-Agent Implement ↔ Converge Protocol (`v1.6.9`)
 
 This reference defines the state schema, cross-OS `.gitignore` preflight, workspace/task inspector with SHA-256 non-mutation hashes (`Get-AutoloopWorkspaceStatus` / `autoloop_workspace_status`), zero-token graph impact cache & stamp helpers (`Get-AutoloopGraphImpactDecision`, `Set-AutoloopImpactReportHash` / `autoloop_graph_impact_decision`, `autoloop_stamp_impact_hash`), deterministic 2-pass confirmation & circuit-breaker state machine (`Initialize-AutoloopState` + `Step-AutoloopState` / `autoloop_init_state` + `autoloop_step_state`), and multi-provider 3-Agent specialist prompts (`Controller`, `speckit-implementer`, `speckit-converge-auditor`) for `/speckit-autoloop`.
 
@@ -8,7 +8,7 @@ This reference defines the state schema, cross-OS `.gitignore` preflight, worksp
 
 ```json
 {
-  "version": "1.6.8",
+  "version": "1.6.9",
   "feature_dir": "specs/001-example-feature",
   "tasks_file": "specs/001-example-feature/tasks.md",
   "impl_mode": "single",
@@ -1029,7 +1029,7 @@ function Initialize-AutoloopState {
             $resumedFp = if ($keepConfirm) { $existing.confirmed_code_fingerprint } else { $null }
             $resumedGraph = ([bool]$Graph) -or ($null -ne $existing.graph_enabled -and [bool]$existing.graph_enabled)
             $resumed = [ordered]@{
-                version                    = '1.6.8'
+                version                    = '1.6.9'
                 feature_dir                = $normFeature
                 tasks_file                 = $normTasks
                 impl_mode                  = $ImplMode
@@ -1051,7 +1051,7 @@ function Initialize-AutoloopState {
     }
 
     $fresh = [ordered]@{
-        version                    = '1.6.8'
+        version                    = '1.6.9'
         feature_dir                = $normFeature
         tasks_file                 = $normTasks
         impl_mode                  = $ImplMode
@@ -1219,7 +1219,7 @@ function Step-AutoloopState {
     $nowUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $graphEnabled = if ($null -ne $st.graph_enabled) { [bool]$st.graph_enabled } else { $false }
     $updated = [ordered]@{
-        version                    = '1.6.8'
+        version                    = '1.6.9'
         feature_dir                = [string]$st.feature_dir
         tasks_file                 = [string]$st.tasks_file
         impl_mode                  = [string]$st.impl_mode
@@ -1375,7 +1375,7 @@ if (fs.existsSync(sp) && !reset) {
     const hasOpen = openCnt > 0;
     const keepConfirm = exStatus === "awaiting_confirmation" && !fpChanged && !hasOpen;
     const resumed = {
-      version: "1.6.8",
+      version: "1.6.9",
       feature_dir: normFeat,
       tasks_file: normTasks,
       impl_mode: mode,
@@ -1397,7 +1397,7 @@ if (fs.existsSync(sp) && !reset) {
 }
 
 const fresh = {
-  version: "1.6.8",
+  version: "1.6.9",
   feature_dir: normFeat,
   tasks_file: normTasks,
   impl_mode: mode,
@@ -1478,7 +1478,7 @@ if os.path.isfile(sp) and not reset:
         has_open = open_cnt > 0
         keep_confirm = (ex_status == "awaiting_confirmation") and (not fp_changed) and (not has_open)
         resumed = {
-            "version": "1.6.8",
+            "version": "1.6.9",
             "feature_dir": norm_feat,
             "tasks_file": norm_tasks,
             "impl_mode": mode,
@@ -1500,7 +1500,7 @@ if os.path.isfile(sp) and not reset:
         sys.exit(0)
 
 fresh = {
-    "version": "1.6.8",
+    "version": "1.6.9",
     "feature_dir": norm_feat,
     "tasks_file": norm_tasks,
     "impl_mode": mode,
@@ -1681,7 +1681,7 @@ if (outcome === "converged") {
 
 const nowUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 const updated = {
-  version: "1.6.8",
+  version: "1.6.9",
   feature_dir: st.feature_dir,
   tasks_file: st.tasks_file,
   impl_mode: st.impl_mode,
@@ -1817,7 +1817,7 @@ else:
 
 now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 updated = {
-    "version": "1.6.8",
+    "version": "1.6.9",
     "feature_dir": st["feature_dir"],
     "tasks_file": st["tasks_file"],
     "impl_mode": st["impl_mode"],
@@ -1937,27 +1937,32 @@ function Get-AutoloopGraphImpactDecision {
         $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1; $fenceCloseMaxIndent = 3
         for ($i = 0; $i -lt $MdLines.Count; $i++) {
             $ln = $MdLines[$i]
+            $leadCols = 0
+            $firstNonWs = 0
+            while ($firstNonWs -lt $ln.Length -and ($ln[$firstNonWs] -eq ' ' -or $ln[$firstNonWs] -eq "`t")) {
+                if ($ln[$firstNonWs] -eq ' ') { $leadCols++ } else { $leadCols += (4 - ($leadCols % 4)) }
+                $firstNonWs++
+            }
+            $rest = $ln.Substring($firstNonWs)
             if (-not $inFence) {
-                $leadSpaces = 0
-                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
-                $startsWithTab = $ln.StartsWith("`t", [System.StringComparison]::Ordinal)
                 $isBlank = [string]::IsNullOrWhiteSpace($ln)
                 if (-not $isBlank) {
-                    while ($listStack.Count -gt 0 -and $leadSpaces -lt $listStack[$listStack.Count - 1]) {
+                    while ($listStack.Count -gt 0 -and $leadCols -lt $listStack[$listStack.Count - 1]) {
                         $listStack.RemoveAt($listStack.Count - 1)
                     }
                     $baseIndent = if ($listStack.Count -gt 0) { $listStack[$listStack.Count - 1] } else { 0 }
-                    if ((-not $startsWithTab) -and ($leadSpaces -le ($baseIndent + 3))) {
-                        $lm = [regex]::Match($ln.Substring($leadSpaces), '^([-+*]|[0-9]{1,9}[.)])([ \t]+)')
+                    if ($leadCols -le ($baseIndent + 3)) {
+                        $lm = [regex]::Match($rest, '^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)')
                         if ($lm.Success) {
                             $marker = $lm.Groups[1].Value
                             $wsAfter = $lm.Groups[2].Value
-                            $col = $leadSpaces + $marker.Length
+                            $afterWs = $rest.Substring($marker.Length + $wsAfter.Length)
+                            $col = $leadCols + $marker.Length
                             for ($wi = 0; $wi -lt $wsAfter.Length; $wi++) {
                                 if ($wsAfter[$wi] -eq ' ') { $col++ } else { $col += (4 - ($col % 4)) }
                             }
-                            $wsCols = $col - ($leadSpaces + $marker.Length)
-                            $contentIndent = if ($wsCols -gt 4) { $leadSpaces + $marker.Length + 1 } else { $col }
+                            $wsCols = $col - ($leadCols + $marker.Length)
+                            $contentIndent = if ([string]::IsNullOrEmpty($wsAfter) -or [string]::IsNullOrWhiteSpace($afterWs) -or ($wsCols -gt 4)) { $leadCols + $marker.Length + 1 } else { $col }
                             $listStack.Add($contentIndent)
                             $baseIndent = $contentIndent
                         }
@@ -1966,8 +1971,7 @@ function Get-AutoloopGraphImpactDecision {
                     $baseIndent = if ($listStack.Count -gt 0) { $listStack[$listStack.Count - 1] } else { 0 }
                 }
                 $allowedFenceIndent = $baseIndent + 3
-                if ((-not $isBlank) -and (-not $startsWithTab) -and ($leadSpaces -le $allowedFenceIndent)) {
-                    $rest = $ln.Substring($leadSpaces)
+                if ((-not $isBlank) -and ($leadCols -le $allowedFenceIndent)) {
                     $fm = [regex]::Match($rest, '^(`{3,})[^`]*$')
                     if (-not $fm.Success) { $fm = [regex]::Match($rest, '^(~{3,})') }
                     if ($fm.Success) {
@@ -1981,16 +1985,13 @@ function Get-AutoloopGraphImpactDecision {
                         continue
                     }
                 }
-                if ((-not $isBlank) -and ($startsWithTab -or ($leadSpaces -ge ($baseIndent + 4)))) {
+                if ((-not $isBlank) -and ($leadCols -ge ($baseIndent + 4))) {
                     $codeMask[$i] = $true
                     continue
                 }
             } else {
                 $codeMask[$i] = $true
-                $leadSpaces = 0
-                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
-                $rest = $ln.Substring($leadSpaces)
-                if (($leadSpaces -le $fenceCloseMaxIndent) -and (-not $rest.StartsWith("`t", [System.StringComparison]::Ordinal))) {
+                if ($leadCols -le $fenceCloseMaxIndent) {
                     $cm = [regex]::Match($rest, '^(`{3,}|~{3,})[ \t]*$')
                     if ($cm.Success) {
                         $closeTok = $cm.Groups[1].Value
@@ -2050,14 +2051,18 @@ function Get-AutoloopGraphImpactDecision {
                 $nlCount = 0
                 $mv = $m.Value
                 for ($ci = 0; $ci -lt $mv.Length; $ci++) { if ($mv[$ci] -eq "`n") { $nlCount++ } }
-                if ($nlCount -gt 0) { [void]$sb.Append([char]10, $nlCount) }
+                [void]$sb.Append([char]1)
+                if ($nlCount -gt 0) {
+                    [void]$sb.Append([char]10, $nlCount)
+                    [void]$sb.Append([char]1)
+                }
                 $pos = $m.Index + $m.Length
             }
             if ($pos -lt $segText.Length) { [void]$sb.Append($segText, $pos, $segText.Length - $pos) }
             $maskedSegments.Add($sb.ToString())
         }
         $maskedImp = ($maskedSegments.ToArray() -join "`n")
-        $hm = [regex]::Match($maskedImp, '(?im)^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b')
+        $hm = [regex]::Match($maskedImp, '(?im)^[ \t]*-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b')
         if ($hm.Success) {
             $recordedHash = $hm.Groups[1].Value.ToLowerInvariant()
         } elseif ($legacyHashes.Count -gt 0) {
@@ -2162,27 +2167,32 @@ function Set-AutoloopImpactReportHash {
         $inFence = $false; $fenceChar = ''; $fenceLen = 0; $fenceStartIdx = -1; $fenceCloseMaxIndent = 3
         for ($i = 0; $i -lt $MdLines.Count; $i++) {
             $ln = $MdLines[$i]
+            $leadCols = 0
+            $firstNonWs = 0
+            while ($firstNonWs -lt $ln.Length -and ($ln[$firstNonWs] -eq ' ' -or $ln[$firstNonWs] -eq "`t")) {
+                if ($ln[$firstNonWs] -eq ' ') { $leadCols++ } else { $leadCols += (4 - ($leadCols % 4)) }
+                $firstNonWs++
+            }
+            $rest = $ln.Substring($firstNonWs)
             if (-not $inFence) {
-                $leadSpaces = 0
-                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
-                $startsWithTab = $ln.StartsWith("`t", [System.StringComparison]::Ordinal)
                 $isBlank = [string]::IsNullOrWhiteSpace($ln)
                 if (-not $isBlank) {
-                    while ($listStack.Count -gt 0 -and $leadSpaces -lt $listStack[$listStack.Count - 1]) {
+                    while ($listStack.Count -gt 0 -and $leadCols -lt $listStack[$listStack.Count - 1]) {
                         $listStack.RemoveAt($listStack.Count - 1)
                     }
                     $baseIndent = if ($listStack.Count -gt 0) { $listStack[$listStack.Count - 1] } else { 0 }
-                    if ((-not $startsWithTab) -and ($leadSpaces -le ($baseIndent + 3))) {
-                        $lm = [regex]::Match($ln.Substring($leadSpaces), '^([-+*]|[0-9]{1,9}[.)])([ \t]+)')
+                    if ($leadCols -le ($baseIndent + 3)) {
+                        $lm = [regex]::Match($rest, '^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)')
                         if ($lm.Success) {
                             $marker = $lm.Groups[1].Value
                             $wsAfter = $lm.Groups[2].Value
-                            $col = $leadSpaces + $marker.Length
+                            $afterWs = $rest.Substring($marker.Length + $wsAfter.Length)
+                            $col = $leadCols + $marker.Length
                             for ($wi = 0; $wi -lt $wsAfter.Length; $wi++) {
                                 if ($wsAfter[$wi] -eq ' ') { $col++ } else { $col += (4 - ($col % 4)) }
                             }
-                            $wsCols = $col - ($leadSpaces + $marker.Length)
-                            $contentIndent = if ($wsCols -gt 4) { $leadSpaces + $marker.Length + 1 } else { $col }
+                            $wsCols = $col - ($leadCols + $marker.Length)
+                            $contentIndent = if ([string]::IsNullOrEmpty($wsAfter) -or [string]::IsNullOrWhiteSpace($afterWs) -or ($wsCols -gt 4)) { $leadCols + $marker.Length + 1 } else { $col }
                             $listStack.Add($contentIndent)
                             $baseIndent = $contentIndent
                         }
@@ -2191,8 +2201,7 @@ function Set-AutoloopImpactReportHash {
                     $baseIndent = if ($listStack.Count -gt 0) { $listStack[$listStack.Count - 1] } else { 0 }
                 }
                 $allowedFenceIndent = $baseIndent + 3
-                if ((-not $isBlank) -and (-not $startsWithTab) -and ($leadSpaces -le $allowedFenceIndent)) {
-                    $rest = $ln.Substring($leadSpaces)
+                if ((-not $isBlank) -and ($leadCols -le $allowedFenceIndent)) {
                     $fm = [regex]::Match($rest, '^(`{3,})[^`]*$')
                     if (-not $fm.Success) { $fm = [regex]::Match($rest, '^(~{3,})') }
                     if ($fm.Success) {
@@ -2206,16 +2215,13 @@ function Set-AutoloopImpactReportHash {
                         continue
                     }
                 }
-                if ((-not $isBlank) -and ($startsWithTab -or ($leadSpaces -ge ($baseIndent + 4)))) {
+                if ((-not $isBlank) -and ($leadCols -ge ($baseIndent + 4))) {
                     $codeMask[$i] = $true
                     continue
                 }
             } else {
                 $codeMask[$i] = $true
-                $leadSpaces = 0
-                while ($leadSpaces -lt $ln.Length -and $ln[$leadSpaces] -eq ' ') { $leadSpaces++ }
-                $rest = $ln.Substring($leadSpaces)
-                if (($leadSpaces -le $fenceCloseMaxIndent) -and (-not $rest.StartsWith("`t", [System.StringComparison]::Ordinal))) {
+                if ($leadCols -le $fenceCloseMaxIndent) {
                     $cm = [regex]::Match($rest, '^(`{3,}|~{3,})[ \t]*$')
                     if ($cm.Success) {
                         $closeTok = $cm.Groups[1].Value
@@ -2332,22 +2338,24 @@ function Set-AutoloopImpactReportHash {
     $hashLine = "- **Code + Tasks SHA-256**: $hex"
     $existingIdxs = New-Object System.Collections.Generic.List[int]
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ((-not $activeMask[$i]) -and $lines[$i] -match '(?i)^-\s*\*\*Code \+ Tasks SHA-256\*\*:') {
+        if ((-not $activeMask[$i]) -and $lines[$i] -match '(?i)^[ \t]*-\s*\*\*Code \+ Tasks SHA-256\*\*:') {
             $existingIdxs.Add($i)
         }
     }
     if ($existingIdxs.Count -gt 0) {
-        $lines[$existingIdxs[0]] = $hashLine
+        $leadWs = ([regex]::Match($lines[$existingIdxs[0]], '^[ \t]*')).Value
+        $lines[$existingIdxs[0]] = $leadWs + $hashLine
         for ($k = $existingIdxs.Count - 1; $k -ge 1; $k--) {
             $lines.RemoveAt($existingIdxs[$k])
         }
     } else {
         $targetIdx = -1
         for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ((-not $activeMask[$i]) -and $lines[$i] -match '(?i)^-\s*\*\*Target Files\*\*:') { $targetIdx = $i; break }
+            if ((-not $activeMask[$i]) -and $lines[$i] -match '(?i)^[ \t]*-\s*\*\*Target Files\*\*:') { $targetIdx = $i; break }
         }
         if ($targetIdx -ge 0) {
-            $lines.Insert($targetIdx + 1, $hashLine)
+            $tLeadWs = ([regex]::Match($lines[$targetIdx], '^[ \t]*')).Value
+            $lines.Insert($targetIdx + 1, $tLeadWs + $hashLine)
         } else {
             $snapIdx = -1
             for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -2520,28 +2528,32 @@ const getCodeMask = (mdLines) => {
   let inFence = false, fenceChar = "", fenceLen = 0, fenceStartIdx = -1, fenceCloseMaxIndent = 3;
   for (let i = 0; i < mdLines.length; i++) {
     const ln = mdLines[i];
+    let leadCols = 0, firstNonWs = 0;
+    while (firstNonWs < ln.length && (ln[firstNonWs] === " " || ln[firstNonWs] === "\t")) {
+      leadCols += ln[firstNonWs] === " " ? 1 : (4 - (leadCols % 4));
+      firstNonWs++;
+    }
+    const rest = ln.slice(firstNonWs);
     if (!inFence) {
-      let leadSpaces = 0;
-      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
-      const startsWithTab = ln.startsWith("\t");
       const isBlank = ln.trim() === "";
       let baseIndent = 0;
       if (!isBlank) {
-        while (listStack.length > 0 && leadSpaces < listStack[listStack.length - 1]) {
+        while (listStack.length > 0 && leadCols < listStack[listStack.length - 1]) {
           listStack.pop();
         }
         baseIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
-        if (!startsWithTab && leadSpaces <= baseIndent + 3) {
-          const lm = ln.slice(leadSpaces).match(/^([-+*]|[0-9]{1,9}[.)])([ \t]+)/);
+        if (leadCols <= baseIndent + 3) {
+          const lm = rest.match(/^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)/);
           if (lm) {
             const marker = lm[1];
-            const wsAfter = lm[2];
-            let col = leadSpaces + marker.length;
+            const wsAfter = lm[2] || "";
+            const afterWs = rest.slice(marker.length + wsAfter.length);
+            let col = leadCols + marker.length;
             for (let wi = 0; wi < wsAfter.length; wi++) {
               col += wsAfter[wi] === " " ? 1 : (4 - (col % 4));
             }
-            const wsCols = col - (leadSpaces + marker.length);
-            const contentIndent = wsCols > 4 ? (leadSpaces + marker.length + 1) : col;
+            const wsCols = col - (leadCols + marker.length);
+            const contentIndent = (wsAfter === "" || afterWs.trim() === "" || wsCols > 4) ? (leadCols + marker.length + 1) : col;
             listStack.push(contentIndent);
             baseIndent = contentIndent;
           }
@@ -2550,8 +2562,7 @@ const getCodeMask = (mdLines) => {
         baseIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
       }
       const allowedFenceIndent = baseIndent + 3;
-      if (!isBlank && !startsWithTab && leadSpaces <= allowedFenceIndent) {
-        const rest = ln.slice(leadSpaces);
+      if (!isBlank && leadCols <= allowedFenceIndent) {
         const fm = rest.match(/^(`{3,})[^`]*$/) || rest.match(/^(~{3,})/);
         if (fm) {
           inFence = true;
@@ -2563,16 +2574,13 @@ const getCodeMask = (mdLines) => {
           continue;
         }
       }
-      if (!isBlank && (startsWithTab || leadSpaces >= baseIndent + 4)) {
+      if (!isBlank && leadCols >= baseIndent + 4) {
         codeMask[i] = true;
         continue;
       }
     } else {
       codeMask[i] = true;
-      let leadSpaces = 0;
-      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
-      const rest = ln.slice(leadSpaces);
-      if (leadSpaces <= fenceCloseMaxIndent && !rest.startsWith("\t")) {
+      if (leadCols <= fenceCloseMaxIndent) {
         const cm = rest.match(/^(`{3,}|~{3,})[ \t]*$/);
         if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
           inFence = false; fenceChar = ""; fenceLen = 0; fenceStartIdx = -1; fenceCloseMaxIndent = 3;
@@ -2609,12 +2617,13 @@ if (impactExists) {
     tokenRe.lastIndex = 0;
     const maskedSeg = segText.replace(tokenRe, (m, g1, g2, g3, g4) => {
       if (g3 !== undefined) legacyHashes.push(g4.toLowerCase());
-      return "\n".repeat(countNl(m));
+      const nl = countNl(m);
+      return nl > 0 ? ("\x01" + "\n".repeat(nl) + "\x01") : "\x01";
     });
     maskedSegments.push(maskedSeg);
   }
   const maskedImp = maskedSegments.join("\n");
-  const m = maskedImp.match(/^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im);
+  const m = maskedImp.match(/^[ \t]*-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b/im);
   if (m) {
     recordedHash = m[1].toLowerCase();
   } else if (legacyHashes.length > 0) {
@@ -2707,31 +2716,34 @@ def get_code_mask(md_lines):
     list_stack = []
     in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
     for i, ln in enumerate(md_lines):
+        lead_cols, first_non_ws = 0, 0
+        while first_non_ws < len(ln) and ln[first_non_ws] in (" ", "\t"):
+            lead_cols += 1 if ln[first_non_ws] == " " else (4 - (lead_cols % 4))
+            first_non_ws += 1
+        rest = ln[first_non_ws:]
         if not in_fence:
-            lead_spaces = len(ln) - len(ln.lstrip(" "))
-            starts_with_tab = ln.startswith("\t")
             is_blank = (ln.strip() == "")
             if not is_blank:
-                while list_stack and lead_spaces < list_stack[-1]:
+                while list_stack and lead_cols < list_stack[-1]:
                     list_stack.pop()
                 base_indent = list_stack[-1] if list_stack else 0
-                if not starts_with_tab and lead_spaces <= base_indent + 3:
-                    lm = re.match(r"^([-+*]|[0-9]{1,9}[.)])([ \t]+)", ln[lead_spaces:])
+                if lead_cols <= base_indent + 3:
+                    lm = re.match(r"^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)", rest)
                     if lm:
                         marker = lm.group(1)
-                        ws_after = lm.group(2)
-                        col = lead_spaces + len(marker)
+                        ws_after = lm.group(2) or ""
+                        after_ws = rest[len(marker) + len(ws_after):]
+                        col = lead_cols + len(marker)
                         for ch in ws_after:
                             col += 1 if ch == " " else (4 - (col % 4))
-                        ws_cols = col - (lead_spaces + len(marker))
-                        content_indent = (lead_spaces + len(marker) + 1) if ws_cols > 4 else col
+                        ws_cols = col - (lead_cols + len(marker))
+                        content_indent = (lead_cols + len(marker) + 1) if (ws_after == "" or after_ws.strip() == "" or ws_cols > 4) else col
                         list_stack.append(content_indent)
                         base_indent = content_indent
             else:
                 base_indent = list_stack[-1] if list_stack else 0
             allowed_fence_indent = base_indent + 3
-            if not is_blank and not starts_with_tab and lead_spaces <= allowed_fence_indent:
-                rest = ln[lead_spaces:]
+            if not is_blank and lead_cols <= allowed_fence_indent:
                 fm = re.match(r"^(`{3,})[^`]*$", rest) or re.match(r"^(~{3,})", rest)
                 if fm:
                     in_fence = True
@@ -2741,14 +2753,12 @@ def get_code_mask(md_lines):
                     fence_close_max_indent = allowed_fence_indent
                     code_mask[i] = True
                     continue
-            if not is_blank and (starts_with_tab or lead_spaces >= base_indent + 4):
+            if not is_blank and lead_cols >= base_indent + 4:
                 code_mask[i] = True
                 continue
         else:
             code_mask[i] = True
-            lead_spaces = len(ln) - len(ln.lstrip(" "))
-            rest = ln[lead_spaces:]
-            if lead_spaces <= fence_close_max_indent and not rest.startswith("\t"):
+            if lead_cols <= fence_close_max_indent:
                 cm = re.match(r"^(`{3,}|~{3,})[ \t]*$", rest)
                 if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
                     in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
@@ -2785,10 +2795,11 @@ if impact_exists:
         def _mask_tok(m):
             if m.group(3) is not None:
                 legacy_hashes.append(m.group(4).lower())
-            return "\n" * m.group(0).count("\n")
+            nl = m.group(0).count("\n")
+            return ("\x01" + ("\n" * nl) + "\x01") if nl > 0 else "\x01"
         masked_segments.append(token_re.sub(_mask_tok, seg_text))
     masked_imp = "\n".join(masked_segments)
-    m = re.search(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", masked_imp, re.I | re.M)
+    m = re.search(r"^[ \t]*-\s*\*\*Code \+ Tasks SHA-256\*\*:\s*([0-9a-f]{64})\b", masked_imp, re.I | re.M)
     if m:
         recorded_hash = m.group(1).lower()
     elif legacy_hashes:
@@ -2894,28 +2905,32 @@ const getCodeMask = (mdLines) => {
   let inFence = false, fenceChar = "", fenceLen = 0, fenceStartIdx = -1, fenceCloseMaxIndent = 3;
   for (let i = 0; i < mdLines.length; i++) {
     const ln = mdLines[i];
+    let leadCols = 0, firstNonWs = 0;
+    while (firstNonWs < ln.length && (ln[firstNonWs] === " " || ln[firstNonWs] === "\t")) {
+      leadCols += ln[firstNonWs] === " " ? 1 : (4 - (leadCols % 4));
+      firstNonWs++;
+    }
+    const rest = ln.slice(firstNonWs);
     if (!inFence) {
-      let leadSpaces = 0;
-      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
-      const startsWithTab = ln.startsWith("\t");
       const isBlank = ln.trim() === "";
       let baseIndent = 0;
       if (!isBlank) {
-        while (listStack.length > 0 && leadSpaces < listStack[listStack.length - 1]) {
+        while (listStack.length > 0 && leadCols < listStack[listStack.length - 1]) {
           listStack.pop();
         }
         baseIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
-        if (!startsWithTab && leadSpaces <= baseIndent + 3) {
-          const lm = ln.slice(leadSpaces).match(/^([-+*]|[0-9]{1,9}[.)])([ \t]+)/);
+        if (leadCols <= baseIndent + 3) {
+          const lm = rest.match(/^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)/);
           if (lm) {
             const marker = lm[1];
-            const wsAfter = lm[2];
-            let col = leadSpaces + marker.length;
+            const wsAfter = lm[2] || "";
+            const afterWs = rest.slice(marker.length + wsAfter.length);
+            let col = leadCols + marker.length;
             for (let wi = 0; wi < wsAfter.length; wi++) {
               col += wsAfter[wi] === " " ? 1 : (4 - (col % 4));
             }
-            const wsCols = col - (leadSpaces + marker.length);
-            const contentIndent = wsCols > 4 ? (leadSpaces + marker.length + 1) : col;
+            const wsCols = col - (leadCols + marker.length);
+            const contentIndent = (wsAfter === "" || afterWs.trim() === "" || wsCols > 4) ? (leadCols + marker.length + 1) : col;
             listStack.push(contentIndent);
             baseIndent = contentIndent;
           }
@@ -2924,8 +2939,7 @@ const getCodeMask = (mdLines) => {
         baseIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
       }
       const allowedFenceIndent = baseIndent + 3;
-      if (!isBlank && !startsWithTab && leadSpaces <= allowedFenceIndent) {
-        const rest = ln.slice(leadSpaces);
+      if (!isBlank && leadCols <= allowedFenceIndent) {
         const fm = rest.match(/^(`{3,})[^`]*$/) || rest.match(/^(~{3,})/);
         if (fm) {
           inFence = true;
@@ -2937,16 +2951,13 @@ const getCodeMask = (mdLines) => {
           continue;
         }
       }
-      if (!isBlank && (startsWithTab || leadSpaces >= baseIndent + 4)) {
+      if (!isBlank && leadCols >= baseIndent + 4) {
         codeMask[i] = true;
         continue;
       }
     } else {
       codeMask[i] = true;
-      let leadSpaces = 0;
-      while (leadSpaces < ln.length && ln[leadSpaces] === " ") leadSpaces++;
-      const rest = ln.slice(leadSpaces);
-      if (leadSpaces <= fenceCloseMaxIndent && !rest.startsWith("\t")) {
+      if (leadCols <= fenceCloseMaxIndent) {
         const cm = rest.match(/^(`{3,}|~{3,})[ \t]*$/);
         if (cm && cm[1][0] === fenceChar && cm[1].length >= fenceLen) {
           inFence = false; fenceChar = ""; fenceLen = 0; fenceStartIdx = -1; fenceCloseMaxIndent = 3;
@@ -3035,15 +3046,17 @@ const hashLine = `- **Code + Tasks SHA-256**: ${hex}`;
 
 const existingIdxs = [];
 for (let i = 0; i < lines.length; i++) {
-  if (!activeMask[i] && /^-\s*\*\*Code \+ Tasks SHA-256\*\*:/i.test(lines[i])) existingIdxs.push(i);
+  if (!activeMask[i] && /^[ \t]*-\s*\*\*Code \+ Tasks SHA-256\*\*:/i.test(lines[i])) existingIdxs.push(i);
 }
 if (existingIdxs.length > 0) {
-  lines[existingIdxs[0]] = hashLine;
+  const leadWs = (lines[existingIdxs[0]].match(/^[ \t]*/) || [""])[0];
+  lines[existingIdxs[0]] = leadWs + hashLine;
   for (let k = existingIdxs.length - 1; k >= 1; k--) lines.splice(existingIdxs[k], 1);
 } else {
-  const targetIdx = lines.findIndex((ln, i) => !activeMask[i] && /^-\s*\*\*Target Files\*\*:/i.test(ln));
+  const targetIdx = lines.findIndex((ln, i) => !activeMask[i] && /^[ \t]*-\s*\*\*Target Files\*\*:/i.test(ln));
   if (targetIdx >= 0) {
-    lines.splice(targetIdx + 1, 0, hashLine);
+    const tLeadWs = (lines[targetIdx].match(/^[ \t]*/) || [""])[0];
+    lines.splice(targetIdx + 1, 0, tLeadWs + hashLine);
   } else {
     const snapIdx = lines.findIndex((ln, i) => !activeMask[i] && /^##\s+Snapshot & Scope Metadata\s*$/i.test(ln));
     if (snapIdx >= 0) {
@@ -3119,31 +3132,34 @@ def get_code_mask(md_lines):
     list_stack = []
     in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
     for i, ln in enumerate(md_lines):
+        lead_cols, first_non_ws = 0, 0
+        while first_non_ws < len(ln) and ln[first_non_ws] in (" ", "\t"):
+            lead_cols += 1 if ln[first_non_ws] == " " else (4 - (lead_cols % 4))
+            first_non_ws += 1
+        rest = ln[first_non_ws:]
         if not in_fence:
-            lead_spaces = len(ln) - len(ln.lstrip(" "))
-            starts_with_tab = ln.startswith("\t")
             is_blank = (ln.strip() == "")
             if not is_blank:
-                while list_stack and lead_spaces < list_stack[-1]:
+                while list_stack and lead_cols < list_stack[-1]:
                     list_stack.pop()
                 base_indent = list_stack[-1] if list_stack else 0
-                if not starts_with_tab and lead_spaces <= base_indent + 3:
-                    lm = re.match(r"^([-+*]|[0-9]{1,9}[.)])([ \t]+)", ln[lead_spaces:])
+                if lead_cols <= base_indent + 3:
+                    lm = re.match(r"^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)", rest)
                     if lm:
                         marker = lm.group(1)
-                        ws_after = lm.group(2)
-                        col = lead_spaces + len(marker)
+                        ws_after = lm.group(2) or ""
+                        after_ws = rest[len(marker) + len(ws_after):]
+                        col = lead_cols + len(marker)
                         for ch in ws_after:
                             col += 1 if ch == " " else (4 - (col % 4))
-                        ws_cols = col - (lead_spaces + len(marker))
-                        content_indent = (lead_spaces + len(marker) + 1) if ws_cols > 4 else col
+                        ws_cols = col - (lead_cols + len(marker))
+                        content_indent = (lead_cols + len(marker) + 1) if (ws_after == "" or after_ws.strip() == "" or ws_cols > 4) else col
                         list_stack.append(content_indent)
                         base_indent = content_indent
             else:
                 base_indent = list_stack[-1] if list_stack else 0
             allowed_fence_indent = base_indent + 3
-            if not is_blank and not starts_with_tab and lead_spaces <= allowed_fence_indent:
-                rest = ln[lead_spaces:]
+            if not is_blank and lead_cols <= allowed_fence_indent:
                 fm = re.match(r"^(`{3,})[^`]*$", rest) or re.match(r"^(~{3,})", rest)
                 if fm:
                     in_fence = True
@@ -3153,14 +3169,12 @@ def get_code_mask(md_lines):
                     fence_close_max_indent = allowed_fence_indent
                     code_mask[i] = True
                     continue
-            if not is_blank and (starts_with_tab or lead_spaces >= base_indent + 4):
+            if not is_blank and lead_cols >= base_indent + 4:
                 code_mask[i] = True
                 continue
         else:
             code_mask[i] = True
-            lead_spaces = len(ln) - len(ln.lstrip(" "))
-            rest = ln[lead_spaces:]
-            if lead_spaces <= fence_close_max_indent and not rest.startswith("\t"):
+            if lead_cols <= fence_close_max_indent:
                 cm = re.match(r"^(`{3,}|~{3,})[ \t]*$", rest)
                 if cm and cm.group(1)[0] == fence_char and len(cm.group(1)) >= fence_len:
                     in_fence, fence_char, fence_len, fence_start_idx, fence_close_max_indent = False, "", 0, -1, 3
@@ -3238,15 +3252,17 @@ while idx < len(lines):
 
 hash_line = f"- **Code + Tasks SHA-256**: {hex_val}"
 
-existing_idxs = [i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^-\s*\*\*Code \+ Tasks SHA-256\*\*:", ln, re.I)]
+existing_idxs = [i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^[ \t]*-\s*\*\*Code \+ Tasks SHA-256\*\*:", ln, re.I)]
 if existing_idxs:
-    lines[existing_idxs[0]] = hash_line
+    lead_ws = re.match(r"^[ \t]*", lines[existing_idxs[0]]).group(0)
+    lines[existing_idxs[0]] = lead_ws + hash_line
     for k in reversed(existing_idxs[1:]):
         del lines[k]
 else:
-    target_idx = next((i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^-\s*\*\*Target Files\*\*:", ln, re.I)), -1)
+    target_idx = next((i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^[ \t]*-\s*\*\*Target Files\*\*:", ln, re.I)), -1)
     if target_idx >= 0:
-        lines.insert(target_idx + 1, hash_line)
+        t_lead_ws = re.match(r"^[ \t]*", lines[target_idx]).group(0)
+        lines.insert(target_idx + 1, t_lead_ws + hash_line)
     else:
         snap_idx = next((i for i, ln in enumerate(lines) if not active_mask[i] and re.match(r"^##\s+Snapshot & Scope Metadata\s*$", ln, re.I)), -1)
         if snap_idx >= 0:
