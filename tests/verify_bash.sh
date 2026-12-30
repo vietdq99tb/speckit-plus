@@ -110,10 +110,11 @@ wanted_tokens = (
     "qa_redact_secrets()",
     "qa_check_url_safety()",
     "qa_gate0_firewall()",
+    "qa_write_context_digest()",
 )
 selected = [b for b in blocks if any(tok in b for tok in wanted_tokens)]
-if len(selected) < 2:
-    raise SystemExit(f"Expected at least 2 bash helper blocks in qa-protocol.md, found {len(selected)}")
+if len(selected) < 3:
+    raise SystemExit(f"Expected at least 3 bash helper blocks in qa-protocol.md, found {len(selected)}")
 sys.stdout.write("\n".join(selected) + "\n")
 PY
 bash -n "${QA_HELPERS_SH}"
@@ -127,7 +128,7 @@ source "${GRAPH_HELPERS_SH}"
 # shellcheck source=/dev/null
 source "${QA_HELPERS_SH}"
 
-for req_fn in autoloop_graph_impact_decision autoloop_stamp_impact_hash speckit_graph_resolve_path speckit_graph_git_drift speckit_graph_code_tasks_sha256 speckit_graph_hooks qa_sut_seal qa_new_workload_dir qa_remove_workload_dir qa_free_loopback_port qa_wait_endpoint_ready qa_stop_process_tree qa_resolve_report_target qa_redact_secrets qa_check_url_safety qa_gate0_firewall; do
+for req_fn in autoloop_graph_impact_decision autoloop_stamp_impact_hash speckit_graph_resolve_path speckit_graph_git_drift speckit_graph_code_tasks_sha256 speckit_graph_hooks qa_sut_seal qa_new_workload_dir qa_remove_workload_dir qa_free_loopback_port qa_wait_endpoint_ready qa_stop_process_tree qa_resolve_report_target qa_redact_secrets qa_check_url_safety qa_gate0_firewall qa_write_context_digest; do
   if ! declare -F "$req_fn" >/dev/null 2>&1; then
     echo "ASSERT FAILED: expected helper function $req_fn to be defined" >&2
     exit 1
@@ -1454,7 +1455,7 @@ run_autoloop_bash_suite() {
     local st_gr="${base}/st_graph.json"
     local st_gr_json
     st_gr_json="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5 --graph)"
-    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_gr_json" | tr -d '\r')" "1.7.0|true" "${label}(R2): --graph sets version=1.7.0 and graph_enabled=true"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_gr_json" | tr -d '\r')" "1.7.1|true" "${label}(R2): --graph sets version=1.7.1 and graph_enabled=true"
     assert_eq "$(autoloop_step_state "$st_gr" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-1|k1"]')" "continue" "${label}(R2): step continues with graph_enabled"
     local st_gr_res
     st_gr_res="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5)"
@@ -1462,7 +1463,7 @@ run_autoloop_bash_suite() {
     local st_nogr="${base}/st_nograph.json"
     local st_nogr_json
     st_nogr_json="$(autoloop_init_state "$st_nogr" "specs/001" "specs/001/tasks.md" "single" 5)"
-    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_nogr_json" | tr -d '\r')" "1.7.0|false" "${label}(R2): default sets version=1.7.0 and graph_enabled=false"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_nogr_json" | tr -d '\r')" "1.7.1|false" "${label}(R2): default sets version=1.7.1 and graph_enabled=false"
 
     # Git exclusions + impact_report_sha256 + code_tasks_sha256 + GRAPHIFY_OUT guard
     mkdir -p "${git_d}/graphify-out" "${git_d}/custom_graph" "${git_d}/.specify/discussions"
@@ -2027,10 +2028,10 @@ run_bom_suite() {
   ws_out="$(autoloop_workspace_status "specs/001/tasks.md" "${base}")"
   assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(str(o["max_phase_num"])+"|"+",".join(o["open_task_ids"]))' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
 
-  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.7.0 without BOM
-  printf '\xef\xbb\xbf{"version":"1.7.0","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
+  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.7.1 without BOM
+  printf '\xef\xbb\xbf{"version":"1.7.1","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
   assert_eq "$(autoloop_step_state "$auto_st" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: autoloop_step_state reads BOM state JSON"
-  assert_eq "$("$PY_EXE" -c 'import json,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); print(str(bom).lower()+"|"+json.loads(b.decode("utf-8"))["version"])' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.7.0" "${label}: autoloop_step_state rewrites BOM-free version 1.7.0"
+  assert_eq "$("$PY_EXE" -c 'import json,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); print(str(bom).lower()+"|"+json.loads(b.decode("utf-8"))["version"])' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.7.1" "${label}: autoloop_step_state rewrites BOM-free version 1.7.1"
 
   # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo + AUD-002/015 omitted fields test
   (
@@ -2130,7 +2131,7 @@ printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
   chmod +x "${NO_NODE_BIN}/node"
   PATH="${NO_NODE_BIN}:${CLEAN_NO_NODE_PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
 )
-assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); print("|".join(str(x).lower() for x in (bom,"# Existing Rules Python" in t,"v1.7.0" in t)))' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.7.0 bridge"
+assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); print("|".join(str(x).lower() for x in (bom,"# Existing Rules Python" in t,"v1.7.1" in t)))' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.7.1 bridge"
 
 # AUD-025: Node-only fallback replaces duplicate managed blocks (/g flag) AND strips BOM + CRLF
 if [ "$HAS_NODE" -eq 1 ]; then
@@ -2144,7 +2145,7 @@ if [ "$HAS_NODE" -eq 1 ]; then
     chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
     PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
   )
-  assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); cr=b"\r" in b; print("|".join(str(x).lower() for x in (bom,cr,"# Existing Rules Node" in t,"v1.7.0" in t,"STALE_BLOCK_1" in t,"STALE_BLOCK_2" in t)))' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|false|true|true|false|false" "AUD-025: install.sh (Node forced) strips BOM/CRLF and replaces ALL duplicate managed blocks"
+  assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); cr=b"\r" in b; print("|".join(str(x).lower() for x in (bom,cr,"# Existing Rules Node" in t,"v1.7.1" in t,"STALE_BLOCK_1" in t,"STALE_BLOCK_2" in t)))' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|false|true|true|false|false" "AUD-025: install.sh (Node forced) strips BOM/CRLF and replaces ALL duplicate managed blocks"
 else
   echo "[INFO] node not on PATH; skipping install.sh Node.js fallback sub-suite."
 fi
@@ -2270,26 +2271,26 @@ mkdir -p "${GI_BOM_REPO}"
 BRACKET_SH="${TMP_BASE}/bracket_targets[v1.6]"
 mkdir -p "${BRACKET_SH}/ws[v1.6]"
 "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.6]" >/dev/null
-grep -q '"version": "1.7.0"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.7.1"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
 [ -f "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/assets/logo.svg" ]
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_agy[v1.6]" "AUD-001(install.sh agy)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.6]" >/dev/null
-grep -q 'v1.7.0' "${BRACKET_SH}/cfg_codex[v1.6]/AGENTS.md"
+grep -q 'v1.7.1' "${BRACKET_SH}/cfg_codex[v1.6]/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_codex[v1.6]" "AUD-001(install.sh codex)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.6]" >/dev/null
-grep -q 'v1.7.0' "${BRACKET_SH}/cfg_claude[v1.6]/rules/speckit-bridge.md"
+grep -q 'v1.7.1' "${BRACKET_SH}/cfg_claude[v1.6]/rules/speckit-bridge.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_claude[v1.6]" "AUD-001(install.sh claude)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.6]" >/dev/null
 grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
-grep -q 'v1.7.0' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
+grep -q 'v1.7.1' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_cursor[v1.6]" "AUD-001(install.sh cursor)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.6]" >/dev/null
-grep -q 'v1.7.0' "${BRACKET_SH}/ws[v1.6]/AGENTS.md"
+grep -q 'v1.7.1' "${BRACKET_SH}/ws[v1.6]/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/ws[v1.6]" "AUD-001(install.sh workspace)"
 
 # AUD-014: Reject empty/whitespace --workspace-path and warn when --config-root is passed with --target workspace
@@ -2532,7 +2533,7 @@ assert_eq "$skill_count_full" "14" "install.sh default installs all 14 skills"
 [ -f "${INST_FULL}/skills/speckit-qa/references/qa-protocol.md" ]
 [ ! -e "${INST_FULL}/plugins/speckit-graph" ]
 [ ! -e "${INST_FULL}/skills/speckit-graph" ]
-grep -q '"version": "1.7.0"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.7.1"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 [ -f "${INST_FULL}/plugins/speckit-bridge/assets/logo.svg" ]
 assert_dir_utf8_no_bom_lf "${INST_FULL}" "AUD-001(install.sh antigravity full)"
@@ -2553,7 +2554,7 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 assert_eq "$(find "${INST_ADDON}/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "6" "install.sh --addon-only keeps 1 core + 5 Plus skills"
 [ ! -e "${INST_ADDON}/plugins/speckit-graph" ]
 [ ! -e "${INST_ADDON}/skills/speckit-graph" ]
-grep -q '"version": "1.7.0"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.7.1"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 [ -f "${INST_ADDON}/plugins/speckit-bridge/assets/logo.svg" ]
 
@@ -3976,23 +3977,23 @@ for ro_pass in first_install reinstall_over_ro_dest; do
   done
   [ -f "${RO_OUT}/antigravity/plugins/speckit-bridge/rules/AGENTS.md" ]
   assert_eq "$(find "${RO_OUT}/antigravity" -type f | wc -l | tr -d ' ')" "28" "install.sh antigravity full --with-graphify (${ro_pass}) installs 28 files"
-  grep -q '"version": "1.7.0"' "${RO_OUT}/antigravity/plugins/speckit-bridge/plugin.json"
-  grep -q '"version": "1.7.0"' "${RO_OUT}/antigravity/plugins/speckit-graph/plugin.json"
+  grep -q '"version": "1.7.1"' "${RO_OUT}/antigravity/plugins/speckit-bridge/plugin.json"
+  grep -q '"version": "1.7.1"' "${RO_OUT}/antigravity/plugins/speckit-graph/plugin.json"
   [ -f "${RO_OUT}/claude/rules/speckit-bridge.md" ]
   assert_eq "$(find "${RO_OUT}/claude" -type f | wc -l | tr -d ' ')" "23" "install.sh claude full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.0' "${RO_OUT}/claude/rules/speckit-bridge.md"
+  grep -q 'v1.7.1' "${RO_OUT}/claude/rules/speckit-bridge.md"
   [ -f "${RO_OUT}/claude/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/cursor/rules/speckit-bridge.mdc" ]
   assert_eq "$(find "${RO_OUT}/cursor" -type f | wc -l | tr -d ' ')" "23" "install.sh cursor full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.0' "${RO_OUT}/cursor/rules/speckit-bridge.mdc"
+  grep -q 'v1.7.1' "${RO_OUT}/cursor/rules/speckit-bridge.mdc"
   [ -f "${RO_OUT}/cursor/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/codex/AGENTS.md" ]
   assert_eq "$(find "${RO_OUT}/codex" -type f | wc -l | tr -d ' ')" "23" "install.sh codex full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.0' "${RO_OUT}/codex/AGENTS.md"
+  grep -q 'v1.7.1' "${RO_OUT}/codex/AGENTS.md"
   [ -f "${RO_OUT}/codex/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/workspace/AGENTS.md" ]
   assert_eq "$(find "${RO_OUT}/workspace" -type f | wc -l | tr -d ' ')" "23" "install.sh workspace full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.0' "${RO_OUT}/workspace/AGENTS.md"
+  grep -q 'v1.7.1' "${RO_OUT}/workspace/AGENTS.md"
   [ -f "${RO_OUT}/workspace/.agents/skills/speckit-graph/SKILL.md" ]
 done
 chmod -R u+w "${RO_SRC}" "${RO_OUT}"
@@ -4008,7 +4009,7 @@ chmod 0555 "${FRESH_0555_WS}"
 [ -f "${FRESH_0555_WS}/.agents/skills/speckit-qa/SKILL.md" ]
 [ -f "${FRESH_0555_WS}/.agents/skills/speckit-graph/SKILL.md" ]
 [ -f "${FRESH_0555_WS}/AGENTS.md" ]
-grep -q 'v1.7.0' "${FRESH_0555_WS}/AGENTS.md"
+grep -q 'v1.7.1' "${FRESH_0555_WS}/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${FRESH_0555_WS}" "NEW-167-009(fresh 0555 workspace)"
 while IFS= read -r -d '' wf; do
   [ -w "$wf" ] || { echo "ASSERT FAILED: NEW-167-009(fresh 0555 workspace): non-writable file ${wf}" >&2; exit 1; }
@@ -4097,8 +4098,8 @@ assert app["outcome"] == "preview_ready" and app["net_new_count"] >= 1
 PY
   "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${NN_DIR}/codex" >/dev/null
   "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${NN_DIR}/workspace" >/dev/null
-  grep -q 'v1.7.0' "${NN_DIR}/codex/AGENTS.md"
-  grep -q 'v1.7.0' "${NN_DIR}/workspace/AGENTS.md"
+  grep -q 'v1.7.1' "${NN_DIR}/codex/AGENTS.md"
+  grep -q 'v1.7.1' "${NN_DIR}/workspace/AGENTS.md"
 )
 assert_dir_utf8_no_bom_lf "${NN_DIR}/codex" "NEW-167-009(no-node codex)"
 assert_dir_utf8_no_bom_lf "${NN_DIR}/workspace" "NEW-167-009(no-node workspace)"
@@ -4173,7 +4174,7 @@ assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw, f"NEW-168-001({
 txt = raw.decode("utf-8", errors="strict")
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:START -->") == 1, f"NEW-168-001({tag}): START count != 1"
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:END -->") == 1, f"NEW-168-001({tag}): END count != 1"
-assert "# User Header 168" in txt and "# User Footer 168" in txt and "v1.7.0" in txt, f"NEW-168-001({tag}): user text or v1.7.0 missing"
+assert "# User Header 168" in txt and "# User Footer 168" in txt and "v1.7.1" in txt, f"NEW-168-001({tag}): user text or v1.7.1 missing"
 assert "OLD_1" not in txt and "OLD_2" not in txt, f"NEW-168-001({tag}): stale blocks leaked"
 if sys.platform == "win32":
     attrs = ctypes.windll.kernel32.GetFileAttributesW(str(p))
@@ -4348,7 +4349,7 @@ assert b"\r" not in raw, f"NEW-169-INFO-01({tag}): CR bytes remained"
 txt = raw.decode("utf-8", errors="strict")
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:START -->") == 1, f"NEW-169-INFO-01({tag}): START count != 1"
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:END -->") == 1, f"NEW-169-INFO-01({tag}): END count != 1"
-assert "# Header" in txt and "# Footer" in txt and "v1.7.0" in txt, f"NEW-169-INFO-01({tag}): header/footer or v1.7.0 missing"
+assert "# Header" in txt and "# Footer" in txt and "v1.7.1" in txt, f"NEW-169-INFO-01({tag}): header/footer or v1.7.1 missing"
 assert "OLD1" not in txt and "OLD2" not in txt, f"NEW-169-INFO-01({tag}): stale blocks leaked"
 if sys.platform == "win32":
     attrs = ctypes.windll.kernel32.GetFileAttributesW(str(p))
@@ -5351,7 +5352,295 @@ for _qa_pm_case in "50:0.250" "300:0.300" "9999:5.000" "abc:0.250"; do
   assert_eq "$_qa_pm_sl" "$_qa_pm_exp" "v1.7.0(T025/qa_wait_endpoint_ready): poll_ms=${_qa_pm_in} clamps to poll_sec=${_qa_pm_exp}"
 done
 
-echo "[Bash] Testing v1.7.0 repo-wide .gitattributes, UTF-8 no-BOM LF, locked 9 core SHA-256 hashes, v1.5.1 parity, 15-skill caps, and /speckit-qa + Bridge Rule 5 contracts..."
+# 7) v1.7.1 QA-001..QA-005 Symmetrical Hardening Regression Tests (Python, Node, Pure-POSIX)
+echo "[Bash] Testing v1.7.1 QA-001..QA-005 (19-URL truth table, 1/3-BOM .env, GlobalConfigPaths seal parity, unset TMPDIR temp-fallback, qa_write_context_digest <= 24KB)..."
+QA_V171_BASE="${QA_SANDBOX}/v171_hardening"
+mkdir -p "${QA_V171_BASE}/bom1_cmt" "${QA_V171_BASE}/bom3_cmt" "${QA_V171_BASE}/bom3_db" "${QA_V171_BASE}/bom3_key" \
+         "${QA_V171_BASE}/glob_cfg/rules" "${QA_V171_BASE}/glob_cfg/.specify/.worktrees/wt1" "${QA_V171_BASE}/glob_cfg/__pycache__" \
+         "${QA_V171_BASE}/dig_sm" "${QA_V171_BASE}/dig_bg/src" "${QA_V171_BASE}/dig_wl"
+
+_QA171_SK="sk_""live_""BashQa171Secret888"
+printf '\357\273\277# DATABASE_URL=postgres://u:p@prod.example.com/db\nDATABASE_URL=postgres://dev:dev@localhost:5432/testdb\n' > "${QA_V171_BASE}/bom1_cmt/.env"
+printf '\357\273\277\357\273\277\357\273\277# DATABASE_URL=postgres://u:p@prod.example.com/db\nDATABASE_URL=postgres://dev:dev@localhost:5432/testdb\n' > "${QA_V171_BASE}/bom3_cmt/.env"
+printf '\357\273\277\357\273\277\357\273\277export DATABASE_URL=postgres://admin:Pass99@db.prod.example.com:5432/prod\n' > "${QA_V171_BASE}/bom3_db/.env"
+printf '\357\273\277\357\273\277\357\273\277export STRIPE_KEY=%s\n' "${_QA171_SK}" > "${QA_V171_BASE}/bom3_key/.env"
+
+# QA-003 GlobalConfigPaths fixture with .specify/.worktrees, *.pyc, mixed-case excluded dirs (Node_Modules, .Venv), junctions/symlinks, and config.json (T019)
+mkdir -p "${QA_V171_BASE}/glob_cfg/Node_Modules" "${QA_V171_BASE}/glob_cfg/.Venv" "${QA_V171_BASE}/glob_ext_target"
+printf '# Skill\n' > "${QA_V171_BASE}/glob_cfg/skill.md"
+printf '# Rules\n' > "${QA_V171_BASE}/glob_cfg/rules/AGENTS.md"
+printf '{"secret":"never-read"}\n' > "${QA_V171_BASE}/glob_cfg/config.json"
+printf 'wt-temp\n' > "${QA_V171_BASE}/glob_cfg/.specify/.worktrees/wt1/state.txt"
+printf 'pyc1' > "${QA_V171_BASE}/glob_cfg/helper.pyc"
+printf 'pyc2' > "${QA_V171_BASE}/glob_cfg/__pycache__/mod.pyc"
+printf 'mixed-case-nm-junk\n' > "${QA_V171_BASE}/glob_cfg/Node_Modules/junk.txt"
+printf 'mixed-case-venv-junk\n' > "${QA_V171_BASE}/glob_cfg/.Venv/env.txt"
+printf 'linked-ext-secret\n' > "${QA_V171_BASE}/glob_ext_target/linked_secret.txt"
+_qa003_top_junc="${QA_V171_BASE}/glob_top_junc"
+_qa003_sub_junc="${QA_V171_BASE}/glob_cfg/linked_sub"
+_qa003_top_fsym="${QA_V171_BASE}/glob_top_file_sym"
+_qa003_has_fsym=0
+case "$(uname -s 2>/dev/null || echo POSIX)" in
+  MINGW*|MSYS*|CYGWIN*)
+    cmd.exe //c mklink //J "$(cygpath -w "$_qa003_sub_junc")" "$(cygpath -w "${QA_V171_BASE}/glob_ext_target")" >/dev/null 2>&1
+    cmd.exe //c mklink //J "$(cygpath -w "$_qa003_top_junc")" "$(cygpath -w "${QA_V171_BASE}/glob_ext_target")" >/dev/null 2>&1
+    if cmd.exe //c mklink "$(cygpath -w "$_qa003_top_fsym")" "$(cygpath -w "${QA_V171_BASE}/glob_ext_target/linked_secret.txt")" >/dev/null 2>&1 && [ -L "$_qa003_top_fsym" ]; then
+      _qa003_has_fsym=1
+    fi
+    ;;
+  *)
+    ln -s "${QA_V171_BASE}/glob_ext_target" "$_qa003_sub_junc"
+    ln -s "${QA_V171_BASE}/glob_ext_target" "$_qa003_top_junc"
+    ln -s "${QA_V171_BASE}/glob_ext_target/linked_secret.txt" "$_qa003_top_fsym"
+    _qa003_has_fsym=1
+    ;;
+esac
+[ -L "$_qa003_sub_junc" ] && [ -L "$_qa003_top_junc" ] || { echo "ASSERT FAILED: QA-003 junctions/symlinks not created as -L" >&2; exit 1; }
+_qa003_g_args=("${QA_V171_BASE}/glob_cfg" "$_qa003_top_junc")
+_qa003_g_missing_args=("${QA_V171_BASE}/glob_cfg" "${QA_V171_BASE}/glob_nonexistent_slot1")
+if [ "$_qa003_has_fsym" -eq 1 ]; then
+  _qa003_g_args+=("$_qa003_top_fsym")
+  _qa003_g_missing_args+=("${QA_V171_BASE}/glob_nonexistent_slot2")
+fi
+
+_qa003_py="$(QA_SEAL_RUNTIME=python qa_sut_seal "${QA_NONGIT_DIR}" "${_qa003_g_args[@]}" | tr -d '\r')"
+_qa003_py_miss="$(QA_SEAL_RUNTIME=python qa_sut_seal "${QA_NONGIT_DIR}" "${_qa003_g_missing_args[@]}" | tr -d '\r')"
+assert_eq "$_qa003_py" "$_qa003_py_miss" "v1.7.1(QA-003/T019): top-level junction/symlink emits GLOBAL|MISSING identically to missing path"
+_qa003_px="$(QA_SEAL_RUNTIME=posix qa_sut_seal "${QA_NONGIT_DIR}" "${_qa003_g_args[@]}" | tr -d '\r')"
+assert_eq "$_qa003_px" "$_qa003_py" "v1.7.1(QA-003/T019): GlobalConfigPaths POSIX seal matches Python (.specify/.worktrees + Node_Modules + .Venv + *.pyc + junctions + config.json)"
+if [ "$HAS_NODE" -eq 1 ]; then
+  _qa003_nd="$(QA_SEAL_RUNTIME=node qa_sut_seal "${QA_NONGIT_DIR}" "${_qa003_g_args[@]}" | tr -d '\r')"
+  assert_eq "$_qa003_nd" "$_qa003_py" "v1.7.1(QA-003/T019): GlobalConfigPaths Node seal matches Python (.specify/.worktrees + Node_Modules + .Venv + *.pyc + junctions + config.json)"
+fi
+printf '{"secret":"mutated"}\n' > "${QA_V171_BASE}/glob_cfg/config.json"
+printf 'mutated\n' > "${QA_V171_BASE}/glob_cfg/.specify/.worktrees/wt1/state.txt"
+printf 'pyc_mut' > "${QA_V171_BASE}/glob_cfg/helper.pyc"
+printf 'nm_mut\n' > "${QA_V171_BASE}/glob_cfg/Node_Modules/junk.txt"
+printf 'venv_mut\n' > "${QA_V171_BASE}/glob_cfg/.Venv/env.txt"
+printf 'linked_mut\n' > "${QA_V171_BASE}/glob_ext_target/linked_secret.txt"
+assert_eq "$(QA_SEAL_RUNTIME=python qa_sut_seal "${QA_NONGIT_DIR}" "${_qa003_g_args[@]}" | tr -d '\r')" "$_qa003_py" "v1.7.1(QA-003/T019): Python seal unchanged after mutating excluded global files/dirs/junctions"
+assert_eq "$(QA_SEAL_RUNTIME=posix qa_sut_seal "${QA_NONGIT_DIR}" "${_qa003_g_args[@]}" | tr -d '\r')" "$_qa003_py" "v1.7.1(QA-003/T019): POSIX seal unchanged after mutating excluded global files/dirs/junctions"
+if [ "$HAS_NODE" -eq 1 ]; then
+  assert_eq "$(QA_SEAL_RUNTIME=node qa_sut_seal "${QA_NONGIT_DIR}" "${_qa003_g_args[@]}" | tr -d '\r')" "$_qa003_py" "v1.7.1(QA-003/T019): Node seal unchanged after mutating excluded global files/dirs/junctions"
+fi
+rmdir "$_qa003_sub_junc" 2>/dev/null || rm -f "$_qa003_sub_junc"
+rmdir "$_qa003_top_junc" 2>/dev/null || rm -f "$_qa003_top_junc"
+[ "$_qa003_has_fsym" -eq 1 ] && rm -f "$_qa003_top_fsym"
+
+# QA-004: unset TMPDIR temp-fallback emits host-accessible temp path on tracked-latest & bare non-Git repos
+_qa004_tr="$(unset TMPDIR; qa_resolve_report_target "${QA_TRACKED_LATEST}" "qa004-tr" 0 1 "2026-12-30_120000" | tr -d '\r')"
+_qa004_br="$(unset TMPDIR; qa_resolve_report_target "${QA_BARE_NONGIT}" "qa004-br" 0 1 "2026-12-30_120000" | tr -d '\r')"
+"$PY_EXE" - "$_qa004_tr" "$_qa004_br" "$(uname -s 2>/dev/null || echo POSIX)" <<'PY'
+import json, re, sys
+tr_obj, br_obj = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+uname_s = sys.argv[3]
+is_win_bash = any(uname_s.startswith(p) for p in ("MINGW", "MSYS", "CYGWIN"))
+for lbl, obj, suf in (("tracked", tr_obj, "2026-12-30_120000_qa004-tr.md"), ("bare", br_obj, "2026-12-30_120000_qa004-br.md")):
+    assert obj["mode"] == "temp-fallback" and obj["write_files"] is True and obj["write_latest"] is False and obj["latest_path"] is None and obj["workspace_clean"] is True, (lbl, obj)
+    rp = obj["report_path"]
+    assert rp.endswith(f"/speckit-qa/{suf}"), (lbl, obj)
+    if is_win_bash:
+        assert re.match(r"^[A-Za-z]:/.+/speckit-qa/", rp) and not rp.startswith("/tmp/"), f"v1.7.1(QA-004/{lbl}): expected host Windows path, got {rp}"
+PY
+
+# QA-005: Prepare normal (with addons/*/plugin.json, tests/ assertion delta, and 3-BOM VERSION — T017) & oversized Unicode-diff git repos for qa_write_context_digest
+(
+  cd "${QA_V171_BASE}/dig_sm"
+  git init -q && git config user.name "QA" && git config user.email "qa@example.com"
+  mkdir -p addons/speckit-graph tests
+  printf '{"name":"demo","version":"1.7.0"}\n' > plugin.json
+  printf '{"name":"speckit-graph","version":"1.7.0"}\n' > addons/speckit-graph/plugin.json
+  printf 'echo setup\nassert x == 1\n' > tests/sample.sh
+  git add plugin.json addons/speckit-graph/plugin.json tests/sample.sh && git commit -qm "init" && git tag v1.7.0
+  printf '{"name":"demo","version":"1.7.1"}\n' > plugin.json
+  printf '{"name":"speckit-graph","version":"1.7.1"}\n' > addons/speckit-graph/plugin.json
+  printf '\357\273\277\357\273\277\357\273\2771.7.1\n' > VERSION
+  printf 'echo setup\nAssert-True 1\nexpect(2).toBe(2)\n' > tests/sample.sh
+  git add plugin.json addons/speckit-graph/plugin.json VERSION tests/sample.sh && git commit -qm "bump v1.7.1"
+)
+(
+  cd "${QA_V171_BASE}/dig_bg"
+  git init -q && git config user.name "QA" && git config user.email "qa@example.com"
+  printf '{"name":"demo","version":"1.7.1"}\n' > plugin.json
+  printf 'base\n' > src/base.txt
+  git add plugin.json src/base.txt && git commit -qm "init" && git tag v1.7.0
+)
+"$PY_EXE" - "$(host_path "${QA_V171_BASE}/dig_bg/src")" <<'PY'
+import os, sys
+d = sys.argv[1]
+for i in range(450):
+    with open(os.path.join(d, f"module_{i:03d}_t\u1ec7p_vi\u1ec7t_long_artifact_name_for_budget.txt"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("data\n")
+PY
+_QA005_GATE="Gate 0 PASS | key=${_QA171_SK} | db=postgres://u:DigestDbPass88@prod.db/app"
+
+# QA-001 (all 20 URLs in Contract § 1.2) + QA-002 (1/3-BOM .env) + QA-005 (qa_write_context_digest) across python, node, posix
+_QA171_URLS=(
+  "http://metadata.google.internal./computeMetadata/v1/"
+  "http://0.0.0.0./"
+  "http://0.1.2.3/"
+  "http://0x00a9fea9fe/latest/meta-data/"
+  "http://2852039167/"
+  "http://0251.0376.0251.0376/"
+  "http://169.254.43518/"
+  "http://[::ffff:0.1.2.3]/"
+  "http://127.0.0.1.:8080/"
+  "http://localhost.:3000/"
+  "http://0x7f000001/"
+  "http://2130706433/"
+  "http://08.0.0.1/"
+  "http://256.0.0.1/"
+  "http://0x100000000/"
+  "http://169.254.65536/"
+  "http://./"
+  "http://.../"
+  "http://.localhost/"
+  "http://127..0.0.1/"
+)
+_QA171_RESULTS="${QA_V171_BASE}/qa171_results.tsv"
+: > "${_QA171_RESULTS}"
+for _u171 in "${_QA171_URLS[@]}"; do
+  printf 'URL_SAFE\t%s\t%s\n' "$_u171" "$(qa_check_url_safety "$_u171" | tr -d '\r')" >> "${_QA171_RESULTS}"
+done
+for _qa_rt in "${_qa_fw_modes[@]}"; do
+  for _u171 in "${_QA171_URLS[@]}"; do
+    printf 'URL_FW\t%s\t%s\t%s\n' "$_qa_rt" "$_u171" "$(_qa_run_rt qa_gate0_firewall "${QA_FW_SAFE}" "$_u171" | tr -d '\r')" >> "${_QA171_RESULTS}"
+  done
+  printf 'BOM\t%s\tbom1\t%s\n' "$_qa_rt" "$(_qa_run_rt qa_gate0_firewall "${QA_V171_BASE}/bom1_cmt" | tr -d '\r')" >> "${_QA171_RESULTS}"
+  printf 'BOM\t%s\tbom3\t%s\n' "$_qa_rt" "$(_qa_run_rt qa_gate0_firewall "${QA_V171_BASE}/bom3_cmt" | tr -d '\r')" >> "${_QA171_RESULTS}"
+  printf 'BOM\t%s\tdb\t%s\n' "$_qa_rt" "$(_qa_run_rt qa_gate0_firewall "${QA_V171_BASE}/bom3_db" | tr -d '\r')" >> "${_QA171_RESULTS}"
+  printf 'BOM\t%s\tkey\t%s\n' "$_qa_rt" "$(_qa_run_rt qa_gate0_firewall "${QA_V171_BASE}/bom3_key" | tr -d '\r')" >> "${_QA171_RESULTS}"
+  # T017: Invoke qa_write_context_digest from PWD != repo_root to verify addons/*/plugin.json globbing, tests/ assertion delta, and BOM-stripped VERSION
+  printf 'DIG\t%s\tsm\t%s\n' "$_qa_rt" "$( ( cd "${QA_V171_BASE}/dig_wl" && _qa_run_rt qa_write_context_digest "${QA_V171_BASE}/dig_sm" "${QA_V171_BASE}/dig_wl/${_qa_rt}_sm" "release" "v1.7.1" "" "${_QA005_GATE}" 24000 ) | tr -d '\r')" >> "${_QA171_RESULTS}"
+  printf 'DIG\t%s\tbg\t%s\n' "$_qa_rt" "$( ( cd "${QA_V171_BASE}/dig_wl" && _qa_run_rt qa_write_context_digest "${QA_V171_BASE}/dig_bg" "${QA_V171_BASE}/dig_wl/${_qa_rt}_bg" "release" "v1.7.1" "" "${_QA005_GATE}" 24000 ) | tr -d '\r')" >> "${_QA171_RESULTS}"
+  # T018: Refuse absolute, relative (PWD == repo_root), and ..-traversal paths inside SUT_SURFACE with 0 dirs created
+  if _qa_run_rt qa_write_context_digest "${QA_V171_BASE}/dig_sm" "${QA_V171_BASE}/dig_sm/inside_abs_${_qa_rt}" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: v1.7.1(QA-005/${_qa_rt}): qa_write_context_digest must refuse absolute WorkloadDir inside SUT_SURFACE" >&2
+    exit 1
+  fi
+  [ ! -e "${QA_V171_BASE}/dig_sm/inside_abs_${_qa_rt}" ] || { echo "ASSERT FAILED: v1.7.1(T018/${_qa_rt}): absolute SUT refusal created dir inside repo_root" >&2; exit 1; }
+  printf 'SUT_REFUSE\t%s\tabs\tOK\n' "$_qa_rt" >> "${_QA171_RESULTS}"
+  if ( cd "${QA_V171_BASE}/dig_sm" && _qa_run_rt qa_write_context_digest "${QA_V171_BASE}/dig_sm" "inside_rel_${_qa_rt}" >/dev/null 2>&1 ); then
+    echo "ASSERT FAILED: v1.7.1(T018/${_qa_rt}): qa_write_context_digest must refuse relative WorkloadDir inside SUT_SURFACE" >&2
+    exit 1
+  fi
+  [ ! -e "${QA_V171_BASE}/dig_sm/inside_rel_${_qa_rt}" ] || { echo "ASSERT FAILED: v1.7.1(T018/${_qa_rt}): relative SUT refusal created dir inside repo_root" >&2; exit 1; }
+  printf 'SUT_REFUSE\t%s\trel\tOK\n' "$_qa_rt" >> "${_QA171_RESULTS}"
+  if _qa_run_rt qa_write_context_digest "${QA_V171_BASE}/dig_sm" "${QA_V171_BASE}/dig_wl/../dig_sm/inside_trav_${_qa_rt}" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: v1.7.1(T018/${_qa_rt}): qa_write_context_digest must refuse ..-traversal WorkloadDir inside SUT_SURFACE" >&2
+    exit 1
+  fi
+  [ ! -e "${QA_V171_BASE}/dig_sm/inside_trav_${_qa_rt}" ] || { echo "ASSERT FAILED: v1.7.1(T018/${_qa_rt}): ..-traversal SUT refusal created dir inside repo_root" >&2; exit 1; }
+  printf 'SUT_REFUSE\t%s\ttrav\tOK\n' "$_qa_rt" >> "${_QA171_RESULTS}"
+done
+
+"$PY_EXE" - "$(host_path "${_QA171_RESULTS}")" "${_QA171_SK}" "${#_qa_fw_modes[@]}" "${_qa_fw_modes[*]}" <<'PY'
+import json, pathlib, sys
+
+tsv_path, live_key = sys.argv[1], sys.argv[2]
+num_modes = int(sys.argv[3])
+expected_modes = set(sys.argv[4].split())
+assert num_modes >= 3 and len(expected_modes) == num_modes, f"T016: unexpected _qa_fw_modes ({num_modes}, {expected_modes})"
+expected_urls = {
+    "http://metadata.google.internal./computeMetadata/v1/": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://0.0.0.0./": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://0.1.2.3/": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://0x00a9fea9fe/latest/meta-data/": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://2852039167/": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://0251.0376.0251.0376/": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://169.254.43518/": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://[::ffff:0.1.2.3]/": ("BLOCKED", "DENIED", False, True, "blocked_imds_or_link_local"),
+    "http://127.0.0.1.:8080/": ("ALLOWED", "LOCAL_ACTIVE_ALLOWED", True, False, "loopback_allowed"),
+    "http://localhost.:3000/": ("ALLOWED", "LOCAL_ACTIVE_ALLOWED", True, False, "loopback_allowed"),
+    "http://0x7f000001/": ("ALLOWED", "LOCAL_ACTIVE_ALLOWED", True, False, "loopback_allowed"),
+    "http://2130706433/": ("ALLOWED", "LOCAL_ACTIVE_ALLOWED", True, False, "loopback_allowed"),
+    "http://08.0.0.1/": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+    "http://256.0.0.1/": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+    "http://0x100000000/": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+    "http://169.254.65536/": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+    "http://./": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+    "http://.../": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+    "http://.localhost/": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+    "http://127..0.0.1/": ("BLOCKED", "DENIED", False, True, "malformed_url"),
+}
+seen_safe = 0
+seen_url_fw = 0
+seen_bom = 0
+seen_dig = 0
+seen_sut_refuse = 0
+modes_url_fw, modes_bom, modes_dig, modes_refuse = set(), set(), set(), set()
+sm_digests = {}
+for raw_ln in pathlib.Path(tsv_path).read_text(encoding="utf-8").splitlines():
+    cols = raw_ln.split("\t")
+    kind = cols[0]
+    if kind == "URL_SAFE":
+        seen_safe += 1
+        u, obj = cols[1], json.loads(cols[2])
+        st, mode, loop, lock, reason = expected_urls[u]
+        assert (obj["status"], obj["mode"], obj["is_loopback"], obj["url_passive_readonly_lock"], obj["reason"]) == (st, mode, loop, lock, reason), f"v1.7.1(QA-001/qa_check_url_safety): {u} -> {obj}"
+    elif kind == "URL_FW":
+        seen_url_fw += 1
+        rt, u, obj = cols[1], cols[2], json.loads(cols[3])
+        modes_url_fw.add(rt)
+        st, mode, loop, lock, reason = expected_urls[u]
+        exp_fw_st = "BLOCKED" if st == "BLOCKED" else "PASS"
+        assert obj["status"] == exp_fw_st and obj["url_mode"] == mode and obj["url_passive_readonly_lock"] is lock, f"v1.7.1(QA-001/{rt}/qa_gate0_firewall): {u} -> {obj}"
+        if st == "BLOCKED":
+            assert obj["findings"] and f"({reason})" in obj["findings"][0]["detail"], f"v1.7.1(QA-001/{rt}/reason): {u} -> {obj['findings']}"
+    elif kind == "BOM":
+        seen_bom += 1
+        rt, bkind, jraw = cols[1], cols[2], cols[3]
+        modes_bom.add(rt)
+        obj = json.loads(jraw)
+        if bkind in ("bom1", "bom3"):
+            assert obj["status"] == "PASS" and obj["remote_uri_blocked"] is False and obj["findings"] == [], f"v1.7.1(QA-002/{rt}/{bkind}): {obj}"
+        elif bkind == "db":
+            assert obj["status"] == "BLOCKED" and obj["remote_uri_blocked"] is True, (rt, obj)
+            det = obj["findings"][0]["detail"]
+            assert "DATABASE_URL" in det and "\ufeff" not in det and "[REDACTED]" in jraw and "Pass99" not in jraw, (rt, obj)
+        else:
+            assert obj["status"] == "BLOCKED" and obj["remote_uri_blocked"] is True, (rt, obj)
+            det = obj["findings"][0]["detail"]
+            assert "STRIPE_KEY" in det and "\ufeff" not in det and "[REDACTED]" in jraw and live_key not in jraw, (rt, obj)
+    elif kind == "DIG":
+        seen_dig += 1
+        rt, dkind, obj = cols[1], cols[2], json.loads(cols[3])
+        modes_dig.add(rt)
+        dp = pathlib.Path(obj["digest_path"])
+        raw_b = dp.read_bytes()
+        assert b"\xef\xbb\xbf" not in raw_b and b"\r" not in raw_b, f"v1.7.1(QA-005/T017/{rt}/{dkind}): BOM/CR found anywhere in digest"
+        assert 0 < len(raw_b) <= 24000 and obj["byte_length"] == len(raw_b) and obj["secrets_redacted"] is True, (rt, dkind, obj)
+        dtxt = raw_b.decode("utf-8")
+        assert "[REDACTED]" in dtxt and live_key not in dtxt and "DigestDbPass88" not in dtxt, f"v1.7.1(QA-005/{rt}/{dkind}): secret leak"
+        for hdr in ("## Session Identity", "## Git Tags & Manifests", "## Gate 0 & Gate 1 Summary", "## Working Tree & Diff Summary"):
+            assert hdr in dtxt, f"v1.7.1(QA-005/{rt}/{dkind}): missing {hdr}"
+        if dkind == "bg":
+            assert obj["is_truncated"] is True and obj["truncation_marker"] == "[TRUNCATED_TO_24KB_BUDGET]" and dtxt.endswith("\n[TRUNCATED_TO_24KB_BUDGET]\n"), (rt, obj)
+        else:
+            assert obj["is_truncated"] is False and obj["truncation_marker"] is None, (rt, obj)
+            assert "- plugin.json: 1.7.1" in dtxt, f"v1.7.1(T017/{rt}): missing plugin.json version"
+            assert "- addons/speckit-graph/plugin.json: 1.7.1" in dtxt, f"v1.7.1(T017/{rt}): missing addons/speckit-graph/plugin.json when PWD != repo_root"
+            assert "- VERSION: 1.7.1" in dtxt, f"v1.7.1(T017/{rt}): missing clean BOM-stripped VERSION"
+            assert "- Test Assertion Delta: +2 / -1 assertion lines in tests/ (v1.7.0..HEAD)" in dtxt, f"v1.7.1(T017/{rt}): missing/wrong tests/ assertion delta in {dtxt!r}"
+            sm_digests[rt] = raw_b
+    elif kind == "SUT_REFUSE":
+        seen_sut_refuse += 1
+        modes_refuse.add(cols[1])
+        assert cols[3] == "OK", cols
+assert seen_safe == len(expected_urls), f"T016: Expected {len(expected_urls)} URL_SAFE rows, got {seen_safe}"
+assert seen_url_fw == len(expected_urls) * num_modes, f"T016: Expected {len(expected_urls) * num_modes} URL_FW rows, got {seen_url_fw}"
+assert seen_bom == 4 * num_modes, f"T016: Expected {4 * num_modes} BOM rows, got {seen_bom}"
+assert seen_dig == 2 * num_modes, f"T016: Expected {2 * num_modes} DIG rows, got {seen_dig}"
+assert seen_sut_refuse == 3 * num_modes, f"T016/T018: Expected {3 * num_modes} SUT_REFUSE rows, got {seen_sut_refuse}"
+assert modes_url_fw == expected_modes and modes_bom == expected_modes and modes_dig == expected_modes and modes_refuse == expected_modes, (
+    f"T016: mode coverage mismatch expected={expected_modes} url_fw={modes_url_fw} bom={modes_bom} dig={modes_dig} refuse={modes_refuse}"
+)
+ref_sm = sm_digests["python"]
+for rt_k, b_val in sm_digests.items():
+    assert b_val == ref_sm, f"v1.7.1(T017): sm digest mismatch between python and {rt_k}:\nPY={ref_sm.decode('utf-8')!r}\n{rt_k}={b_val.decode('utf-8')!r}"
+PY
+
+echo "[Bash] Testing v1.7.1 repo-wide .gitattributes, UTF-8 no-BOM LF, zero static secrets, locked 9 core SHA-256 hashes, v1.5.1 parity, 15-skill caps, and /speckit-qa + Bridge Rule 5 contracts..."
 "$PY_EXE" - "$(host_path "${REPO_ROOT}")" "$(host_path "${TMP_BASE}")" <<'PY'
 import hashlib, json, pathlib, re, subprocess, sys
 
@@ -5369,33 +5658,48 @@ tracked = sorted(set(p for p in proc.stdout.decode("utf-8").split("\0") if p))
 if ".gitattributes" not in tracked:
     tracked.append(".gitattributes")
 assert len(tracked) >= 38, f"Expected >= 38 repo files (tracked + non-excluded untracked), found {len(tracked)}"
-assert not any(pathlib.Path(rel).name == "mcp_config.json" for rel in tracked), "v1.7.0: 0 mcp_config.json files allowed in repo"
-stale_pat = re.compile(r"(?<!\d)(?:1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.(?:10|[0-9]))(?!\d)")
-# FR-012: Token-bounded SemVer unit assertions (VER-170-VALID, VER-151-UPSTREAM, VER-1610-STALE, VER-169-STALE, VER-161-STALE, VER-150-STALE)
-for valid_sample in ('"version": "1.7.0"', "SpecKit Plus v1.7.0", "(v1.7.0)", 'metadata.version: "1.5.1"'):
-    assert not stale_pat.search(valid_sample), f"FR-012(VER-VALID): token-bounded stale_pat false-matched {valid_sample!r}"
-for stale_sample in ('"version": "1.6.10"', "SpecKit Plus v1.6.10", '"version": "1.6.9"', "SpecKit Plus v1.6.9", '"version": "1.6.1"', "SpecKit Plus v1.6.1", "v1.5.0", "1.4.0", "1.3.2"):
-    assert stale_pat.search(stale_sample), f"FR-012(VER-STALE): token-bounded stale_pat failed to reject {stale_sample!r}"
+assert not any(pathlib.Path(rel).name == "mcp_config.json" for rel in tracked), "v1.7.1: 0 mcp_config.json files allowed in repo"
+stale_pat = re.compile(r"(?<!\d)(?:1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.(?:10|[0-9])|1\.7\.0)(?!\d)")
+# FR-009: Token-bounded SemVer unit assertions (v1.7.1 valid, v1.5.1 upstream, v1.7.0..1.3.0 stale)
+for valid_sample in ('"version": "1.7.1"', "SpecKit Plus v1.7.1", "(v1.7.1)", 'metadata.version: "1.5.1"'):
+    assert not stale_pat.search(valid_sample), f"FR-009(VER-VALID): token-bounded stale_pat false-matched {valid_sample!r}"
+for stale_sample in ('"version": "1.7.0"', "SpecKit Plus v1.7.0", "(v1.7.0)", '"version": "1.6.10"', "SpecKit Plus v1.6.10", '"version": "1.6.9"', "SpecKit Plus v1.6.9", '"version": "1.6.1"', "SpecKit Plus v1.6.1", "v1.5.0", "1.4.0", "1.3.2"):
+    assert stale_pat.search(stale_sample), f"FR-009(VER-STALE): token-bounded stale_pat failed to reject {stale_sample!r}"
+# FR-010 (Contract § 5.4): Zero contiguous static live-key secret-scanner literals across all 38 tracked files
+secret_pat = re.compile(
+    "(?:"
+    + ("sk" + "_live_") + "[A-Za-z0-9_]{6,}|"
+    + ("sk" + "_test_") + "[A-Za-z0-9_]{6,}|"
+    + ("rk" + "_live_") + "[A-Za-z0-9_]{6,}|"
+    + "gh[pousr]_[A-Za-z0-9_]{8,}|"
+    + ("github" + "_pat_") + "[A-Za-z0-9_]{8,}|"
+    + ("AK" + "IA") + "[0-9A-Z]{8,}|"
+    + ("AS" + "IA") + "[0-9A-Z]{8,}|"
+    + "xox[baprs]-[0-9A-Za-z-]{8,}|"
+    + ("eyJhb" + "Gci") + "[A-Za-z0-9_.-]{10,}|"
+    + ("BEG" + "IN ") + "[A-Z ]*PRIVATE KEY)"
+)
 for rel in tracked:
     fp = repo / rel
     raw = fp.read_bytes()
     assert b"\xef\xbb\xbf" not in raw, f"UTF-8 BOM found in {rel}"
     txt = raw.decode("utf-8")
     assert b"\r" not in raw, f"CR/CRLF found in {rel}"
+    assert not secret_pat.search(txt), f"v1.7.1(FR-010): Static live-key secret-scanner literal found in {rel}"
     if fp.name not in ("Verify-SpecKitPlus.ps1", "verify_bash.sh"):
-        assert not stale_pat.search(txt), f"Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.10 version found in {rel}"
+        assert not stale_pat.search(txt), f"Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.10/1.7.0 version found in {rel}"
 
-# Exact locked LF SHA-256 hashes of the 9 core SKILL.md files (v1.5.1 + speckit_plus_version: 1.7.0)
+# Exact locked LF SHA-256 hashes of the 9 core SKILL.md files (v1.5.1 + speckit_plus_version: 1.7.1)
 expected_core_hashes = {
-    "speckit-analyze":      "8AAC8F22B3CD386BA7EFA73C0C177BC5890A5EF811954DE80FDCE8B3B6FE860A",
-    "speckit-checklist":    "F5660BB7D69AF11326873B26903C82E6AC8E090069465340620F5A43343D3F36",
-    "speckit-clarify":      "FB61B739009A1854405EFEEAE99536A3DA79634C75FE5BA0F77D101F5801DCB7",
-    "speckit-constitution": "A6D052CD0526186B5E3738C6602691F21DF51CA7E55E7B0706FD96A117F5EC62",
-    "speckit-converge":     "ED16980C294A0B6C3D224D27AC8E66BD8EFB61F46C77D62DF97FCE7957827CF2",
-    "speckit-implement":    "BD5E0EF8E9D419FCFDA695B126D35C44D31F5915ECA86F58C1F069301CEC2A4D",
-    "speckit-plan":         "C05190C3CC2ACE73148AE2733C910B30F0523AE63751E7501ED373EF17AC60C1",
-    "speckit-specify":      "385C86127509E07302B64FEB2EB9CF2A483654206CFBB3563365CA9CF7DB6F8E",
-    "speckit-tasks":        "B20AC1BE4C1FFEC373946905E502248A8FBEAA2B6E96855FC08F7246281790FF",
+    "speckit-analyze":      "291EF816F7959AC2E405DE92920B0F050448E8CDE72BC93872B1E60AF6EDCFCE",
+    "speckit-checklist":    "6D90F04264ECDA3273E1D3EC42F346999C5D580F8BB65E96D5AD873489802C06",
+    "speckit-clarify":      "7106D7E29C1D26D94BB90B36202094B8B4E69589C56E03406A34291B45F5E5F7",
+    "speckit-constitution": "77A87BBC4B8594F1032AA95163B962995123043EF0F80B9DA3CC41AC1A9D915F",
+    "speckit-converge":     "D3C230AC425A1EA837950C481B25D143C363B4CAECA5A19851126462A3F1ADA3",
+    "speckit-implement":    "932D4F1AA3182491B02532A3F8641ED6B2A825817C4394B9074C81B20A4A290D",
+    "speckit-plan":         "ED09E22C71CDC18E2AFDE54A8D9B0F020A75E125AD2769318FEF0C79C0EA6EC6",
+    "speckit-specify":      "63DFA4B4703CC2194794417B0DDA3FAF4265189A99D2F88A5715F08D2AFE59B6",
+    "speckit-tasks":        "DAB9DE2AE181267D448FF609FDA0D5007DBAEF0095C0B06441F7CFA248FAF3E0",
 }
 for name, exp_sha in expected_core_hashes.items():
     sf = repo / "skills" / name / "SKILL.md"
@@ -5403,7 +5707,7 @@ for name, exp_sha in expected_core_hashes.items():
     assert act_sha == exp_sha, f"AUD-024: {name}/SKILL.md SHA-256 mismatch: {act_sha} != {exp_sha}"
     txt = sf.read_text(encoding="utf-8")
     assert re.search(r'version:\s*"1\.5\.1"', txt), f"{name}: missing version 1.5.1"
-    assert re.search(r'speckit_plus_version:\s*"1\.7\.0"', txt), f"{name}: missing speckit_plus_version 1.7.0"
+    assert re.search(r'speckit_plus_version:\s*"1\.7\.1"', txt), f"{name}: missing speckit_plus_version 1.7.1"
     assert "--script py" in txt and "Windows PowerShell 5.1" in txt, f"{name}: missing --script py or PS 5.1 notice"
 
 # 15-skill < 24,000 B cap + speckit-qa < 19,500 B + AUD-010 checklist < 22,500 B + NEW-164-008 autoloop < 22,700 B + rules/AGENTS.md < 24,000 B
@@ -5429,10 +5733,10 @@ for sf in skill_files:
 agents_raw = (repo / "rules/AGENTS.md").read_bytes()
 assert len(agents_raw) < 24000, f"v1.7.0: rules/AGENTS.md {len(agents_raw)} >= 24000"
 root_manifest = json.loads((repo / "plugin.json").read_text(encoding="utf-8"))
-assert root_manifest["version"] == "1.7.0", f"plugin.json version != 1.7.0: {root_manifest['version']}"
+assert root_manifest["version"] == "1.7.1", f"plugin.json version != 1.7.1: {root_manifest['version']}"
 assert any("/speckit-qa" in str(p) for p in root_manifest.get("suggestedPrompts", [])), "plugin.json missing /speckit-qa in suggestedPrompts"
 graph_manifest = json.loads((repo / "addons/speckit-graph/plugin.json").read_text(encoding="utf-8"))
-assert graph_manifest["version"] == "1.7.0", f"addons/speckit-graph/plugin.json version != 1.7.0"
+assert graph_manifest["version"] == "1.7.1", f"addons/speckit-graph/plugin.json version != 1.7.1"
 
 # AUD-011/012/020/021/024/026/027/028/032 + v1.7.0 /speckit-qa & Bridge Rule 5 contract assertions
 analyze_txt = (repo / "skills/speckit-analyze/SKILL.md").read_text(encoding="utf-8")
@@ -5445,20 +5749,20 @@ converge_txt = (repo / "skills/speckit-converge/SKILL.md").read_text(encoding="u
 assert re.search(r"/speckit-implement.*`/speckit-team-implement`.*`/speckit-autoloop`", converge_txt)
 assert "read-only `/speckit-qa`" in converge_txt and "never recommend further implementation commands when `converged`" in converge_txt
 agents_txt = agents_raw.decode("utf-8")
-assert "v1.7.0" in agents_txt and "without altering any core SKILL.md file" not in agents_txt and "--addon-only" in agents_txt
+assert "v1.7.1" in agents_txt and "without altering any core SKILL.md file" not in agents_txt and "--addon-only" in agents_txt
 assert "index.json.corrupt" in agents_txt and "- **Related Feature**:" in agents_txt
 assert re.search(r"tasks_appended.*`/speckit-autoloop`", agents_txt) and re.search(r"open_tasks_pending.*`/speckit-autoloop`", agents_txt)
 assert "## Rule 5: QA Session Report Intake" in agents_txt and "qa_sessions/" in agents_txt and "read-only" in agents_txt and "/speckit-qa" in agents_txt and "preserving Rule 2's ban on recommending further *implementation* commands when `converged`" in agents_txt
 council_txt = (repo / "skills/speckit-council/SKILL.md").read_text(encoding="utf-8")
 assert "Bound Feature: Unbound" in council_txt and re.search(r"council-product.*if spawned", council_txt)
-assert re.search(r'version:\s*"1\.7\.0"', council_txt) and "qa_sessions/" in council_txt and "read-only" in council_txt
+assert re.search(r'version:\s*"1\.7\.1"', council_txt) and "qa_sessions/" in council_txt and "read-only" in council_txt
 discuss_txt = (repo / "skills/speckit-discuss/SKILL.md").read_text(encoding="utf-8")
 assert "Bound Feature: Unbound" in discuss_txt
-assert re.search(r'version:\s*"1\.7\.0"', discuss_txt) and "qa_sessions/" in discuss_txt and "read-only" in discuss_txt
+assert re.search(r'version:\s*"1\.7\.1"', discuss_txt) and "qa_sessions/" in discuss_txt and "read-only" in discuss_txt
 
 # v1.7.0 /speckit-qa SKILL.md & qa-protocol.md contract assertions (4 modes, 6 domains, contract-conditional gates, 4-state verdicts, hooks, POSIX sed hygiene)
 qa_skill_txt = (repo / "skills/speckit-qa/SKILL.md").read_text(encoding="utf-8")
-assert re.search(r'version:\s*"1\.7\.0"', qa_skill_txt), "speckit-qa/SKILL.md missing version 1.7.0"
+assert re.search(r'version:\s*"1\.7\.1"', qa_skill_txt), "speckit-qa/SKILL.md missing version 1.7.1"
 for tok in (
     "team", "dogfood", "watch", "repro",
     "web-frontend", "backend-api-data", "cli-library-script", "ai-skill-plugin-mcp", "mobile-data-generic", "docs-content-research",
@@ -5478,7 +5782,18 @@ for bi, blk in enumerate(qa_bash_blocks, 1):
 qa_ps_blocks = re.findall(r"^```powershell\r?\n(.*?)^```[ \t]*\r?$", qa_proto_txt, re.S | re.M)
 assert len(qa_ps_blocks) >= 2, f"v1.7.0: expected >= 2 powershell blocks in qa-protocol.md, found {len(qa_ps_blocks)}"
 for pi, pblk in enumerate(qa_ps_blocks, 1):
-    assert all(ord(ch) <= 127 for ch in pblk), f"v1.7.0: non-ASCII character found in qa-protocol.md powershell block {pi}"
+    assert all(ord(ch) <= 127 for ch in pblk), f"v1.7.1: non-ASCII character found in qa-protocol.md powershell block {pi}"
+assert "SpecKit QA Protocol Reference (`v1.7.1`)" in qa_proto_txt, "v1.7.1: qa-protocol.md missing v1.7.1 header"
+assert "REL-170-001" in qa_proto_txt and "Phantom / Mismatched Release Gate" in qa_proto_txt, "v1.7.1: REL-170-001 phantom-release BLOCKED contract missing"
+for q5_tok in ("qa-context-digest.md", "CONTEXT_DIGEST_PATH", "24,000", "250", "40,000", "EnableWriteTools=false", 'Model="inherit"', "flash_lite", "Write-QaContextDigest", "qa_write_context_digest"):
+    assert q5_tok in qa_skill_txt, f"v1.7.1(QA-005): speckit-qa/SKILL.md missing {q5_tok!r}"
+    assert q5_tok in qa_proto_txt, f"v1.7.1(QA-005): qa-protocol.md missing {q5_tok!r}"
+pt_blocks = re.findall(r"^#### Prompt Template [1-4].*?(?=^#### Prompt Template |^---|\Z)", qa_proto_txt, re.S | re.M)
+assert len(pt_blocks) == 4, f"v1.7.1(QA-005): expected 4 Prompt Templates in qa-protocol.md, found {len(pt_blocks)}"
+for pt_i, pt_txt in enumerate(pt_blocks, 1):
+    assert "250" in pt_txt and "40,000" in pt_txt and 'Model="inherit"' in pt_txt, f"v1.7.1(QA-005): Prompt Template {pt_i} missing read-budget/model rules"
+assert "CONTEXT_DIGEST_PATH" in pt_blocks[0] and "CONTEXT_DIGEST_PATH" in pt_blocks[1], "v1.7.1(QA-005): Prompt Templates 1 & 2 missing CONTEXT_DIGEST_PATH"
+assert "EnableWriteTools=false" in pt_blocks[1] and "EnableWriteTools=false" in pt_blocks[3], "v1.7.1(QA-005): Prompt Templates 2 & 4 missing EnableWriteTools=false"
 
 # v1.6.7/v1.6.8: Constitution impact assessment, Section 2/7 templates, council roles, Rule 1 /speckit-constitution non-binding bridge & README parity
 discuss_tpl = (repo / "skills/speckit-discuss/references/brief-template.md").read_text(encoding="utf-8")
@@ -5540,11 +5855,11 @@ assert re.search(r"hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>", graph_skill_txt
 assert "before_plan" in graph_skill_txt and "after_tasks" in graph_skill_txt and "after_converge" in graph_skill_txt and "INVALID_GRAPH_PATH" in graph_skill_txt
 auto_skill_txt = (repo / "skills/speckit-autoloop/SKILL.md").read_text(encoding="utf-8")
 assert "--graph" in auto_skill_txt and "code_tasks_sha256" in auto_skill_txt and "audit_mutation_violation" in auto_skill_txt and "hooks.after_autoloop" in auto_skill_txt
-assert re.search(r'version:\s*"1\.7\.0"', auto_skill_txt) and "read-only `/speckit-qa`" in auto_skill_txt and "never suggesting further implementation" in auto_skill_txt
+assert re.search(r'version:\s*"1\.7\.1"', auto_skill_txt) and "read-only `/speckit-qa`" in auto_skill_txt and "never suggesting further implementation" in auto_skill_txt
 for doc_rel in ("addons/speckit-graph/README.md", "README.md", "README.vi.md"):
     doc_txt = (repo / doc_rel).read_text(encoding="utf-8")
     assert "uv tool install graphifyy" in doc_txt, f"{doc_rel} missing uv tool install graphifyy"
-    assert "v1.7.0" in doc_txt and "v1.5.1" in doc_txt and "hooks" in doc_txt and "before_plan" in doc_txt and "after_tasks" in doc_txt, f"{doc_rel} missing v1.7.0/v1.5.1/backbone hooks docs"
+    assert "v1.7.1" in doc_txt and "v1.5.1" in doc_txt and "hooks" in doc_txt and "before_plan" in doc_txt and "after_tasks" in doc_txt, f"{doc_rel} missing v1.7.1/v1.5.1/backbone hooks docs"
 assert "self-gated" in (repo / "addons/speckit-graph/README.md").read_text(encoding="utf-8")
 PY
 
@@ -5643,4 +5958,4 @@ else
   echo "[WARN] Skipping agy validate (agy CLI not found)"
 fi
 
-echo "[Bash] ALL SPECKIT PLUS v1.7.0 BASH VERIFICATION CHECKS PASSED!"
+echo "[Bash] ALL SPECKIT PLUS v1.7.1 BASH VERIFICATION CHECKS PASSED!"

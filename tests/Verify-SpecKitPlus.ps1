@@ -1567,7 +1567,7 @@ try {
     )
     foreach ($cs in $coreSkillChecks) {
         $csText = [System.IO.File]::ReadAllText((Join-Path $RepoRoot ("skills\" + $cs.Name + "\SKILL.md")), $Utf8NoBom)
-        Assert-True ($csText -match 'author:\s*"github-spec-kit"' -and $csText -match ([regex]::Escape($cs.Source)) -and $csText -match 'version:\s*"1\.5\.1"' -and $csText -match 'speckit_plus_version:\s*"1\.7\.0"') "v1.5.1(#5456)+AUD-012: $($cs.Name) has metadata.version 1.5.1 and speckit_plus_version 1.7.0 provenance"
+        Assert-True ($csText -match 'author:\s*"github-spec-kit"' -and $csText -match ([regex]::Escape($cs.Source)) -and $csText -match 'version:\s*"1\.5\.1"' -and $csText -match 'speckit_plus_version:\s*"1\.7\.1"') "v1.5.1(#5456)+AUD-012: $($cs.Name) has metadata.version 1.5.1 and speckit_plus_version 1.7.1 provenance"
         Assert-True ($csText -match '--script py' -and $csText -match ([regex]::Escape(".specify/scripts/python/$($cs.PyScript)"))) "v1.5.1: $($cs.Name) supports --script py ($($cs.PyScript))"
         Assert-True ($csText -match 'Windows PowerShell 5\.1') "v1.5.1(#5788): $($cs.Name) documents PowerShell 5.1 deprecation / pwsh guidance"
     }
@@ -1647,7 +1647,7 @@ try {
         Assert-Equal ($wsRel.open_task_ids -join ',') 'T001' "v1.5.0(Rel+Bracket): Get-AutoloopWorkspaceStatus handles relative RepoRoot '.' after Push-Location"
 
         $initRel = Initialize-AutoloopState -StatePath '.specify/.autoloop-state.json' -FeatureDir 'specs/001' -TasksFile 'specs/001/tasks.md' -MaxIterations 3 -Fast
-        Assert-Equal $initRel.version '1.7.0' "v1.7.0(Rel+Bracket): Initialize-AutoloopState creates relative state inside bracketed PS cwd"
+        Assert-Equal $initRel.version '1.7.1' "v1.7.1(Rel+Bracket): Initialize-AutoloopState creates relative state inside bracketed PS cwd"
         $stBracket = Join-Path $bomBracketDir '.specify\.autoloop-state.json'
         Assert-True (Test-Path -LiteralPath $stBracket -PathType Leaf) "v1.5.0(Rel+Bracket): relative state file written to PS cwd, not .NET CurrentDirectory"
 
@@ -1718,16 +1718,16 @@ try {
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_agy[v1.6]') -Context "AUD-001(install.ps1 agy)"
 
         & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target codex -ConfigRoot '.\cfg_codex[v1.6]' | Out-Null
-        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_codex[v1.6]\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.0') "v1.7.0(Rel+Bracket): install.ps1 codex writes v1.7.0 AGENTS.md"
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_codex[v1.6]\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.1') "v1.7.1(Rel+Bracket): install.ps1 codex writes v1.7.1 AGENTS.md"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_codex[v1.6]') -Context "AUD-001(install.ps1 codex)"
 
         & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target claude -ConfigRoot '.\cfg_claude[v1.6]' | Out-Null
-        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_claude[v1.6]\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.7\.0') "v1.7.0(Rel+Bracket): install.ps1 claude writes v1.7.0 speckit-bridge.md"
+        Assert-True (([System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_claude[v1.6]\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.7\.1') "v1.7.1(Rel+Bracket): install.ps1 claude writes v1.7.1 speckit-bridge.md"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_claude[v1.6]') -Context "AUD-001(install.ps1 claude)"
 
         & (Join-Path $RepoRoot 'install.ps1') -AddonOnly -Target cursor -ConfigRoot '.\cfg_cursor[v1.6]' | Out-Null
         $cursorMdc = [System.IO.File]::ReadAllText((Join-Path $relInstBase 'cfg_cursor[v1.6]\rules\speckit-bridge.mdc'), $Utf8NoBom)
-        Assert-True ($cursorMdc -match 'alwaysApply: true' -and $cursorMdc -match 'v1\.7\.0') "v1.7.0(Rel+Bracket): install.ps1 cursor writes v1.7.0 speckit-bridge.mdc"
+        Assert-True ($cursorMdc -match 'alwaysApply: true' -and $cursorMdc -match 'v1\.7\.1') "v1.7.1(Rel+Bracket): install.ps1 cursor writes v1.7.1 speckit-bridge.mdc"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath (Join-Path $relInstBase 'cfg_cursor[v1.6]') -Context "AUD-001(install.ps1 cursor)"
 
         $wsRelDir = Join-Path $relInstBase 'ws[v1.6]'
@@ -1737,7 +1737,7 @@ try {
         $wsAgentsBytes = [System.IO.File]::ReadAllBytes((Join-Path $wsRelDir 'AGENTS.md'))
         Assert-True (-not ($wsAgentsBytes.Length -ge 3 -and $wsAgentsBytes[0] -eq 0xEF -and $wsAgentsBytes[1] -eq 0xBB -and $wsAgentsBytes[2] -eq 0xBF)) "v1.6.8(BOM+Rel+Bracket): install.ps1 workspace writes BOM-free AGENTS.md"
         $wsAgentsText = $Utf8NoBom.GetString($wsAgentsBytes)
-        Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.7\.0' -and $wsAgentsText -notmatch 'STALE_DUP_1' -and $wsAgentsText -notmatch 'STALE_DUP_2' -and ([regex]::Matches($wsAgentsText, '<!-- SPECKIT-PLUS-BRIDGE:START -->').Count -eq 1)) "v1.7.0+AUD-025: install.ps1 workspace preserves user content, collapses duplicate blocks to 1, and injects v1.7.0 bridge"
+        Assert-True ($wsAgentsText -match '# User Rules' -and $wsAgentsText -match 'SPECKIT-PLUS-BRIDGE:START' -and $wsAgentsText -match 'v1\.7\.1' -and $wsAgentsText -notmatch 'STALE_DUP_1' -and $wsAgentsText -notmatch 'STALE_DUP_2' -and ([regex]::Matches($wsAgentsText, '<!-- SPECKIT-PLUS-BRIDGE:START -->').Count -eq 1)) "v1.7.1+AUD-025: install.ps1 workspace preserves user content, collapses duplicate blocks to 1, and injects v1.7.1 bridge"
         Assert-DirTextFilesUtf8NoBomLf -LiteralPath $wsRelDir -Context "AUD-001(install.ps1 workspace)"
 
         # AUD-014: Reject empty/whitespace -WorkspacePath and warn when -ConfigRoot is passed with -Target workspace
@@ -1927,48 +1927,52 @@ try {
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
-    # R6: Version 1.7.0, .gitattributes, UTF-8 no-BOM LF encoding, installers, agy strict
+    # R6: Version 1.7.1, .gitattributes, UTF-8 no-BOM LF encoding, zero static secrets, installers, agy strict
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] R6: Version 1.7.0, .gitattributes, UTF-8 no-BOM LF, installers ==="
+    Write-Host "=== [PS1] R6: Version 1.7.1, .gitattributes, UTF-8 no-BOM LF, zero static secrets, installers ==="
     $gitAttrsPath = Join-Path $RepoRoot '.gitattributes'
     Assert-True (Test-Path -LiteralPath $gitAttrsPath -PathType Leaf) "AUD-001: root .gitattributes must exist"
     $gitAttrsTxt = [System.IO.File]::ReadAllText($gitAttrsPath, $Utf8NoBom)
     Assert-True ($gitAttrsTxt -match '(?m)^\*\s+text=auto\s+eol=lf\r?$') "AUD-001: .gitattributes must enforce '* text=auto eol=lf'"
 
-    $staleVersionPattern = '(?<!\d)(?:1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.(?:10|[0-9]))(?!\d)'
-    # FR-003/FR-012: Token-bounded SemVer unit assertions (v1.7.0 valid, v1.5.1 upstream, v1.6.10..1.3.0 stale)
-    foreach ($validSample in @('"version": "1.7.0"', 'SpecKit Plus v1.7.0', '(v1.7.0)', 'metadata.version: "1.5.1"')) {
-        Assert-True ($validSample -notmatch $staleVersionPattern) "FR-012(VER-VALID): token-bounded stale pattern must accept '$validSample'"
+    $staleVersionPattern = '(?<!\d)(?:1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.(?:10|[0-9])|1\.7\.0)(?!\d)'
+    # FR-009: Token-bounded SemVer unit assertions (v1.7.1 valid, v1.5.1 upstream, v1.7.0..1.3.0 stale)
+    foreach ($validSample in @('"version": "1.7.1"', 'SpecKit Plus v1.7.1', '(v1.7.1)', 'metadata.version: "1.5.1"')) {
+        Assert-True ($validSample -notmatch $staleVersionPattern) "FR-009(VER-VALID): token-bounded stale pattern must accept '$validSample'"
     }
-    foreach ($staleSample in @('"version": "1.6.10"', 'SpecKit Plus v1.6.10', '"version": "1.6.9"', 'SpecKit Plus v1.6.9', '"version": "1.6.1"', 'SpecKit Plus v1.6.1', 'v1.5.0', '1.4.0', '1.3.2')) {
-        Assert-True ($staleSample -match $staleVersionPattern) "FR-012(VER-STALE): token-bounded stale pattern must reject '$staleSample'"
+    foreach ($staleSample in @('"version": "1.7.0"', 'SpecKit Plus v1.7.0', '(v1.7.0)', '"version": "1.6.10"', 'SpecKit Plus v1.6.10', '"version": "1.6.9"', 'SpecKit Plus v1.6.9', '"version": "1.6.1"', 'SpecKit Plus v1.6.1', 'v1.5.0', '1.4.0', '1.3.2')) {
+        Assert-True ($staleSample -match $staleVersionPattern) "FR-009(VER-STALE): token-bounded stale pattern must reject '$staleSample'"
     }
+
+    # FR-010 (Contract § 5.4): Zero contiguous static live-key secret-scanner literals across all 38 tracked files
+    $secretScannerPattern = '(?:' + ('sk' + '_live_') + '[A-Za-z0-9_]{6,}|' + ('sk' + '_test_') + '[A-Za-z0-9_]{6,}|' + ('rk' + '_live_') + '[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{8,}|' + ('github' + '_pat_') + '[A-Za-z0-9_]{8,}|' + ('AK' + 'IA') + '[0-9A-Z]{8,}|' + ('AS' + 'IA') + '[0-9A-Z]{8,}|xox[baprs]-[0-9A-Za-z-]{8,}|' + ('eyJhb' + 'Gci') + '[A-Za-z0-9_.-]{10,}|' + ('BEG' + 'IN ') + '[A-Z ]*PRIVATE KEY)'
 
     $allRepoFiles = Get-TrackedRepoFiles -RootDir $RepoRoot
     Assert-True ($allRepoFiles.Count -ge 38) "AUD-001/009: expected >= 38 tracked repo files (found $($allRepoFiles.Count))"
     foreach ($rfPath in $allRepoFiles) {
         Assert-FileUtf8NoBomLf -LiteralPath $rfPath -Context "R6"
+        $text = [System.IO.File]::ReadAllText($rfPath, $Utf8NoBom)
+        Assert-True ($text -notmatch $secretScannerPattern) "v1.7.1(FR-010): Static live-key secret-scanner literal found in $rfPath"
         $rfName = [System.IO.Path]::GetFileName($rfPath)
         if ($rfName -ne 'Verify-SpecKitPlus.ps1' -and $rfName -ne 'verify_bash.sh') {
-            $text = [System.IO.File]::ReadAllText($rfPath, $Utf8NoBom)
-            Assert-True ($text -notmatch $staleVersionPattern) "R6: Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.10 reference found in $rfPath"
+            Assert-True ($text -notmatch $staleVersionPattern) "R6: Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.10/1.7.0 reference found in $rfPath"
         }
     }
 
     $pluginJson = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'plugin.json'), $Utf8NoBom)
-    Assert-True ($pluginJson -match '"version":\s*"1\.7\.0"' -and $pluginJson -match '/speckit-qa') "R6: plugin.json version is 1.7.0 and includes /speckit-qa"
-    Assert-True ($agentsMd -match 'v1\.7\.0' -and $agentsMd -match '/speckit-autoloop' -and $agentsMd -match '/speckit-qa') "R6: rules/AGENTS.md version is v1.7.0 and bridges /speckit-autoloop + /speckit-qa"
-    Assert-True ($discussMd -match 'version:\s*"1\.7\.0"') "R6: speckit-discuss version is 1.7.0"
-    Assert-True ($councilMd -match 'version:\s*"1\.7\.0"') "R6: speckit-council version is 1.7.0"
-    Assert-True ($teamSkillMd -match 'version:\s*"1\.7\.0"') "R6: speckit-team-implement version is 1.7.0"
-    Assert-True ($orchText -match 'v1\.7\.0' -and $orchText -match '"version":\s*"1\.7\.0"') "R6: teamwork-orchestration.md version is 1.7.0"
-    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.7\.0"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
-    Assert-True ($autoProtoText -match 'v1\.7\.0' -and $autoProtoText -match '"version":\s*"1\.7\.0"') "R6: autoloop-protocol.md version is 1.7.0"
+    Assert-True ($pluginJson -match '"version":\s*"1\.7\.1"' -and $pluginJson -match '/speckit-qa') "R6: plugin.json version is 1.7.1 and includes /speckit-qa"
+    Assert-True ($agentsMd -match 'v1\.7\.1' -and $agentsMd -match '/speckit-autoloop' -and $agentsMd -match '/speckit-qa') "R6: rules/AGENTS.md version is v1.7.1 and bridges /speckit-autoloop + /speckit-qa"
+    Assert-True ($discussMd -match 'version:\s*"1\.7\.1"') "R6: speckit-discuss version is 1.7.1"
+    Assert-True ($councilMd -match 'version:\s*"1\.7\.1"') "R6: speckit-council version is 1.7.1"
+    Assert-True ($teamSkillMd -match 'version:\s*"1\.7\.1"') "R6: speckit-team-implement version is 1.7.1"
+    Assert-True ($orchText -match 'v1\.7\.1' -and $orchText -match '"version":\s*"1\.7\.1"') "R6: teamwork-orchestration.md version is 1.7.1"
+    Assert-True ($autoloopSkillMd -match 'name:\s*"speckit-autoloop"' -and $autoloopSkillMd -match 'version:\s*"1\.7\.1"' -and $autoloopSkillMd -match '--team' -and $autoloopSkillMd -match 'stalled_no_progress' -and $autoloopSkillMd -match 'human_decision_required') "R6: speckit-autoloop SKILL.md metadata and circuit breakers verified"
+    Assert-True ($autoProtoText -match 'v1\.7\.1' -and $autoProtoText -match '"version":\s*"1\.7\.1"') "R6: autoloop-protocol.md version is 1.7.1"
 
     $readmeEn = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.md'), $Utf8NoBom)
     $readmeVi = [System.IO.File]::ReadAllText((Join-Path $RepoRoot 'README.vi.md'), $Utf8NoBom)
-    Assert-True ($readmeEn -match 'v1\.7\.0' -and $readmeEn -match 'v1\.5\.1' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '/speckit-qa' -and $readmeEn -match '--fast' -and $readmeEn -match 'speckit-converge-auditor' -and $readmeEn -match '--script py' -and $readmeEn -match 'PowerShell 5\.1' -and $readmeEn -match 'Constrained-Field' -and $readmeEn -match '--require-spec' -and $readmeEn -match '/speckit-graph' -and $readmeEn -match '-WithGraphify' -and $readmeEn -match '--with-graphify' -and $readmeEn -match 'hooks' -and $readmeEn -match '--graph' -and $readmeEn -match 'before_plan' -and $readmeEn -match 'after_tasks' -and $readmeEn -match 'GitHub Copilot') "R6: README.md updates to v1.7.0 and documents /speckit-qa + Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
-    Assert-True ($readmeVi -match 'v1\.7\.0' -and $readmeVi -match 'v1\.5\.1' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match '/speckit-qa' -and $readmeVi -match '--fast' -and $readmeVi -match 'speckit-converge-auditor' -and $readmeVi -match '--script py' -and $readmeVi -match 'PowerShell 5\.1' -and $readmeVi -match 'Constrained-Field' -and $readmeVi -match '--require-spec' -and $readmeVi -match '/speckit-graph' -and $readmeVi -match '-WithGraphify' -and $readmeVi -match '--with-graphify' -and $readmeVi -match 'hooks' -and $readmeVi -match '--graph' -and $readmeVi -match 'before_plan' -and $readmeVi -match 'after_tasks' -and $readmeVi -match 'GitHub Copilot') "R6: README.vi.md updates to v1.7.0 and documents /speckit-qa + Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
+    Assert-True ($readmeEn -match 'v1\.7\.1' -and $readmeEn -match 'v1\.5\.1' -and $readmeEn -match '/speckit-autoloop' -and $readmeEn -match '/speckit-qa' -and $readmeEn -match '--fast' -and $readmeEn -match 'speckit-converge-auditor' -and $readmeEn -match '--script py' -and $readmeEn -match 'PowerShell 5\.1' -and $readmeEn -match 'Constrained-Field' -and $readmeEn -match '--require-spec' -and $readmeEn -match '/speckit-graph' -and $readmeEn -match '-WithGraphify' -and $readmeEn -match '--with-graphify' -and $readmeEn -match 'hooks' -and $readmeEn -match '--graph' -and $readmeEn -match 'before_plan' -and $readmeEn -match 'after_tasks' -and $readmeEn -match 'GitHub Copilot') "R6: README.md updates to v1.7.1 and documents /speckit-qa + Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
+    Assert-True ($readmeVi -match 'v1\.7\.1' -and $readmeVi -match 'v1\.5\.1' -and $readmeVi -match '/speckit-autoloop' -and $readmeVi -match '/speckit-qa' -and $readmeVi -match '--fast' -and $readmeVi -match 'speckit-converge-auditor' -and $readmeVi -match '--script py' -and $readmeVi -match 'PowerShell 5\.1' -and $readmeVi -match 'Constrained-Field' -and $readmeVi -match '--require-spec' -and $readmeVi -match '/speckit-graph' -and $readmeVi -match '-WithGraphify' -and $readmeVi -match '--with-graphify' -and $readmeVi -match 'hooks' -and $readmeVi -match '--graph' -and $readmeVi -match 'before_plan' -and $readmeVi -match 'after_tasks' -and $readmeVi -match 'GitHub Copilot') "R6: README.vi.md updates to v1.7.1 and documents /speckit-qa + Spec Kit v1.5.1 + backbone hooks + GitHub Copilot"
 
     # Test install.ps1 against isolated temp -ConfigRoot (default 14 skills & -AddonOnly)
     $psInstFull = Join-Path $TempRoot 'ps_inst_full'
@@ -1978,7 +1982,7 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstFull 'plugins\speckit-graph'))) "R6: install.ps1 without -WithGraphify does NOT create plugins\speckit-graph"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $psInstFull 'skills\speckit-graph'))) "R6: install.ps1 without -WithGraphify does NOT create skills\speckit-graph"
     $bridgeJson = [System.IO.File]::ReadAllText((Join-Path $psInstFull 'plugins\speckit-bridge\plugin.json'), $Utf8NoBom)
-    Assert-True ($bridgeJson -match '"version":\s*"1\.7\.0"' -and $bridgeJson -match '"logo":\s*"assets/logo\.svg"') "R6+AUD-032: install.ps1 writes speckit-bridge version 1.7.0 with logo: assets/logo.svg"
+    Assert-True ($bridgeJson -match '"version":\s*"1\.7\.1"' -and $bridgeJson -match '"logo":\s*"assets/logo\.svg"') "R6+AUD-032: install.ps1 writes speckit-bridge version 1.7.1 with logo: assets/logo.svg"
     Assert-True (Test-Path -LiteralPath (Join-Path $psInstFull 'plugins\speckit-bridge\assets\logo.svg') -PathType Leaf) "AUD-032: install.ps1 copies assets/logo.svg into speckit-bridge"
 
     $psInstAddon = Join-Path $TempRoot 'ps_inst_addon'
@@ -2045,24 +2049,24 @@ try {
                     Assert-True (($chkF.Attributes -band [System.IO.FileAttributes]::ReadOnly) -eq 0) "NEW-165-005($roPass $roTgt): installed file must be writable: $($chkF.FullName)"
                 }
             }
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.7\.0"') "NEW-165-005($roPass antigravity): bridge plugin version is 1.7.0"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\rules\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.0') "NEW-165-005($roPass antigravity): bridge AGENTS.md has v1.7.0"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-graph\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.7\.0"') "NEW-165-005($roPass antigravity): speckit-graph plugin version is 1.7.0"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.7\.1"') "NEW-165-005($roPass antigravity): bridge plugin version is 1.7.1"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-bridge\rules\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.1') "NEW-165-005($roPass antigravity): bridge AGENTS.md has v1.7.1"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'antigravity\plugins\speckit-graph\plugin.json'), $Utf8NoBom)) -match '"version":\s*"1\.7\.1"') "NEW-165-005($roPass antigravity): speckit-graph plugin version is 1.7.1"
             Assert-Equal (@(Get-ChildItem -LiteralPath (Join-Path $ro165Out 'antigravity') -Recurse -File -Force).Count) 28 "v1.7.0(NEW-165-005 $roPass antigravity): full +WithGraphify installs exact 28 files"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'antigravity\skills\speckit-qa\SKILL.md') -PathType Leaf) "v1.7.0(NEW-165-005 $roPass antigravity): speckit-qa SKILL.md present"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'claude\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.7\.0') "NEW-165-005($roPass claude): speckit-bridge.md has v1.7.0"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'claude\rules\speckit-bridge.md'), $Utf8NoBom)) -match 'v1\.7\.1') "NEW-165-005($roPass claude): speckit-bridge.md has v1.7.1"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'claude\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass claude): speckit-graph SKILL.md present"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'claude\skills\speckit-qa\SKILL.md') -PathType Leaf) "v1.7.0(NEW-165-005 $roPass claude): speckit-qa SKILL.md present"
             Assert-Equal (@(Get-ChildItem -LiteralPath (Join-Path $ro165Out 'claude') -Recurse -File -Force).Count) 23 "v1.7.0(NEW-165-005 $roPass claude): full +WithGraphify installs exact 23 files"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'cursor\rules\speckit-bridge.mdc'), $Utf8NoBom)) -match 'v1\.7\.0') "NEW-165-005($roPass cursor): speckit-bridge.mdc has v1.7.0"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'cursor\rules\speckit-bridge.mdc'), $Utf8NoBom)) -match 'v1\.7\.1') "NEW-165-005($roPass cursor): speckit-bridge.mdc has v1.7.1"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'cursor\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass cursor): speckit-graph SKILL.md present"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'cursor\skills\speckit-qa\SKILL.md') -PathType Leaf) "v1.7.0(NEW-165-005 $roPass cursor): speckit-qa SKILL.md present"
             Assert-Equal (@(Get-ChildItem -LiteralPath (Join-Path $ro165Out 'cursor') -Recurse -File -Force).Count) 23 "v1.7.0(NEW-165-005 $roPass cursor): full +WithGraphify installs exact 23 files"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'codex\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.0') "NEW-165-005($roPass codex): AGENTS.md has v1.7.0"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'codex\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.1') "NEW-165-005($roPass codex): AGENTS.md has v1.7.1"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'codex\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass codex): speckit-graph SKILL.md present"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'codex\skills\speckit-qa\SKILL.md') -PathType Leaf) "v1.7.0(NEW-165-005 $roPass codex): speckit-qa SKILL.md present"
             Assert-Equal (@(Get-ChildItem -LiteralPath (Join-Path $ro165Out 'codex') -Recurse -File -Force).Count) 23 "v1.7.0(NEW-165-005 $roPass codex): full +WithGraphify installs exact 23 files"
-            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'workspace\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.0') "NEW-165-005($roPass workspace): AGENTS.md has v1.7.0"
+            Assert-True (([System.IO.File]::ReadAllText((Join-Path $ro165Out 'workspace\AGENTS.md'), $Utf8NoBom)) -match 'v1\.7\.1') "NEW-165-005($roPass workspace): AGENTS.md has v1.7.1"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'workspace\.agents\skills\speckit-graph\SKILL.md') -PathType Leaf) "NEW-165-005($roPass workspace): .agents\skills\speckit-graph\SKILL.md present"
             Assert-True (Test-Path -LiteralPath (Join-Path $ro165Out 'workspace\.agents\skills\speckit-qa\SKILL.md') -PathType Leaf) "v1.7.0(NEW-165-005 $roPass workspace): .agents\skills\speckit-qa\SKILL.md present"
             Assert-Equal (@(Get-ChildItem -LiteralPath (Join-Path $ro165Out 'workspace') -Recurse -File -Force).Count) 23 "v1.7.0(NEW-165-005 $roPass workspace): full +WithGraphify installs exact 23 files"
@@ -2082,24 +2086,24 @@ try {
     }
 
     # ------------------------------------------------------------------
-    # v1.7.0: Core SHA-256 Guardrails, Unified 15-Skill Size Cap, speckit-graph Addon & Helpers
+    # v1.7.1: Core SHA-256 Guardrails, Unified 15-Skill Size Cap, speckit-graph Addon & Helpers
     # ------------------------------------------------------------------
-    Write-Host "=== [PS1] v1.7.0: Core LF SHA-256 guardrails, 15-skill caps, speckit-graph addon & helper suite ==="
+    Write-Host "=== [PS1] v1.7.1: Core LF SHA-256 guardrails, 15-skill caps, speckit-graph addon & helper suite ==="
     $expectedCoreHashes = [ordered]@{
-        'speckit-analyze'      = '8AAC8F22B3CD386BA7EFA73C0C177BC5890A5EF811954DE80FDCE8B3B6FE860A'
-        'speckit-checklist'    = 'F5660BB7D69AF11326873B26903C82E6AC8E090069465340620F5A43343D3F36'
-        'speckit-clarify'      = 'FB61B739009A1854405EFEEAE99536A3DA79634C75FE5BA0F77D101F5801DCB7'
-        'speckit-constitution' = 'A6D052CD0526186B5E3738C6602691F21DF51CA7E55E7B0706FD96A117F5EC62'
-        'speckit-converge'     = 'ED16980C294A0B6C3D224D27AC8E66BD8EFB61F46C77D62DF97FCE7957827CF2'
-        'speckit-implement'    = 'BD5E0EF8E9D419FCFDA695B126D35C44D31F5915ECA86F58C1F069301CEC2A4D'
-        'speckit-plan'         = 'C05190C3CC2ACE73148AE2733C910B30F0523AE63751E7501ED373EF17AC60C1'
-        'speckit-specify'      = '385C86127509E07302B64FEB2EB9CF2A483654206CFBB3563365CA9CF7DB6F8E'
-        'speckit-tasks'        = 'B20AC1BE4C1FFEC373946905E502248A8FBEAA2B6E96855FC08F7246281790FF'
+        'speckit-analyze'      = '291EF816F7959AC2E405DE92920B0F050448E8CDE72BC93872B1E60AF6EDCFCE'
+        'speckit-checklist'    = '6D90F04264ECDA3273E1D3EC42F346999C5D580F8BB65E96D5AD873489802C06'
+        'speckit-clarify'      = '7106D7E29C1D26D94BB90B36202094B8B4E69589C56E03406A34291B45F5E5F7'
+        'speckit-constitution' = '77A87BBC4B8594F1032AA95163B962995123043EF0F80B9DA3CC41AC1A9D915F'
+        'speckit-converge'     = 'D3C230AC425A1EA837950C481B25D143C363B4CAECA5A19851126462A3F1ADA3'
+        'speckit-implement'    = '932D4F1AA3182491B02532A3F8641ED6B2A825817C4394B9074C81B20A4A290D'
+        'speckit-plan'         = 'ED09E22C71CDC18E2AFDE54A8D9B0F020A75E125AD2769318FEF0C79C0EA6EC6'
+        'speckit-specify'      = '63DFA4B4703CC2194794417B0DDA3FAF4265189A99D2F88A5715F08D2AFE59B6'
+        'speckit-tasks'        = 'DAB9DE2AE181267D448FF609FDA0D5007DBAEF0095C0B06441F7CFA248FAF3E0'
     }
     foreach ($coreName in $expectedCoreHashes.Keys) {
         $coreSkillFile = Join-Path $RepoRoot "skills\$coreName\SKILL.md"
         $actualUpper = (Get-FileSha256Lower -LiteralPath $coreSkillFile).ToUpperInvariant()
-        Assert-Equal $actualUpper $expectedCoreHashes[$coreName] "v1.7.0: Core skill $coreName/SKILL.md matches locked v1.5.1+1.7.0 LF SHA-256"
+        Assert-Equal $actualUpper $expectedCoreHashes[$coreName] "v1.7.1: Core skill $coreName/SKILL.md matches locked v1.5.1+1.7.1 LF SHA-256"
     }
 
     # Single unified 15-skill < 24,000 B, qa < 19,500 B, checklist < 22,500 B (AUD-010), autoloop < 22,700 B (NEW-164-008), & rules/AGENTS.md < 24,000 B check
@@ -2134,19 +2138,19 @@ try {
     $graphAddonRoot = Join-Path $RepoRoot 'addons\speckit-graph'
     $graphPluginObj = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'plugin.json'), $Utf8NoBom) | ConvertFrom-Json
     Assert-Equal $graphPluginObj.name 'speckit-graph' "v1.6.3: addons/speckit-graph/plugin.json name is speckit-graph"
-    Assert-Equal $graphPluginObj.version '1.7.0' "v1.7.0: addons/speckit-graph/plugin.json version is 1.7.0"
+    Assert-Equal $graphPluginObj.version '1.7.1' "v1.7.1: addons/speckit-graph/plugin.json version is 1.7.1"
     Assert-True (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'assets\logo.svg') -PathType Leaf) "v1.7.0: addons/speckit-graph/assets/logo.svg exists"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $graphAddonRoot 'mcp_config.json'))) "v1.7.0: addons/speckit-graph/mcp_config.json must NOT exist"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'mcp_config.json'))) "v1.7.0: repo root mcp_config.json must NOT exist"
     $graphSkillMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'skills\speckit-graph\SKILL.md'), $Utf8NoBom)
     $graphReadmeMd = [System.IO.File]::ReadAllText((Join-Path $graphAddonRoot 'README.md'), $Utf8NoBom)
-    Assert-True ($graphSkillMd -match 'version:\s*"1\.7\.0"' -and $graphSkillMd -match 'uv tool install graphifyy' -and $graphSkillMd -match "two '?y'?s" -and $graphSkillMd -match 'Automatic Hook Invocation' -and $graphSkillMd -match 'Direct Interactive' -and $graphSkillMd -match 'NEVER silently install `graphifyy`') "v1.7.0: speckit-graph SKILL.md v1.7.0 documents graphifyy (two y's) CLI guidance, hook vs interactive Priority 3 branching, and no silent installs"
+    Assert-True ($graphSkillMd -match 'version:\s*"1\.7\.1"' -and $graphSkillMd -match 'uv tool install graphifyy' -and $graphSkillMd -match "two '?y'?s" -and $graphSkillMd -match 'Automatic Hook Invocation' -and $graphSkillMd -match 'Direct Interactive' -and $graphSkillMd -match 'NEVER silently install `graphifyy`') "v1.7.0: speckit-graph SKILL.md v1.7.0 documents graphifyy (two y's) CLI guidance, hook vs interactive Priority 3 branching, and no silent installs"
     Assert-True ($graphSkillMd -match 'check_prerequisites\.py' -and $graphSkillMd -notmatch 'check-prerequisites\.\*') "AUD-021: speckit-graph SKILL.md cites check_prerequisites.py instead of non-existent check-prerequisites.*"
     Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION' -and $graphSkillMd -match 'before_plan' -and $graphSkillMd -match 'after_tasks' -and $graphSkillMd -match 'after_converge' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze' -and $graphSkillMd -match 'INVALID_GRAPH_PATH') "v1.6.8(R1)+AUD-022: speckit-graph SKILL.md documents backbone hooks (before_plan/after_tasks/after_converge), legacy routing, and INVALID_GRAPH_PATH"
     # NEW-002: Zero stale 1.5.0 references in speckit-graph SKILL.md and references/graph-protocol.md
     Assert-Equal ([regex]::Matches($graphSkillMd, '1\.5\.0').Count) 0 "NEW-002: speckit-graph SKILL.md has 0 occurrences of 1.5.0"
     Assert-Equal ([regex]::Matches($graphProtoText, '1\.5\.0').Count) 0 "NEW-002: graph-protocol.md has 0 occurrences of 1.5.0"
-    Assert-True ($graphReadmeMd -match 'v1\.7\.0' -and $graphReadmeMd -match 'v1\.5\.1' -and $graphReadmeMd -match 'uv tool install graphifyy' -and $graphReadmeMd -match 'two `?y`?s' -and $graphReadmeMd -match 'Optional Backend Prerequisites' -and $graphReadmeMd -match 'hooks' -and $graphReadmeMd -match 'before_plan' -and $graphReadmeMd -match 'after_tasks' -and $graphReadmeMd -match 'self-gated') "v1.7.0+AUD-020: addons/speckit-graph/README.md documents v1.7.0, v1.5.1, backbone hooks, and self-gated after_converge"
+    Assert-True ($graphReadmeMd -match 'v1\.7\.1' -and $graphReadmeMd -match 'v1\.5\.1' -and $graphReadmeMd -match 'uv tool install graphifyy' -and $graphReadmeMd -match 'two `?y`?s' -and $graphReadmeMd -match 'Optional Backend Prerequisites' -and $graphReadmeMd -match 'hooks' -and $graphReadmeMd -match 'before_plan' -and $graphReadmeMd -match 'after_tasks' -and $graphReadmeMd -match 'self-gated') "v1.7.0+AUD-020: addons/speckit-graph/README.md documents v1.7.0, v1.5.1, backbone hooks, and self-gated after_converge"
     Assert-True ($readmeEn -match 'uv tool install graphifyy' -and $readmeVi -match 'uv tool install graphifyy') "v1.6.3: README.md and README.vi.md document optional uv tool install graphifyy"
     Assert-True ($agentsMd -match '## Rule 4' -and $agentsMd -match 'graph-context\.md' -and $agentsMd -match 'impact-report\.md' -and $agentsMd -match 'speckit-reviewer' -and $agentsMd -match 'speckit-converge-auditor') "v1.6.3: rules/AGENTS.md defines Rule 4 optional graph artifacts and read-only reviewer/auditor non-mutation guard"
 
@@ -3195,7 +3199,7 @@ assert.deepStrictEqual(normApply(psRaw.apply), normApply(bRaw.apply));
     Assert-True ($graphSkillMd -match 'hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>' -and $graphSkillMd -match 'INVALID_GRAPH_HOOK_ACTION') "v1.6.3(R1): speckit-graph SKILL.md documents hooks <on|off|status> and INVALID_GRAPH_HOOK_ACTION"
     Assert-True ($graphSkillMd -match 'before_plan' -and $graphSkillMd -match 'after_tasks' -and $graphSkillMd -match 'after_converge' -and $graphSkillMd -match 'after_clarify' -and $graphSkillMd -match 'before_analyze') "v1.6.3(R1): speckit-graph SKILL.md documents backbone hooks (before_plan, after_tasks, after_converge) and legacy routing"
     Assert-True ($graphSkillMd -match 'tasks_appended' -and $graphSkillMd -match 'open_tasks_pending' -and ($graphSkillMd -match 'Converged' -or $graphSkillMd -match 'converged')) "v1.6.3(R1): speckit-graph SKILL.md gates after_converge sync strictly on converged (never tasks_appended/open_tasks_pending)"
-    Assert-True ($graphProtoText -match 'v1\.7\.0' -and $graphProtoText -match 'function Invoke-SpecKitGraphHooks' -and $graphProtoText -match 'speckit_graph_hooks\(\)') "v1.7.0(R1): graph-protocol.md v1.7.0 defines PS1 and Bash hooks helpers"
+    Assert-True ($graphProtoText -match 'v1\.7\.1' -and $graphProtoText -match 'function Invoke-SpecKitGraphHooks' -and $graphProtoText -match 'speckit_graph_hooks\(\)') "v1.7.0(R1): graph-protocol.md v1.7.0 defines PS1 and Bash hooks helpers"
 
     # R1 Functional tests (Invoke-SpecKitGraphHooks) in bracketed + spaced path
     $r1HooksDir = Join-Path $TempRoot 'hooks proj[v1.6.3]'
@@ -4151,14 +4155,14 @@ assert.deepStrictEqual(a, b);
     # Initialize-AutoloopState -Graph & Step-AutoloopState preservation
     $stGraphPath = Join-Path $TempRoot 'autoloop_graph_state.json'
     $stGInit = Initialize-AutoloopState -StatePath $stGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md' -ImplMode 'team' -MaxIterations 5 -Graph
-    Assert-Equal $stGInit.version '1.7.0' "v1.7.0(R2-State): Initialize-AutoloopState -Graph version=1.7.0"
+    Assert-Equal $stGInit.version '1.7.1' "v1.7.1(R2-State): Initialize-AutoloopState -Graph version=1.7.1"
     Assert-True ([bool]$stGInit.graph_enabled) "v1.6.8(R2-State): Initialize-AutoloopState -Graph sets graph_enabled=true"
     Assert-Equal (Step-AutoloopState -StatePath $stGraphPath -ConvergeOutcome 'tasks_appended' -OpenBefore @('T001') -OpenAfterImplement @() -OpenAfterConverge @('T002') -CodeFingerprintBefore 'fp1' -CodeFingerprintAfter 'fp2' -FindingSignatures @('missing|HIGH|FR-1|k1')) 'continue' "v1.6.8(R2-State): Step-AutoloopState continues"
     $stGResumed = Initialize-AutoloopState -StatePath $stGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md' -ImplMode 'team' -MaxIterations 5
     Assert-True ([bool]$stGResumed.graph_enabled) "v1.6.8(R2-State): resume without -Graph preserves graph_enabled=true"
     $stNoGraphPath = Join-Path $TempRoot 'autoloop_nograph_state.json'
     $stNGInit = Initialize-AutoloopState -StatePath $stNoGraphPath -FeatureDir 'specs/001-r2' -TasksFile 'specs/001-r2/tasks.md'
-    Assert-True ($stNGInit.version -eq '1.7.0' -and (-not [bool]$stNGInit.graph_enabled)) "v1.7.0(R2-State): default Initialize-AutoloopState sets graph_enabled=false"
+    Assert-True ($stNGInit.version -eq '1.7.1' -and (-not [bool]$stNGInit.graph_enabled)) "v1.7.1(R2-State): default Initialize-AutoloopState sets graph_enabled=false"
 
     # R2 PS1 vs Bash (Python 3 + Node.js) parity for workspace_status + graph_impact_decision + stamp_impact_hash
     if ($useBash) {
@@ -5215,7 +5219,7 @@ assert.strictEqual(a.impTxt, b.impTxt);
             $hTxt = [System.IO.File]::ReadAllText($hAgents, $Utf8NoBom)
             Assert-Equal ([regex]::Matches($hTxt, '<!-- SPECKIT-PLUS-BRIDGE:START -->').Count) 1 "NEW-168-001(PS1 $hTgt): exact 1 START tag"
             Assert-Equal ([regex]::Matches($hTxt, '<!-- SPECKIT-PLUS-BRIDGE:END -->').Count) 1 "NEW-168-001(PS1 $hTgt): exact 1 END tag"
-            Assert-True ($hTxt.Contains('# User Header 168') -and $hTxt.Contains('# User Footer 168') -and ($hTxt -match 'v1\.7\.0') -and (-not $hTxt.Contains('OLD_1')) -and (-not $hTxt.Contains('OLD_2'))) "NEW-168-001(PS1 $hTgt): surrounding user text preserved and v1.7.0 bridge written"
+            Assert-True ($hTxt.Contains('# User Header 168') -and $hTxt.Contains('# User Footer 168') -and ($hTxt -match 'v1\.7\.1') -and (-not $hTxt.Contains('OLD_1')) -and (-not $hTxt.Contains('OLD_2'))) "NEW-168-001(PS1 $hTgt): surrounding user text preserved and v1.7.0 bridge written"
         }
         # FR-006: Least-privilege parent directory above WorkspacePath is NOT mutated & no -SkipRules/-Force CLI flags added
         $lpParent = Join-Path $n168_1Base 'lp_parent_ro'
@@ -5422,7 +5426,7 @@ assert.strictEqual(a.impTxt, b.impTxt);
             $bTxt = $Utf8NoBom.GetString($bRaw)
             Assert-Equal ([regex]::Matches($bTxt, '<!-- SPECKIT-PLUS-BRIDGE:START -->').Count) 1 "NEW-169-INFO-01(3BOM-AGENTS-PS1 $bTgt): exact 1 START tag"
             Assert-Equal ([regex]::Matches($bTxt, '<!-- SPECKIT-PLUS-BRIDGE:END -->').Count) 1 "NEW-169-INFO-01(3BOM-AGENTS-PS1 $bTgt): exact 1 END tag"
-            Assert-True ($bTxt.Contains('# Header') -and $bTxt.Contains('# Footer') -and ($bTxt -match 'v1\.7\.0') -and (-not $bTxt.Contains('OLD1')) -and (-not $bTxt.Contains('OLD2'))) "NEW-169-INFO-01(3BOM-AGENTS-PS1 $bTgt): header/footer preserved, stale blocks collapsed, v1.7.0 bridge written"
+            Assert-True ($bTxt.Contains('# Header') -and $bTxt.Contains('# Footer') -and ($bTxt -match 'v1\.7\.1') -and (-not $bTxt.Contains('OLD1')) -and (-not $bTxt.Contains('OLD2'))) "NEW-169-INFO-01(3BOM-AGENTS-PS1 $bTgt): header/footer preserved, stale blocks collapsed, v1.7.0 bridge written"
         }
 
         # Managed .md 3-BOM + Hidden|ReadOnly, no-trailing-NL, 3BOM-POSIX-ONLY-NONL, and 3BOM-POSIX-ONLY-CRLF under install.ps1
@@ -5626,7 +5630,7 @@ fi
     $qaSkillMd = [System.IO.File]::ReadAllText($qaSkillFile, $Utf8NoBom)
     $qaSkillFm = [regex]::Match($qaSkillMd, '(?s)^---\r?\n.*?\r?\n---\r?\n(.*)$')
     Assert-True ($qaSkillFm.Success -and ($Utf8NoBom.GetByteCount($qaSkillFm.Groups[1].Value) -lt 19500)) "v1.7.0(QA): skills/speckit-qa/SKILL.md YAML-stripped body must be < 19500 bytes"
-    Assert-True ($qaSkillMd -match 'name:\s*"speckit-qa"' -and $qaSkillMd -match 'version:\s*"1\.7\.0"') "v1.7.0(QA): speckit-qa SKILL.md frontmatter has name=speckit-qa and version=1.7.0"
+    Assert-True ($qaSkillMd -match 'name:\s*"speckit-qa"' -and $qaSkillMd -match 'version:\s*"1\.7\.1"') "v1.7.1(QA): speckit-qa SKILL.md frontmatter has name=speckit-qa and version=1.7.1"
     foreach ($qaModeTok in @('team', 'dogfood', 'watch', 'repro')) {
         Assert-True ($qaSkillMd -match "\b$qaModeTok\b") "v1.7.0(QA): speckit-qa SKILL.md defines mode '$qaModeTok'"
     }
@@ -5660,7 +5664,7 @@ fi
     $qaDotPs1 = Join-Path $TempRoot 'qa_protocol_helpers.ps1'
     [System.IO.File]::WriteAllText($qaDotPs1, $qaPsJoined + "`n", $Utf8NoBom)
     . $qaDotPs1
-    foreach ($qaFn in @('Get-QaSutSeal', 'New-QaWorkloadDir', 'Remove-QaWorkloadDir', 'Get-QaFreeLoopbackPort', 'Wait-QaEndpointReady', 'Stop-QaProcessTree', 'Resolve-QaReportTarget', 'Protect-QaSecrets', 'Test-QaUrlSafety', 'Test-QaGate0Firewall')) {
+    foreach ($qaFn in @('Get-QaSutSeal', 'New-QaWorkloadDir', 'Remove-QaWorkloadDir', 'Get-QaFreeLoopbackPort', 'Wait-QaEndpointReady', 'Stop-QaProcessTree', 'Resolve-QaReportTarget', 'Protect-QaSecrets', 'Test-QaUrlSafety', 'Test-QaGate0Firewall', 'Write-QaContextDigest')) {
         Assert-True ($null -ne (Get-Command $qaFn -ErrorAction SilentlyContinue)) "v1.7.0(QA): loaded function $qaFn from qa-protocol.md"
     }
 
@@ -5669,6 +5673,9 @@ fi
     $qaWtMain = Join-Path $qaTestBase 'wt_main'
     $qaWtLinked = Join-Path $qaTestBase 'wt_linked'
     $qaWlDir = $null
+    $qa003SubJunc = $null
+    $qa003TopJunc = $null
+    $qa003TopFileSym = $null
     try {
         # Live Helper Test 1: Get-QaSutSeal (Git [v1.7] + Unicode filename, 1-byte mutation, qa_sessions/ exclusion, non-Git, Bash parity)
         $qaGitDir = Join-Path $qaTestBase 'sut_repo[v1.7]'
@@ -5970,7 +5977,437 @@ fi
         [System.IO.File]::WriteAllText((Join-Path $qaPyProjSafeDir 'pyproject.toml'), "[project]`nname = `"safe`"`n", $Utf8NoBom)
         $fwPyProjSafe = Test-QaGate0Firewall -RepoRoot $qaPyProjSafeDir
         Assert-True (($fwPyProjSafe.status -eq 'PASS') -and (@($fwPyProjSafe.findings).Count -eq 0)) "v1.7.0(T026 Gate 0 pyproject.toml): clean pyproject.toml returns status=PASS with 0 findings"
+
+        # ------------------------------------------------------------------
+        # v1.7.1: QA-001..QA-005 Hardening & REL-170-001 Affirmation Suite
+        # ------------------------------------------------------------------
+        Write-Host "=== [PS1] v1.7.1: QA-001..QA-005 5-Runtime Hardening & REL-170-001 Regression Tests ==="
+
+        # REL-170-001 affirmation: Phantom/Mismatched Release Gate preserved in SKILL.md & qa-protocol.md
+        Assert-True ($qaSkillMd.Contains('REL-170-001') -and $qaSkillMd.Contains('BLOCKED') -and $qaProtoText.Contains('REL-170-001') -and $qaProtoText.Contains('Phantom / Mismatched Release Gate')) "v1.7.1(REL-170-001): Phantom/Mismatched Release Gate BLOCKED contract preserved"
+
+        # QA-005 Contract assertions in SKILL.md & qa-protocol.md (§ 2.4, § 5.1, § 5.4 Prompt Templates 1-4)
+        Assert-True ($qaProtoText -match 'SpecKit QA Protocol Reference \(`v1\.7\.1`\)') "v1.7.1(QA-005): qa-protocol.md header version is v1.7.1"
+        foreach ($q5Tok in @('qa-context-digest.md', 'CONTEXT_DIGEST_PATH', '24,000', '250', '40,000', 'EnableWriteTools=false', 'Model="inherit"', 'flash_lite', 'Write-QaContextDigest', 'qa_write_context_digest')) {
+            Assert-True ($qaSkillMd.Contains($q5Tok)) "v1.7.1(QA-005): skills/speckit-qa/SKILL.md contains required read-budget/digest token '$q5Tok'"
+            Assert-True ($qaProtoText.Contains($q5Tok)) "v1.7.1(QA-005): qa-protocol.md contains required read-budget/digest token '$q5Tok'"
+        }
+        $promptTplSections = [regex]::Matches($qaProtoText, '(?ms)^#### Prompt Template [1-4].*?(?=^#### Prompt Template |\z|^---)')
+        Assert-Equal $promptTplSections.Count 4 "v1.7.1(QA-005): qa-protocol.md defines all 4 Specialist Prompt Templates"
+        foreach ($ptm in $promptTplSections) {
+            $ptTxt = $ptm.Value
+            Assert-True ($ptTxt.Contains('250') -and $ptTxt.Contains('40,000') -and $ptTxt.Contains('Model="inherit"')) "v1.7.1(QA-005): Prompt Template enforces <= 250-line window, > 40,000 B ban, and Model=inherit"
+        }
+        Assert-True ($promptTplSections[0].Value.Contains('CONTEXT_DIGEST_PATH') -and $promptTplSections[1].Value.Contains('CONTEXT_DIGEST_PATH')) "v1.7.1(QA-005): Prompt Templates 1 & 2 pass CONTEXT_DIGEST_PATH"
+        Assert-True ($promptTplSections[1].Value.Contains('EnableWriteTools=false') -and $promptTplSections[3].Value.Contains('EnableWriteTools=false')) "v1.7.1(QA-005): Prompt Templates 2 & 4 preserve EnableWriteTools=false"
+
+        # QA-001: Mandatory 19-row (20-URL) adversarial 5-runtime truth table (Contract § 1.2)
+        $qa001Cases = @(
+            @{ url = 'http://metadata.google.internal./computeMetadata/v1/'; st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://0.0.0.0./';                                     st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://0.1.2.3/';                                      st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://0x00a9fea9fe/latest/meta-data/';                st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://2852039167/';                                   st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://0251.0376.0251.0376/';                          st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://169.254.43518/';                                st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://[::ffff:0.1.2.3]/';                             st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'blocked_imds_or_link_local' },
+            @{ url = 'http://127.0.0.1.:8080/';                              st = 'ALLOWED'; mode = 'LOCAL_ACTIVE_ALLOWED';  loop = $true;  lock = $false; reason = 'loopback_allowed' },
+            @{ url = 'http://localhost.:3000/';                              st = 'ALLOWED'; mode = 'LOCAL_ACTIVE_ALLOWED';  loop = $true;  lock = $false; reason = 'loopback_allowed' },
+            @{ url = 'http://0x7f000001/';                                   st = 'ALLOWED'; mode = 'LOCAL_ACTIVE_ALLOWED';  loop = $true;  lock = $false; reason = 'loopback_allowed' },
+            @{ url = 'http://2130706433/';                                   st = 'ALLOWED'; mode = 'LOCAL_ACTIVE_ALLOWED';  loop = $true;  lock = $false; reason = 'loopback_allowed' },
+            @{ url = 'http://08.0.0.1/';                                     st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' },
+            @{ url = 'http://256.0.0.1/';                                    st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' },
+            @{ url = 'http://0x100000000/';                                  st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' },
+            @{ url = 'http://169.254.65536/';                                st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' },
+            @{ url = 'http://./';                                            st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' },
+            @{ url = 'http://.../';                                          st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' },
+            @{ url = 'http://.localhost/';                                   st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' },
+            @{ url = 'http://127..0.0.1/';                                   st = 'BLOCKED'; mode = 'DENIED';                loop = $false; lock = $true;  reason = 'malformed_url' }
+        )
+        foreach ($tc in $qa001Cases) {
+            $u1 = Test-QaUrlSafety -Url $tc.url
+            Assert-True (($u1.status -eq $tc.st) -and ($u1.mode -eq $tc.mode) -and ([bool]$u1.is_loopback -eq $tc.loop) -and ([bool]$u1.url_passive_readonly_lock -eq $tc.lock) -and ($u1.reason -eq $tc.reason)) "v1.7.1(QA-001 PS Test-QaUrlSafety): '$($tc.url)' expected $($tc.st)/$($tc.mode)/$($tc.reason), got $($u1.status)/$($u1.mode)/$($u1.reason)"
+            $fw1 = Test-QaGate0Firewall -RepoRoot $qaSafeDir -Url $tc.url
+            $expFwSt = if ($tc.st -eq 'BLOCKED') { 'BLOCKED' } else { 'PASS' }
+            Assert-True (($fw1.status -eq $expFwSt) -and ($fw1.url_mode -eq $tc.mode) -and ([bool]$fw1.url_passive_readonly_lock -eq $tc.lock)) "v1.7.1(QA-001 PS Test-QaGate0Firewall): '$($tc.url)' expected $expFwSt/$($tc.mode), got $($fw1.status)/$($fw1.url_mode)"
+            if ($tc.st -eq 'BLOCKED') {
+                Assert-True (@($fw1.findings).Count -ge 1 -and $fw1.findings[0].detail.Contains("($($tc.reason))")) "v1.7.1(QA-001 PS Test-QaGate0Firewall): '$($tc.url)' finding reason matches ($($tc.reason))"
+            }
+        }
+
+        # QA-002: 1-BOM and 3-BOM stacked UTF-8 BOM .env* tolerance (commented PASS + active BLOCKED/redacted)
+        $qa002Bom1Cmt = Join-Path $qaTestBase 'qa002_bom1_cmt'
+        $qa002Bom3Cmt = Join-Path $qaTestBase 'qa002_bom3_cmt'
+        $qa002Bom3ActDb = Join-Path $qaTestBase 'qa002_bom3_act_db'
+        $qa002Bom3ActKey = Join-Path $qaTestBase 'qa002_bom3_act_key'
+        foreach ($d002 in @($qa002Bom1Cmt, $qa002Bom3Cmt, $qa002Bom3ActDb, $qa002Bom3ActKey)) {
+            [void][System.IO.Directory]::CreateDirectory($d002)
+        }
+        $bom1 = [byte[]]@(0xEF, 0xBB, 0xBF)
+        $bom3 = [byte[]]@(0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF)
+        $qa002CmtBody = $Utf8NoBom.GetBytes("# DATABASE_URL=postgres://u:p@prod.example.com/db`nDATABASE_URL=postgres://dev:dev@localhost:5432/testdb`n")
+        $qa002ActDbBody = $Utf8NoBom.GetBytes("export DATABASE_URL=postgres://admin:Pass99@db.prod.example.com:5432/prod`n")
+        $qa002LiveKey = $skPfx + 'Qa002BomActiveKey777'
+        $qa002ActKeyBody = $Utf8NoBom.GetBytes("export STRIPE_KEY=${qa002LiveKey}`n")
+        [System.IO.File]::WriteAllBytes((Join-Path $qa002Bom1Cmt '.env'), ($bom1 + $qa002CmtBody))
+        [System.IO.File]::WriteAllBytes((Join-Path $qa002Bom3Cmt '.env'), ($bom3 + $qa002CmtBody))
+        [System.IO.File]::WriteAllBytes((Join-Path $qa002Bom3ActDb '.env'), ($bom3 + $qa002ActDbBody))
+        [System.IO.File]::WriteAllBytes((Join-Path $qa002Bom3ActKey '.env'), ($bom3 + $qa002ActKeyBody))
+
+        foreach ($cDir in @($qa002Bom1Cmt, $qa002Bom3Cmt)) {
+            $fwBomCmt = Test-QaGate0Firewall -RepoRoot $cDir
+            Assert-True (($fwBomCmt.status -eq 'PASS') -and (-not $fwBomCmt.remote_uri_blocked) -and (@($fwBomCmt.findings).Count -eq 0)) "v1.7.1(QA-002 PS): BOM-prefixed commented .env in $cDir returns PASS with 0 findings"
+        }
+        $fwBomDb = Test-QaGate0Firewall -RepoRoot $qa002Bom3ActDb
+        $fwBomDbJson = $fwBomDb | ConvertTo-Json -Depth 6
+        Assert-True (($fwBomDb.status -eq 'BLOCKED') -and $fwBomDb.remote_uri_blocked -and $fwBomDb.findings[0].detail.Contains('DATABASE_URL') -and (-not $fwBomDb.findings[0].detail.Contains([char]0xFEFF)) -and $fwBomDbJson.Contains('[REDACTED]') -and (-not $fwBomDbJson.Contains('Pass99'))) "v1.7.1(QA-002 PS): 3-BOM active export DATABASE_URL returns BLOCKED, clean key, redacted"
+        $fwBomKey = Test-QaGate0Firewall -RepoRoot $qa002Bom3ActKey
+        $fwBomKeyJson = $fwBomKey | ConvertTo-Json -Depth 6
+        Assert-True (($fwBomKey.status -eq 'BLOCKED') -and $fwBomKey.remote_uri_blocked -and $fwBomKey.findings[0].detail.Contains('STRIPE_KEY') -and (-not $fwBomKey.findings[0].detail.Contains([char]0xFEFF)) -and $fwBomKeyJson.Contains('[REDACTED]') -and (-not $fwBomKeyJson.Contains($qa002LiveKey))) "v1.7.1(QA-002 PS): 3-BOM active export STRIPE_KEY returns BLOCKED, clean key, redacted"
+
+        # QA-003: GlobalConfigPaths unified exclusions (.specify/.worktrees, Node_Modules, .Venv, *.pyc, junctions/symlinks, config.json) 5-runtime parity (T019)
+        $qa003Glob = Join-Path $qaTestBase 'qa003_global_cfg'
+        $qa003ExtTarget = Join-Path $qaTestBase 'qa003_ext_target'
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa003Glob 'rules'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa003Glob '.specify\.worktrees\wt1'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa003Glob '__pycache__'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa003Glob 'Node_Modules'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa003Glob '.Venv'))
+        [void][System.IO.Directory]::CreateDirectory($qa003ExtTarget)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob 'skill.md'), "# Skill`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob 'rules\AGENTS.md'), "# Rules`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob 'config.json'), '{"secret":"never-read"}' + "`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob '.specify\.worktrees\wt1\state.txt'), "wt-temp`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllBytes((Join-Path $qa003Glob 'helper.pyc'), [byte[]]@(0, 1, 2, 3))
+        [System.IO.File]::WriteAllBytes((Join-Path $qa003Glob '__pycache__\mod.pyc'), [byte[]]@(4, 5, 6, 7))
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob 'Node_Modules\junk.txt'), "mixed-case-nm-junk`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob '.Venv\env.txt'), "mixed-case-venv-junk`n", $Utf8NoBom)
+        $qa003ExtFile = Join-Path $qa003ExtTarget 'linked_secret.txt'
+        [System.IO.File]::WriteAllText($qa003ExtFile, "linked-ext-secret`n", $Utf8NoBom)
+        $qa003SubJunc = Join-Path $qa003Glob 'linked_sub'
+        $qa003TopJunc = Join-Path $qaTestBase 'qa003_top_junc'
+        $qa003TopFileSym = Join-Path $qaTestBase 'qa003_top_file_sym.txt'
+        $qa003HasFileSym = $false
+        if ($IsWinHost) {
+            & cmd.exe /c mklink /J $qa003SubJunc $qa003ExtTarget 2>&1 | Out-Null
+            Assert-Equal $LASTEXITCODE 0 "v1.7.1(QA-003/T019): nested directory junction created via mklink /J"
+            & cmd.exe /c mklink /J $qa003TopJunc $qa003ExtTarget 2>&1 | Out-Null
+            Assert-Equal $LASTEXITCODE 0 "v1.7.1(QA-003/T019): top-level directory junction created via mklink /J"
+            try {
+                New-Item -ItemType SymbolicLink -Path $qa003TopFileSym -Target $qa003ExtFile -ErrorAction Stop | Out-Null
+                $qa003HasFileSym = $true
+            } catch {
+                $qa003TopFileSym = $null
+            }
+        } else {
+            & ln -s $qa003ExtTarget $qa003SubJunc
+            Assert-Equal $LASTEXITCODE 0 "v1.7.1(QA-003/T019): nested directory symlink created via ln -s"
+            & ln -s $qa003ExtTarget $qa003TopJunc
+            Assert-Equal $LASTEXITCODE 0 "v1.7.1(QA-003/T019): top-level directory symlink created via ln -s"
+            & ln -s $qa003ExtFile $qa003TopFileSym
+            Assert-Equal $LASTEXITCODE 0 "v1.7.1(QA-003/T019): top-level file symlink created via ln -s"
+            $qa003HasFileSym = $true
+        }
+        $qa003GlobalList = @($qa003Glob, $qa003TopJunc)
+        $qa003GlobalMissingList = @($qa003Glob, (Join-Path $qaTestBase 'qa003_nonexistent_slot1'))
+        if ($qa003HasFileSym) {
+            $qa003GlobalList += $qa003TopFileSym
+            $qa003GlobalMissingList += (Join-Path $qaTestBase 'qa003_nonexistent_slot2')
+        }
+        # Static contract check (T019): PowerShell Get-QaSutSeal checks ReparsePoint BEFORE [System.IO.File]::Exists($gpFull)
+        $gpBlockIdx = $qaPsJoined.IndexOf('$gpFull = [System.IO.Path]::GetFullPath', [System.StringComparison]::Ordinal)
+        Assert-True ($gpBlockIdx -ge 0) "v1.7.1(QA-003/T019): Get-QaSutSeal GlobalConfigPaths block located"
+        $gpBlockSlice = $qaPsJoined.Substring($gpBlockIdx, [Math]::Min(1200, $qaPsJoined.Length - $gpBlockIdx))
+        $gpReparseIdx = $gpBlockSlice.IndexOf('[System.IO.FileAttributes]::ReparsePoint', [System.StringComparison]::Ordinal)
+        $gpFileExistsIdx = $gpBlockSlice.IndexOf('[System.IO.File]::Exists($gpFull)', [System.StringComparison]::Ordinal)
+        Assert-True (($gpReparseIdx -ge 0) -and ($gpFileExistsIdx -gt $gpReparseIdx)) "v1.7.1(QA-003/T019): Get-QaSutSeal checks ReparsePoint ($gpReparseIdx) strictly before [System.IO.File]::Exists(`$gpFull) ($gpFileExistsIdx)"
+
+        $qa003SealPs = Get-QaSutSeal -RepoRoot $qaNonGitDir -GlobalConfigPaths $qa003GlobalList
+        Assert-True ($qa003SealPs -cmatch '^[0-9A-F]{64}$') "v1.7.1(QA-003/T019 PS): GlobalConfigPaths seal returns 64-hex uppercase SHA-256"
+        $qa003SealPsMiss = Get-QaSutSeal -RepoRoot $qaNonGitDir -GlobalConfigPaths $qa003GlobalMissingList
+        Assert-Equal $qa003SealPs $qa003SealPsMiss "v1.7.1(QA-003/T019 PS): top-level junction/symlink emits GLOBAL|MISSING identically to missing path"
+
+        # QA-005: Write-QaContextDigest normal (with addons/*/plugin.json, tests/ assertion delta, 3-BOM VERSION — T017), oversized Unicode diff truncation, secret redaction & SUT refusal (T018)
+        $qa005Repo = Join-Path $qaTestBase 'qa005_dig_repo'
+        $qa005BigRepo = Join-Path $qaTestBase 'qa005_dig_big_repo'
+        $qa005WlSmall = Join-Path $qaTestBase 'qa005_wl_small'
+        $qa005WlBig = Join-Path $qaTestBase 'qa005_wl_big'
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa005Repo 'addons\speckit-graph'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa005Repo 'tests'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $qa005BigRepo 'src'))
+        [System.IO.File]::WriteAllText((Join-Path $qa005Repo 'plugin.json'), '{"name":"demo","version":"1.7.0"}' + "`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa005Repo 'addons\speckit-graph\plugin.json'), '{"name":"speckit-graph","version":"1.7.0"}' + "`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa005Repo 'tests\sample.sh'), "echo setup`nassert x == 1`n", $Utf8NoBom)
+        Push-Location -LiteralPath $qa005Repo
+        try {
+            Invoke-GitQuiet @('init', '-b', 'main')
+            Invoke-GitQuiet @('config', 'user.email', 'qa@example.com')
+            Invoke-GitQuiet @('config', 'user.name', 'QA')
+            Invoke-GitQuiet @('config', 'core.autocrlf', 'false')
+            Invoke-GitQuiet @('add', 'plugin.json', 'addons/speckit-graph/plugin.json', 'tests/sample.sh')
+            Invoke-GitQuiet @('commit', '-m', 'init')
+            Invoke-GitQuiet @('tag', 'v1.7.0')
+            [System.IO.File]::WriteAllText((Join-Path $qa005Repo 'plugin.json'), '{"name":"demo","version":"1.7.1"}' + "`n", $Utf8NoBom)
+            [System.IO.File]::WriteAllText((Join-Path $qa005Repo 'addons\speckit-graph\plugin.json'), '{"name":"speckit-graph","version":"1.7.1"}' + "`n", $Utf8NoBom)
+            [System.IO.File]::WriteAllBytes((Join-Path $qa005Repo 'VERSION'), ($bom3 + $Utf8NoBom.GetBytes("1.7.1`n")))
+            [System.IO.File]::WriteAllText((Join-Path $qa005Repo 'tests\sample.sh'), "echo setup`nAssert-True 1`nexpect(2).toBe(2)`n", $Utf8NoBom)
+            Invoke-GitQuiet @('add', 'plugin.json', 'addons/speckit-graph/plugin.json', 'VERSION', 'tests/sample.sh')
+            Invoke-GitQuiet @('commit', '-m', 'bump v1.7.1')
+        } finally { Pop-Location }
+        [System.IO.File]::WriteAllText((Join-Path $qa005BigRepo 'plugin.json'), '{"name":"demo","version":"1.7.1"}' + "`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa005BigRepo 'src\base.txt'), "base`n", $Utf8NoBom)
+        Push-Location -LiteralPath $qa005BigRepo
+        try {
+            Invoke-GitQuiet @('init', '-b', 'main')
+            Invoke-GitQuiet @('config', 'user.email', 'qa@example.com')
+            Invoke-GitQuiet @('config', 'user.name', 'QA')
+            Invoke-GitQuiet @('config', 'core.autocrlf', 'false')
+            Invoke-GitQuiet @('add', 'plugin.json', 'src/base.txt')
+            Invoke-GitQuiet @('commit', '-m', 'init')
+            Invoke-GitQuiet @('tag', 'v1.7.0')
+        } finally { Pop-Location }
+        for ($fi5 = 0; $fi5 -lt 450; $fi5++) {
+            $uName5 = "module_{0:D3}_t{1}p_vi{2}t_long_artifact_name_for_budget_truncation.txt" -f $fi5, ([char]0x1EC7), ([char]0x1EC7)
+            [System.IO.File]::WriteAllText((Join-Path $qa005BigRepo ('src\' + $uName5)), "data`n", $Utf8NoBom)
+        }
+        $qa005Secret = $skPfx + 'DigestProbeSecret999'
+        $qa005GateSummary = "Gate 0 PASS | key=${qa005Secret} | db=postgres://u:DigestDbPass88@prod.db/app"
+        Push-Location -LiteralPath $qaTestBase
+        try {
+            $digSm = Write-QaContextDigest -RepoRoot $qa005Repo -WorkloadDir $qa005WlSmall -Scope 'release' -TargetRef 'v1.7.1' -GateSummary $qa005GateSummary
+        } finally { Pop-Location }
+        $digSmBytes = [System.IO.File]::ReadAllBytes($digSm.digest_path)
+        Assert-FileUtf8NoBomLf -LiteralPath $digSm.digest_path -Context 'v1.7.1(QA-005 PS small)'
+        $digSmTxt = $Utf8NoBom.GetString($digSmBytes)
+        Assert-True (-not $digSmTxt.Contains([char]0xFEFF)) "v1.7.1(QA-005/T017 PS small): 0 UTF-8 BOM chars anywhere in digest (incl. after BOM-prefixed VERSION)"
+        Assert-True (($digSm.byte_length -eq $digSmBytes.Length) -and ($digSmBytes.Length -gt 0) -and ($digSmBytes.Length -le 24000) -and (-not $digSm.is_truncated) -and ($null -eq $digSm.truncation_marker) -and $digSm.secrets_redacted) "v1.7.1(QA-005 PS small): bounded non-truncated digest metadata valid"
+        Assert-True ($digSmTxt.Contains('[REDACTED]') -and (-not $digSmTxt.Contains($qa005Secret)) -and (-not $digSmTxt.Contains('DigestDbPass88'))) "v1.7.1(QA-005 PS small): secrets scrubbed to [REDACTED] with 0 raw leaks"
+        Assert-True ($digSmTxt.Contains('- plugin.json: 1.7.1') -and $digSmTxt.Contains('- addons/speckit-graph/plugin.json: 1.7.1') -and $digSmTxt.Contains('- VERSION: 1.7.1') -and $digSmTxt.Contains('- Test Assertion Delta: +2 / -1 assertion lines in tests/ (v1.7.0..HEAD)')) "v1.7.1(QA-005/T017 PS small): digest captures addons/*/plugin.json, BOM-stripped VERSION, and tests/ assertion delta"
+        foreach ($hdr5 in @('## Session Identity', '## Git Tags & Manifests', '## Gate 0 & Gate 1 Summary', '## Working Tree & Diff Summary')) {
+            Assert-True ($digSmTxt.Contains($hdr5)) "v1.7.1(QA-005 PS small): digest contains required heading '$hdr5'"
+        }
+        $digBg = Write-QaContextDigest -RepoRoot $qa005BigRepo -WorkloadDir $qa005WlBig -Scope 'release' -TargetRef 'v1.7.1' -GateSummary $qa005GateSummary
+        $digBgBytes = [System.IO.File]::ReadAllBytes($digBg.digest_path)
+        Assert-FileUtf8NoBomLf -LiteralPath $digBg.digest_path -Context 'v1.7.1(QA-005 PS big)'
+        $digBgTxt = $Utf8NoBom.GetString($digBgBytes)
+        Assert-True (($digBg.byte_length -eq $digBgBytes.Length) -and ($digBgBytes.Length -le 24000) -and $digBg.is_truncated -and ($digBg.truncation_marker -eq '[TRUNCATED_TO_24KB_BUDGET]') -and $digBgTxt.EndsWith("`n[TRUNCATED_TO_24KB_BUDGET]`n")) "v1.7.1(QA-005 PS big): oversized Unicode diff truncates cleanly <= 24000 B with marker"
+        foreach ($hdr5 in @('## Session Identity', '## Git Tags & Manifests', '## Gate 0 & Gate 1 Summary', '## Working Tree & Diff Summary')) {
+            Assert-True ($digBgTxt.Contains($hdr5)) "v1.7.1(QA-005 PS big): truncated digest preserves heading '$hdr5'"
+        }
+        # T018: Refuse absolute, relative (PWD == repo_root), and ..-traversal WorkloadDir inside SUT_SURFACE with 0 dirs created
+        $psAbsSut = Join-Path $qa005Repo 'inside_sut_abs'
+        $refusedSutDig = $false
+        try { Write-QaContextDigest -RepoRoot $qa005Repo -WorkloadDir $psAbsSut | Out-Null } catch { $refusedSutDig = $true }
+        Assert-True ($refusedSutDig -and (-not (Test-Path -LiteralPath $psAbsSut))) "v1.7.1(QA-005/T018 PS): Write-QaContextDigest refuses absolute WorkloadDir inside SUT_SURFACE without creating dir"
+        $psRelSut = Join-Path $qa005Repo 'inside_sut_rel'
+        $refusedSutRel = $false
+        Push-Location -LiteralPath $qa005Repo
+        try {
+            try { Write-QaContextDigest -RepoRoot $qa005Repo -WorkloadDir 'inside_sut_rel' | Out-Null } catch { $refusedSutRel = $true }
+        } finally { Pop-Location }
+        Assert-True ($refusedSutRel -and (-not (Test-Path -LiteralPath $psRelSut))) "v1.7.1(QA-005/T018 PS): Write-QaContextDigest refuses relative WorkloadDir inside SUT_SURFACE without creating dir"
+        $psTravSut = Join-Path $qa005Repo 'inside_sut_trav'
+        $refusedSutTrav = $false
+        try { Write-QaContextDigest -RepoRoot $qa005Repo -WorkloadDir (Join-Path $qa005WlSmall '..\qa005_dig_repo\inside_sut_trav') | Out-Null } catch { $refusedSutTrav = $true }
+        Assert-True ($refusedSutTrav -and (-not (Test-Path -LiteralPath $psTravSut))) "v1.7.1(QA-005/T018 PS): Write-QaContextDigest refuses ..-traversal WorkloadDir inside SUT_SURFACE without creating dir"
+
+        # 5-Runtime Bash Parity for QA-001, QA-002, QA-003, QA-004, QA-005 (when Git Bash is enabled)
+        if ($useBash) {
+            $qaV171Sh = Join-Path $qaTestBase 'qa_v171_parity.sh'
+            $qaV171ShBody = @'
+#!/usr/bin/env bash
+set -euo pipefail
+QA_LIB="$1"
+SAFE_DIR="$2"
+BOM1_DIR="$3"
+BOM3_DIR="$4"
+BOM3_DB_DIR="$5"
+BOM3_KEY_DIR="$6"
+NG_DIR="$7"
+GLOB_DIR="$8"
+BARE_DIR="$9"
+DIG_SM_REPO="${10}"
+DIG_BG_REPO="${11}"
+OUT_BASE="${12}"
+GATE_SUM="${13}"
+GLOB_TOP_JUNC="${14}"
+GLOB_TOP_FSYM="${15}"
+# shellcheck source=/dev/null
+source "$QA_LIB"
+
+# QA-003 GlobalConfigPaths parity (incl. Node_Modules, .Venv, nested/top-level junctions & file symlinks — T019)
+_g_args=("$GLOB_DIR" "$GLOB_TOP_JUNC")
+if [ "$GLOB_TOP_FSYM" != "__NONE__" ]; then
+  _g_args+=("$GLOB_TOP_FSYM")
+fi
+for rt in python node posix; do
+  printf 'QA003\t%s\t%s\n' "$rt" "$(QA_SEAL_RUNTIME="$rt" qa_sut_seal "$NG_DIR" "${_g_args[@]}" | tr -d '\r')"
+done
+
+# QA-004 unset TMPDIR temp-fallback host path
+fb_out="$(unset TMPDIR; qa_resolve_report_target "$BARE_DIR" "qa004-ps-par" 0 1 "2026-12-30_120000" | tr -d '\r')"
+printf 'QA004\t%s\n' "$fb_out"
+
+# QA-002 BOM .env parity
+for rt in python node posix; do
+  printf 'QA002\t%s\tbom1\t%s\n' "$rt" "$(QA_SEAL_RUNTIME="$rt" qa_gate0_firewall "$BOM1_DIR" | tr -d '\r')"
+  printf 'QA002\t%s\tbom3\t%s\n' "$rt" "$(QA_SEAL_RUNTIME="$rt" qa_gate0_firewall "$BOM3_DIR" | tr -d '\r')"
+  printf 'QA002\t%s\tdb\t%s\n' "$rt" "$(QA_SEAL_RUNTIME="$rt" qa_gate0_firewall "$BOM3_DB_DIR" | tr -d '\r')"
+  printf 'QA002\t%s\tkey\t%s\n' "$rt" "$(QA_SEAL_RUNTIME="$rt" qa_gate0_firewall "$BOM3_KEY_DIR" | tr -d '\r')"
+done
+
+# QA-005 qa_write_context_digest parity (T017: PWD != repo_root + T018: pre-mkdir SUT refusal)
+for rt in python node posix; do
+  j_sm="$( ( cd "$OUT_BASE" && QA_SEAL_RUNTIME="$rt" qa_write_context_digest "$DIG_SM_REPO" "${OUT_BASE}/wl_${rt}_sm" "release" "v1.7.1" "" "$GATE_SUM" 24000 ) | tr -d '\r')"
+  j_bg="$( ( cd "$OUT_BASE" && QA_SEAL_RUNTIME="$rt" qa_write_context_digest "$DIG_BG_REPO" "${OUT_BASE}/wl_${rt}_bg" "release" "v1.7.1" "" "$GATE_SUM" 24000 ) | tr -d '\r')"
+  printf 'QA005\t%s\tsm\t%s\n' "$rt" "$j_sm"
+  printf 'QA005\t%s\tbg\t%s\n' "$rt" "$j_bg"
+  if QA_SEAL_RUNTIME="$rt" qa_write_context_digest "$DIG_SM_REPO" "${DIG_SM_REPO}/inside_b_abs_${rt}" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: QA-005(${rt}) absolute SUT path was not refused" >&2; exit 1
+  fi
+  [ ! -e "${DIG_SM_REPO}/inside_b_abs_${rt}" ] || { echo "ASSERT FAILED: T018(${rt}) absolute refusal created dir" >&2; exit 1; }
+  if ( cd "$DIG_SM_REPO" && QA_SEAL_RUNTIME="$rt" qa_write_context_digest "$DIG_SM_REPO" "inside_b_rel_${rt}" >/dev/null 2>&1 ); then
+    echo "ASSERT FAILED: T018(${rt}) relative SUT path was not refused" >&2; exit 1
+  fi
+  [ ! -e "${DIG_SM_REPO}/inside_b_rel_${rt}" ] || { echo "ASSERT FAILED: T018(${rt}) relative refusal created dir" >&2; exit 1; }
+  if QA_SEAL_RUNTIME="$rt" qa_write_context_digest "$DIG_SM_REPO" "${OUT_BASE}/../qa005_dig_repo/inside_b_trav_${rt}" >/dev/null 2>&1; then
+    echo "ASSERT FAILED: T018(${rt}) ..-traversal SUT path was not refused" >&2; exit 1
+  fi
+  [ ! -e "${DIG_SM_REPO}/inside_b_trav_${rt}" ] || { echo "ASSERT FAILED: T018(${rt}) ..-traversal refusal created dir" >&2; exit 1; }
+  printf 'QA005_REFUSE\t%s\tOK\n' "$rt"
+done
+
+# QA-001 20-URL matrix across qa_check_url_safety & python/node/posix qa_gate0_firewall
+while IFS= read -r u; do
+  u="${u%$'\r'}"
+  [ -n "$u" ] || continue
+  printf 'QA001\t%s\t%s\t%s\t%s\t%s\n' \
+    "$u" \
+    "$(qa_check_url_safety "$u" | tr -d '\r')" \
+    "$(QA_SEAL_RUNTIME=python qa_gate0_firewall "$SAFE_DIR" "$u" | tr -d '\r')" \
+    "$(QA_SEAL_RUNTIME=node qa_gate0_firewall "$SAFE_DIR" "$u" | tr -d '\r')" \
+    "$(QA_SEAL_RUNTIME=posix qa_gate0_firewall "$SAFE_DIR" "$u" | tr -d '\r')"
+done
+'@
+            $qaLibFullSh = Join-Path $qaTestBase 'qa_v171_lib.sh'
+            [System.IO.File]::WriteAllText($qaLibFullSh, (($qaShBlocks -join "`n") -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+            [System.IO.File]::WriteAllText($qaV171Sh, ($qaV171ShBody -replace "`r`n", "`n") + "`n", $Utf8NoBom)
+            $qa001UrlFile = Join-Path $qaTestBase 'qa001_urls.txt'
+            [System.IO.File]::WriteAllText($qa001UrlFile, (($qa001Cases | ForEach-Object { $_.url }) -join "`n") + "`n", $Utf8NoBom)
+            $qa005BashOut = Join-Path $qaTestBase 'qa005_bash_wl'
+            [void][System.IO.Directory]::CreateDirectory($qa005BashOut)
+            $qa003FileSymArg = if ($qa003HasFileSym) { ConvertTo-BashPath -HostPath $qa003TopFileSym -BashExe $gitBash } else { '__NONE__' }
+
+            $bOutLines = Get-Content -LiteralPath $qa001UrlFile | & $gitBash (ConvertTo-BashPath -HostPath $qaV171Sh -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qaLibFullSh -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qaSafeDir -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa002Bom1Cmt -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa002Bom3Cmt -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa002Bom3ActDb -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa002Bom3ActKey -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qaNonGitDir -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa003Glob -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qaBareDir -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa005Repo -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa005BigRepo -BashExe $gitBash) `
+                (ConvertTo-BashPath -HostPath $qa005BashOut -BashExe $gitBash) `
+                $qa005GateSummary `
+                (ConvertTo-BashPath -HostPath $qa003TopJunc -BashExe $gitBash) `
+                $qa003FileSymArg
+            Assert-Equal $LASTEXITCODE 0 "v1.7.1(QA 5-Runtime Bash Parity): batch probe exited 0"
+
+            $qa001Lookup = @{}
+            foreach ($tc in $qa001Cases) { $qa001Lookup[$tc.url] = $tc }
+            $qa001Seen = 0
+            $qa002Seen = 0
+            $qa003Seen = 0
+            $qa004Seen = 0
+            $qa005Seen = 0
+            $qa005RefuseSeen = 0
+            foreach ($bl in @($bOutLines)) {
+                $cols = $bl -split "`t"
+                if ($cols[0] -eq 'QA003') {
+                    $qa003Seen++
+                    Assert-Equal $cols[2] $qa003SealPs "v1.7.1(QA-003/T019 Parity $($cols[1])): Bash qa_sut_seal GlobalConfigPaths matches PS Get-QaSutSeal ($qa003SealPs)"
+                } elseif ($cols[0] -eq 'QA004') {
+                    $qa004Seen++
+                    $fbJ = $cols[1] | ConvertFrom-Json
+                    Assert-True (($fbJ.mode -eq 'temp-fallback') -and $fbJ.write_files -and (-not $fbJ.write_latest) -and ($null -eq $fbJ.latest_path) -and $fbJ.workspace_clean) "v1.7.1(QA-004 Bash): unset TMPDIR returns temp-fallback"
+                    if ($IsWinHost) {
+                        Assert-True ($fbJ.report_path -match '^[A-Za-z]:/.+/speckit-qa/2026-12-30_120000_qa004-ps-par\.md$') "v1.7.1(QA-004 Bash): Windows host-accessible temp path emitted (got $($fbJ.report_path))"
+                    }
+                } elseif ($cols[0] -eq 'QA002') {
+                    $qa002Seen++
+                    $rtLbl = $cols[1]; $kind = $cols[2]; $jObj = $cols[3] | ConvertFrom-Json
+                    if ($kind -eq 'bom1' -or $kind -eq 'bom3') {
+                        Assert-True (($jObj.status -eq 'PASS') -and (-not $jObj.remote_uri_blocked) -and (@($jObj.findings).Count -eq 0)) "v1.7.1(QA-002 Bash $rtLbl/$kind): BOM commented .env passes"
+                    } elseif ($kind -eq 'db') {
+                        Assert-True (($jObj.status -eq 'BLOCKED') -and $jObj.remote_uri_blocked -and $jObj.findings[0].detail.Contains('DATABASE_URL') -and (-not $jObj.findings[0].detail.Contains([char]0xFEFF)) -and $cols[3].Contains('[REDACTED]') -and (-not $cols[3].Contains('Pass99'))) "v1.7.1(QA-002 Bash $rtLbl/db): 3-BOM active DB URI blocked & redacted"
+                    } else {
+                        Assert-True (($jObj.status -eq 'BLOCKED') -and $jObj.remote_uri_blocked -and $jObj.findings[0].detail.Contains('STRIPE_KEY') -and (-not $jObj.findings[0].detail.Contains([char]0xFEFF)) -and $cols[3].Contains('[REDACTED]') -and (-not $cols[3].Contains($qa002LiveKey))) "v1.7.1(QA-002 Bash $rtLbl/key): 3-BOM active key blocked & redacted"
+                    }
+                } elseif ($cols[0] -eq 'QA005') {
+                    $qa005Seen++
+                    $rtLbl = $cols[1]; $kind = $cols[2]; $dObj = $cols[3] | ConvertFrom-Json
+                    $dPath = $dObj.digest_path
+                    Assert-FileUtf8NoBomLf -LiteralPath $dPath -Context "v1.7.1(QA-005 Bash $rtLbl/$kind)"
+                    $dBytes = [System.IO.File]::ReadAllBytes($dPath)
+                    $dTxt = $Utf8NoBom.GetString($dBytes)
+                    Assert-True (-not $dTxt.Contains([char]0xFEFF)) "v1.7.1(QA-005/T017 Bash $rtLbl/$kind): 0 UTF-8 BOM chars anywhere in digest"
+                    Assert-True (($dObj.byte_length -eq $dBytes.Length) -and ($dBytes.Length -gt 0) -and ($dBytes.Length -le 24000) -and $dObj.secrets_redacted) "v1.7.1(QA-005 Bash $rtLbl/$kind): digest size <= 24000 B"
+                    Assert-True ($dTxt.Contains('[REDACTED]') -and (-not $dTxt.Contains($qa005Secret)) -and (-not $dTxt.Contains('DigestDbPass88'))) "v1.7.1(QA-005 Bash $rtLbl/$kind): secrets redacted"
+                    if ($kind -eq 'bg') {
+                        Assert-True ($dObj.is_truncated -and ($dObj.truncation_marker -eq '[TRUNCATED_TO_24KB_BUDGET]') -and $dTxt.EndsWith("`n[TRUNCATED_TO_24KB_BUDGET]`n")) "v1.7.1(QA-005 Bash $rtLbl/bg): truncated digest ends with marker"
+                    } else {
+                        Assert-True ((-not $dObj.is_truncated) -and ($null -eq $dObj.truncation_marker)) "v1.7.1(QA-005 Bash $rtLbl/sm): normal digest not truncated"
+                        Assert-True ($dTxt.Contains('- plugin.json: 1.7.1') -and $dTxt.Contains('- addons/speckit-graph/plugin.json: 1.7.1') -and $dTxt.Contains('- VERSION: 1.7.1') -and $dTxt.Contains('- Test Assertion Delta: +2 / -1 assertion lines in tests/ (v1.7.0..HEAD)')) "v1.7.1(QA-005/T017 Bash $rtLbl/sm): captures addons/*/plugin.json, BOM-stripped VERSION, and tests/ assertion delta"
+                        Assert-Equal ([System.BitConverter]::ToString($dBytes)) ([System.BitConverter]::ToString($digSmBytes)) "v1.7.1(QA-005/T017 Parity $rtLbl): Bash qa-context-digest.md matches PS Write-QaContextDigest byte-for-byte"
+                    }
+                } elseif ($cols[0] -eq 'QA005_REFUSE') {
+                    $qa005RefuseSeen++
+                    Assert-Equal $cols[2] 'OK' "v1.7.1(T018 Bash $($cols[1])): SUT refusals clean"
+                } elseif ($cols[0] -eq 'QA001') {
+                    $qa001Seen++
+                    $uStr = $cols[1]; $tc = $qa001Lookup[$uStr]
+                    $sObj = $cols[2] | ConvertFrom-Json
+                    Assert-True (($sObj.status -eq $tc.st) -and ($sObj.mode -eq $tc.mode) -and ([bool]$sObj.is_loopback -eq $tc.loop) -and ([bool]$sObj.url_passive_readonly_lock -eq $tc.lock) -and ($sObj.reason -eq $tc.reason)) "v1.7.1(QA-001 qa_check_url_safety): '$uStr' mismatch"
+                    $expFwSt = if ($tc.st -eq 'BLOCKED') { 'BLOCKED' } else { 'PASS' }
+                    $rtNames = @('python', 'node', 'posix')
+                    for ($ri = 0; $ri -lt 3; $ri++) {
+                        $fwJ = $cols[3 + $ri] | ConvertFrom-Json
+                        Assert-True (($fwJ.status -eq $expFwSt) -and ($fwJ.url_mode -eq $tc.mode) -and ([bool]$fwJ.url_passive_readonly_lock -eq $tc.lock)) "v1.7.1(QA-001 Bash $($rtNames[$ri]) fw): '$uStr' mismatch"
+                        if ($tc.st -eq 'BLOCKED') {
+                            Assert-True (@($fwJ.findings).Count -ge 1 -and $fwJ.findings[0].detail.Contains("($($tc.reason))")) "v1.7.1(QA-001 Bash $($rtNames[$ri]) fw): '$uStr' reason mismatch"
+                        }
+                    }
+                }
+            }
+            Assert-Equal $qa003Seen 3 "v1.7.1(QA-003 Bash): verified 3 runtimes (python/node/posix)"
+            Assert-Equal $qa004Seen 1 "v1.7.1(QA-004 Bash): verified unset TMPDIR temp-fallback"
+            Assert-Equal $qa002Seen 12 "v1.7.1(QA-002 Bash): verified 4 BOM fixtures x 3 runtimes"
+            Assert-Equal $qa005Seen 6 "v1.7.1(QA-005 Bash): verified 2 digest fixtures x 3 runtimes"
+            Assert-Equal $qa005RefuseSeen 3 "v1.7.1(T018 Bash): verified SUT refusals across 3 runtimes"
+            Assert-Equal $qa001Seen $qa001Cases.Count "v1.7.1(QA-001 Bash): verified all $($qa001Cases.Count) URL rows across all 5 runtimes"
+        }
+
+        # Mutate excluded files/dirs/junction targets inside GlobalConfigPaths and confirm PS seal stays identical (QA-003/T019)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob 'config.json'), '{"secret":"mutated"}' + "`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob '.specify\.worktrees\wt1\state.txt'), "mutated`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllBytes((Join-Path $qa003Glob 'helper.pyc'), [byte[]]@(9, 9, 9))
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob 'Node_Modules\junk.txt'), "mutated-nm`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $qa003Glob '.Venv\env.txt'), "mutated-venv`n", $Utf8NoBom)
+        [System.IO.File]::WriteAllText($qa003ExtFile, "mutated-linked-ext`n", $Utf8NoBom)
+        Assert-Equal (Get-QaSutSeal -RepoRoot $qaNonGitDir -GlobalConfigPaths $qa003GlobalList) $qa003SealPs "v1.7.1(QA-003/T019 PS): mutating config.json, .specify/.worktrees, Node_Modules, .Venv, *.pyc, and junction targets leaves GlobalConfigPaths seal unchanged"
+
     } finally {
+        foreach ($jPath in @($qa003SubJunc, $qa003TopJunc)) {
+            if (-not [string]::IsNullOrWhiteSpace($jPath) -and (Test-Path -LiteralPath $jPath)) {
+                try { [System.IO.Directory]::Delete($jPath, $false) } catch { try { [System.IO.File]::Delete($jPath) } catch {} }
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($qa003TopFileSym) -and (Test-Path -LiteralPath $qa003TopFileSym)) {
+            try { [System.IO.File]::Delete($qa003TopFileSym) } catch {}
+        }
         if (-not [string]::IsNullOrWhiteSpace($qaWlDir) -and (Test-Path -LiteralPath $qaWlDir)) {
             try { [void](Remove-QaWorkloadDir -Path $qaWlDir) } catch {}
         }
@@ -6095,7 +6532,7 @@ fi
         Write-Host "[WARN] Skipping agy validate (agy CLI not found)"
     }
 
-    Write-Host "`nALL SPECKIT PLUS v1.7.0 VERIFICATION CHECKS PASSED!"
+    Write-Host "`nALL SPECKIT PLUS v1.7.1 VERIFICATION CHECKS PASSED!"
 } finally {
     if (Test-Path -LiteralPath $TempRoot) {
         Get-ChildItem -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
