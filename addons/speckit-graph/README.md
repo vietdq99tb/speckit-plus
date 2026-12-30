@@ -1,12 +1,12 @@
-# SpecKit Graph (`v1.6.10`) — Optional Code-Graph Intelligence Addon
+# SpecKit Graph (`v1.7.0`) — Optional Code-Graph Intelligence Addon
 
-**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.6.10`)** built on top of Spec Kit `v1.5.1`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
+**SpecKit Graph** (`addons/speckit-graph/`) is an optional Dual-Backend code-graph intelligence addon for **SpecKit Plus (`v1.7.0`)** built on top of Spec Kit `v1.5.1`. It connects `/speckit-graph` to either **Hosted Graphify MCP** or the **Open-Source Graphify Local CLI** (`graphify-out/graph.json`) so planning, task breakdown, parallel wave execution, and convergence stay grounded in real symbol/dependency edges.
 
 ---
 
 ## Non-Collision Package Design
 
-- **Isolated under `addons/speckit-graph/`**: Keeping `speckit-graph` outside the root `skills/` directory preserves 100% backwards-compatible default installations (`13` skills by default, or `4` Plus skills with `-AddonOnly` / `--addon-only`) on fresh installs whenever `-WithGraphify` / `--with-graphify` is omitted. If `speckit-graph` is already installed at the target path, re-running `install.ps1` / `install.sh` automatically upgrades it in place even without `-WithGraphify` / `--with-graphify` so it never drifts out of sync.
+- **Isolated under `addons/speckit-graph/`**: Keeping `speckit-graph` outside the root `skills/` directory preserves 100% backwards-compatible default installations (`14` skills by default, or `5` Plus skills — `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, `/speckit-autoloop`, `/speckit-qa` — with `-AddonOnly` / `--addon-only`) on fresh installs whenever `-WithGraphify` / `--with-graphify` is omitted. If `speckit-graph` is already installed at the target path, re-running `install.ps1` / `install.sh` automatically upgrades it in place even without `-WithGraphify` / `--with-graphify` so it never drifts out of sync.
 - **No bundled `mcp_config.json`**: Hosted Graphify MCP (`https://api.graphify.com/mcp`) is provided by the user's official `graphify` plugin or MCP configuration. Omitting `mcp_config.json` from `addons/speckit-graph/` prevents duplicate MCP server collisions in Antigravity while still discovering `graphify_graphify` / `graphify` tools automatically when active.
 
 ---

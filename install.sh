@@ -224,7 +224,7 @@ for skill_path in "${REPO_ROOT}/skills/"speckit-*; do
   skill_name="$(basename "${skill_path}")"
   if [[ "${ADDON_ONLY}" == "true" ]]; then
     case "${skill_name}" in
-      speckit-discuss|speckit-council|speckit-team-implement|speckit-autoloop) ;;
+      speckit-discuss|speckit-council|speckit-team-implement|speckit-autoloop|speckit-qa) ;;
       *) echo "[SKIP] Core skill preserved: ${skill_name}"; continue ;;
     esac
   fi
@@ -252,8 +252,8 @@ if [[ "${TARGET}" == "antigravity" || "${TARGET}" == "agy" ]]; then
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.10",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
+  "version": "1.7.0",
+  "description": "Automatic cross-session context bridge (Rules 1-5): per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, implementation/autoloop recommender, and /speckit-qa session report intake & post-convergence verification hints for SpecKit Plus (14 bundled skills: 9 core + 5 Plus).",
   "logo": "assets/logo.svg",
   "author": {
     "name": "vietdq99tb",
@@ -443,4 +443,4 @@ if [[ "${WITH_GRAPHIFY}" == "true" || "${HAD_EXISTING_GRAPH}" == "true" ]]; then
   fi
 fi
 
-echo "SpecKit Plus v1.6.10 installation complete for target '${TARGET}'!"
+echo "SpecKit Plus v1.7.0 installation complete for target '${TARGET}'!"

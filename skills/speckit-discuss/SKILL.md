@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.10"
+  version: "1.7.0"
 ---
 
 ## User Input
@@ -73,7 +73,8 @@ Act as a grounded **Thought Partner & Socratic Interviewer** between the user's 
 ### Phase 1: Silent Context Grounding
 
 1. If `$ARGUMENTS` is empty and no problem statement was given in the conversation, ask the user concisely what problem, feature idea, or design question they want to discuss.
-2. Perform a targeted read-only scan of the workspace (if a project exists):
+2. **Optional QA Session Report Intake (Read-Only)**: When `$ARGUMENTS` explicitly references a `qa_sessions/<report>.md` file or `qa_sessions/latest.md` (e.g., from a `/speckit-qa` handoff prompt), normalize path separators (`\` -> `/`, strip leading `./`) and read the referenced report strictly **read-only** (if the explicitly named file does not exist, report it clearly rather than substituting another file). Ingest its YAML frontmatter (`qa_mode`, `scope`, `target_ref`, `actual_head_sha`, `verdict`, `counts`), **Evidence-Backed Findings**, **`UX Friction & Silent Workarounds`**, and **`SKIP`/`BLOCKED` ledger** as passive evidence to seed problem discovery; NEVER modify or delete files under `qa_sessions/`.
+3. Perform a targeted read-only scan of the workspace (if a project exists):
    - Identify tech stack, relevant modules/files, existing data models, and integration touchpoints related to the topic (incorporating any optional Reuse Map / touchpoints from `<FEATURE_DIR>/graph-context.md`, or `.specify/discussions/graph-context-latest.md` only when `Bound Feature: Unbound` and topic matches, while keeping `constitution.md` and live source files authoritative).
    - Determine whether this discussion is for a **new feature** (`feature_directory: null`) or **refining an existing active feature** in `specs/<dir>/` (from `.specify/feature.json` or explicit user reference).
 

@@ -6,7 +6,7 @@ metadata:
   author: "github-spec-kit"
   source: "templates/commands/converge.md"
   version: "1.5.1"
-  speckit_plus_version: "1.6.10"
+  speckit_plus_version: "1.7.0"
 ---
 
 
@@ -284,7 +284,7 @@ Append to the **end** of `tasks.md`, per the append contract:
 
 - On **`tasks_appended`**: state how many net-new tasks were appended under which phase, and recommend `/speckit-implement` (sequential single-agent), `/speckit-team-implement` (parallel workers + independent reviewer gate), and `/speckit-autoloop` (or `/speckit-autoloop --team` for closed-loop multi-agent convergence) side-by-side to complete them; note that a follow-up converge run will find fewer or no remaining items.
 - On **`open_tasks_pending`**: state that `tasks.md` remained byte-for-byte unchanged because all remaining actionable gaps are already tracked by existing open `- [ ]` tasks (explicitly listing those open task IDs), recommend running `/speckit-implement`, `/speckit-team-implement`, or `/speckit-autoloop` (or `/speckit-autoloop --team`) side-by-side to complete them, and explicitly state that the feature is **not** `converged` yet.
-- On **`converged`**: recommend proceeding to review / opening a PR. No further implement pass is needed for this feature's specified scope.
+- On **`converged`**: recommend proceeding to review / opening a PR, optionally running read-only `/speckit-qa` (e.g., `/speckit-qa` or `/speckit-qa dogfood "<task>"`) for post-convergence runtime/release verification. No further implement pass is needed for this feature's specified scope (never recommend further implementation commands when `converged`).
 
 ### 9. Check for extension hooks
 

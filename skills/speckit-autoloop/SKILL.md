@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.10"
+  version: "1.7.0"
 ---
 
 ## User Input
@@ -177,7 +177,7 @@ Summarize in the user's language:
    | 2 | confirmation | 0 | 0 (skipped) | PASS | No | converged | 0 | converged |
    ```
 
-4. **Next Steps**: remaining open tasks (if halted) or PR readiness + single `/speckit-graph sync` confirmation status (if converged).
+4. **Next Steps**: remaining open tasks (if halted) or — when converged (never suggesting further implementation) — PR readiness, single `/speckit-graph sync` confirmation status, and optional read-only `/speckit-qa` (e.g., `/speckit-qa` or `/speckit-qa dogfood "<task>"`) verification.
 
 ---
 

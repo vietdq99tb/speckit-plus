@@ -12,7 +12,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement", "speckit-autoloop")
+$PlusSkills = @("speckit-discuss", "speckit-council", "speckit-team-implement", "speckit-autoloop", "speckit-qa")
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Resolve-LiteralProviderPath {
@@ -210,8 +210,8 @@ if ($Target -in @("antigravity", "agy")) {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.6.10",
-  "description": "Automatic cross-session context bridge, per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, and implementation/autoloop recommender for SpecKit Plus.",
+  "version": "1.7.0",
+  "description": "Automatic cross-session context bridge (Rules 1-5): per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, implementation/autoloop recommender, and /speckit-qa session report intake & post-convergence verification hints for SpecKit Plus (14 bundled skills: 9 core + 5 Plus).",
   "logo": "assets/logo.svg",
   "author": {
     "name": "vietdq99tb",
@@ -306,4 +306,4 @@ if ($WithGraphify -or $HadExistingGraph) {
     }
 }
 
-Write-Host "`nSpecKit Plus v1.6.10 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.7.0 installation complete for target '$Target'!"

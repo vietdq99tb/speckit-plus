@@ -5,7 +5,7 @@ compatibility: "Cross-platform (PowerShell 7+ / Windows PowerShell 5.1 [deprecat
 metadata:
   author: "spec-kit-teamwork-extension"
   extends: "github-spec-kit"
-  version: "1.6.10"
+  version: "1.7.0"
 ---
 
 ## User Input
@@ -32,10 +32,11 @@ Convene a **Multi-Agent Teamwork Council** where distinct specialist AI agents c
 
 ## Pre-Execution Checks
 
-1. **Load Spec Kit Context (if `.specify/` exists)**:
-   - Read `.specify/memory/constitution.md` (if present) and note whether it is `active` or `absent_or_template` (missing or still containing unfilled `[ALL_CAPS_IDENTIFIER]` placeholders).
-   - Read `.specify/feature.json` and active `spec.md` / `plan.md` / `discussion.md` (if debating a problem on an active feature).
+1. **Load Spec Kit & Optional QA Context**:
+   - If `.specify/` exists, read `.specify/memory/constitution.md` (if present) and note whether it is `active` or `absent_or_template` (missing or still containing unfilled `[ALL_CAPS_IDENTIFIER]` placeholders).
+   - If `.specify/` exists, read `.specify/feature.json` and active `spec.md` / `plan.md` / `discussion.md` (if debating a problem on an active feature).
    - Check for optional `<FEATURE_DIR>/graph-context.md` (or `.specify/discussions/graph-context-latest.md` **only when `Bound Feature: Unbound` and `Feature / Topic` matches the current topic**) and `<FEATURE_DIR>/impact-report.md` if present (skip silently if absent or bound to another feature).
+   - **Optional QA Session Report Intake (Read-Only)**: When `$ARGUMENTS` explicitly references a `qa_sessions/<report>.md` file or `qa_sessions/latest.md`, normalize path separators (`\` -> `/`, strip leading `./`) and read the referenced report strictly **read-only** (if the explicitly named file does not exist, report it clearly rather than substituting another file). Ingest its YAML frontmatter (`qa_mode`, `scope`, `target_ref`, `actual_head_sha`, `verdict`, `counts`), **Evidence-Backed Findings**, **`UX Friction & Silent Workarounds`**, and **`SKIP`/`BLOCKED` ledger** as passive evidence so council specialists ground their debate in verified QA evidence; NEVER modify or delete files under `qa_sessions/`.
 2. **Check for extension hooks (before council)**:
    - Check if `.specify/extensions.yml` exists in the project root.
    - If it exists, read it and look for entries under the `hooks.before_council` key.
@@ -86,7 +87,7 @@ Read [agent-roles-and-briefs.md](./references/agent-roles-and-briefs.md) for spe
 ### Step 2: Round 1 — Parallel Investigation & Initial Positions
 
 Launch the specialists **in parallel** using your runtime's subagent mechanism:
-- Give every agent the exact user problem, workspace path, relevant `.specify/` paths (`constitution.md`, active `spec.md`/`plan.md` if any), and optional read-only evidence paths (`<FEATURE_DIR>/graph-context.md` — or `.specify/discussions/graph-context-latest.md` only when `Bound Feature: Unbound` and topic matches — and `<FEATURE_DIR>/impact-report.md`, if present) for `Explorer`, `Architect`, `Challenger`, and `council-product` (if spawned).
+- Give every agent the exact user problem, workspace path, relevant `.specify/` paths (`constitution.md`, active `spec.md`/`plan.md` if any), and optional read-only evidence paths (any referenced `qa_sessions/<report>.md` / `qa_sessions/latest.md`, `<FEATURE_DIR>/graph-context.md` — or `.specify/discussions/graph-context-latest.md` only when `Bound Feature: Unbound` and topic matches — and `<FEATURE_DIR>/impact-report.md`, if present) for `Explorer`, `Architect`, `Challenger`, and `council-product` (if spawned).
 - Collect all Round 1 reports.
 
 ### Step 3: Round 2 — Cross-Examination & Rebuttal (`Agent <-> Agent`)
