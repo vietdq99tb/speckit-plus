@@ -1,4 +1,4 @@
-# SpecKit QA Protocol Reference (`v1.7.1`)
+# SpecKit QA Protocol Reference (`v1.7.2`)
 
 Executable cross-platform protocol reference for `/speckit-qa`, covering five-runtime Dual-Surface cryptographic sealing (`pwsh 7.7+`, Windows PowerShell `5.1`, Python 3 stdlib, Node.js stdlib, Git Bash), `ReparsePoint`-safe sandbox teardown, OS free-port & process-tree reaping, worktree-safe `qa_sessions/` exclusion, Gate 0 safety firewalls & secret redaction, mechanical claim & `vOld -> vNew` upgrade verifiers, composable 6-domain playbooks (`§ 3.1`–`§ 3.7` including `dogfood` & `watch`), `Ripple`/`gstack` test-integrity & 1-retry flake triage, multi-provider specialist prompts with Untrusted Data Boundary guards, and the canonical `QaSessionEnvelope` two-tier report schema.
 
@@ -19,7 +19,7 @@ Executable cross-platform protocol reference for `/speckit-qa`, covering five-ru
 2. **Excluded Ephemeral Paths**: root `qa_sessions` (`qa_sessions` and `qa_sessions/...`), `.specify/.worktrees` (and children), any segment matching `.git`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `node_modules`, `.venv`, `venv`, and `*.pyc` files.
 3. **Optional Global Host Config Paths (`-GlobalConfigPaths` / extra positional args)**:
    - Omitted by default so isolated `%TEMP%` tests remain 100% deterministic across operating systems and never touch host directories.
-   - When explicitly supplied (e.g., `~/.gemini/config/skills`, `~/.agents/skills`, `~/.codex`, `~/.claude`, `~/.cursor`), each root index `<i>` emits `GLOBAL|<i>|...` entries while applying unified exclusion rules across all 5 runtimes: pruning reparse points/symlinks, the 8 `EXCLUDED_DIRS` segments, and relative `.specify/.worktrees`, skipping `*.pyc` files, and **unconditionally skipping any `config.json` file** (never reading `~/.gemini/config/config.json`).
+   - When explicitly supplied (the 9 installer-managed destinations: `~/.gemini/config/skills`, `~/.gemini/config/plugins`, `~/.agents/skills`, `~/.codex/AGENTS.md`, `~/.codex/skills`, `~/.claude/skills`, `~/.claude/rules`, `~/.cursor/skills`, `~/.cursor/rules`; never bare top-level host runtime roots), each root index `<i>` emits `GLOBAL|<i>|...` entries while applying unified exclusion rules across all 5 runtimes: pruning reparse points/symlinks, the 8 `EXCLUDED_DIRS` segments, and relative `.specify/.worktrees`, skipping `*.pyc` files, and **unconditionally skipping any `config.json` file** (never reading `~/.gemini/config/config.json`).
 4. **Canonical Digest**: join all lines with `\n` plus a single terminating `\n`, UTF-8 encode without BOM, and hash with SHA-256 (uppercase 64-hex, matching `^[0-9A-F]{64}$`).
 
 ### 1.2 PowerShell Helpers (`pwsh 7.7+` & Windows PowerShell `5.1` — Strict 7-Bit ASCII)
@@ -102,18 +102,48 @@ function Get-QaBytesSha256Hex {
     }
 }
 
+function Test-QaAccessOrLockException {
+    param($Exception)
+    $ex = $Exception
+    while ($null -ne $ex) {
+        if ($ex -is [System.UnauthorizedAccessException]) { return $true }
+        $hr = ($ex.HResult -band 0xFFFF)
+        if ($hr -eq 5 -or $hr -eq 32 -or $hr -eq 33) { return $true }
+        $ex = $ex.InnerException
+    }
+    return $false
+}
+
 function Get-QaFileSha256OrMissing {
     param([Parameter(Mandatory = $true)][string]$FullPath)
-    if (-not [System.IO.File]::Exists($FullPath)) { return 'MISSING' }
-    $attrs = [System.IO.File]::GetAttributes($FullPath)
+    $attrs = $null
+    try {
+        $attrs = [System.IO.File]::GetAttributes($FullPath)
+    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException], [System.ArgumentException], [System.IO.PathTooLongException], [System.NotSupportedException] {
+        return 'MISSING'
+    } catch {
+        if (Test-QaAccessOrLockException $_.Exception) { return 'UNREADABLE' }
+        return 'MISSING'
+    }
     if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return 'MISSING' }
     if (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0) { return 'MISSING' }
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $fs = $null
     try {
-        $fs = [System.IO.File]::Open($FullPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-        $digest = $sha.ComputeHash($fs)
-        return ([System.BitConverter]::ToString($digest) -replace '-', '').ToUpperInvariant()
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = [System.IO.File]::Open($FullPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        $buf = New-Object byte[] 65536
+        while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+            [void]$sha.TransformBlock($buf, 0, $n, $buf, 0)
+        }
+        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+        return ([System.BitConverter]::ToString($sha.Hash) -replace '-', '').ToUpperInvariant()
+    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+        return 'MISSING'
+    } catch {
+        if (Test-QaAccessOrLockException $_.Exception) { return 'UNREADABLE' }
+        if (-not [System.IO.File]::Exists($FullPath)) { return 'MISSING' }
+        return 'UNREADABLE'
     } finally {
         if ($null -ne $fs) { $fs.Dispose() }
         $sha.Dispose()
@@ -216,14 +246,30 @@ function Get-QaSutSeal {
         foreach ($sddName in @('.specify', 'specs')) {
             $sddRoot = [System.IO.Path]::Combine($baseDir, $sddName)
             if (-not [System.IO.Directory]::Exists($sddRoot)) { continue }
-            $sddAttrs = [System.IO.File]::GetAttributes($sddRoot)
+            $sddAttrs = $null
+            try {
+                $sddAttrs = [System.IO.File]::GetAttributes($sddRoot)
+            } catch {
+                continue
+            }
             if (($sddAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
             $stack = New-Object System.Collections.Generic.Stack[string]
             $stack.Push($sddRoot)
             while ($stack.Count -gt 0) {
                 $curr = $stack.Pop()
-                foreach ($entry in [System.IO.Directory]::EnumerateFileSystemEntries($curr)) {
-                    $eAttrs = [System.IO.File]::GetAttributes($entry)
+                $entries = $null
+                try {
+                    $entries = @([System.IO.Directory]::EnumerateFileSystemEntries($curr))
+                } catch {
+                    continue
+                }
+                foreach ($entry in $entries) {
+                    $eAttrs = $null
+                    try {
+                        $eAttrs = [System.IO.File]::GetAttributes($entry)
+                    } catch {
+                        continue
+                    }
                     if (($eAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                     $rel = ConvertTo-QaNormRelPath ($entry.Substring($baseTrim.Length))
                     if (($eAttrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
@@ -254,8 +300,19 @@ function Get-QaSutSeal {
         $stack.Push($baseDir)
         while ($stack.Count -gt 0) {
             $curr = $stack.Pop()
-            foreach ($entry in [System.IO.Directory]::EnumerateFileSystemEntries($curr)) {
-                $eAttrs = [System.IO.File]::GetAttributes($entry)
+            $entries = $null
+            try {
+                $entries = @([System.IO.Directory]::EnumerateFileSystemEntries($curr))
+            } catch {
+                continue
+            }
+            foreach ($entry in $entries) {
+                $eAttrs = $null
+                try {
+                    $eAttrs = [System.IO.File]::GetAttributes($entry)
+                } catch {
+                    continue
+                }
                 if (($eAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                 $rel = ConvertTo-QaNormRelPath ($entry.Substring($baseTrim.Length))
                 if (($eAttrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
@@ -290,8 +347,20 @@ function Get-QaSutSeal {
         $gAttrs = $null
         try {
             $gAttrs = [System.IO.File]::GetAttributes($gpFull)
-        } catch {
+        } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException], [System.ArgumentException], [System.IO.PathTooLongException], [System.NotSupportedException] {
             $lines.Add("GLOBAL|$gi|MISSING")
+            continue
+        } catch {
+            if (Test-QaAccessOrLockException $_.Exception) {
+                $gNameErr = [System.IO.Path]::GetFileName($gpFull).ToLowerInvariant()
+                if ($gNameErr -eq 'config.json') {
+                    $lines.Add("GLOBAL|$gi|SKIP_CONFIG_JSON")
+                } else {
+                    $lines.Add("GLOBAL|$gi|FILE|UNREADABLE")
+                }
+            } else {
+                $lines.Add("GLOBAL|$gi|MISSING")
+            }
             continue
         }
         if (($gAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -312,8 +381,19 @@ function Get-QaSutSeal {
             $gStack.Push($gpFull)
             while ($gStack.Count -gt 0) {
                 $gCurr = $gStack.Pop()
-                foreach ($gEntry in [System.IO.Directory]::EnumerateFileSystemEntries($gCurr)) {
-                    $geAttrs = [System.IO.File]::GetAttributes($gEntry)
+                $gEntries = $null
+                try {
+                    $gEntries = @([System.IO.Directory]::EnumerateFileSystemEntries($gCurr))
+                } catch {
+                    continue
+                }
+                foreach ($gEntry in $gEntries) {
+                    $geAttrs = $null
+                    try {
+                        $geAttrs = [System.IO.File]::GetAttributes($gEntry)
+                    } catch {
+                        continue
+                    }
                     if (($geAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                     $gBase = [System.IO.Path]::GetFileName($gEntry).ToLowerInvariant()
                     $gRel = ConvertTo-QaNormRelPath ($gEntry.Substring($gPrefix.Length))
@@ -713,13 +793,59 @@ _qa_sha256_stdin() {
   fi
 }
 
+_qa_posix_open_err_is_unreadable() {
+  local p="$1" err_msg=""
+  err_msg="$(LC_ALL=C sh -c ': < "$1"' _ "$p" 2>&1 || true)"
+  case "$err_msg" in
+    *"Permission denied"*|*"Operation not permitted"*|*"Device or resource busy"*|*"Text file busy"*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+_qa_posix_is_not_a_dir() {
+  local p="$1" err_msg=""
+  err_msg="$(LC_ALL=C sh -c 'cd -- "$1"' _ "$p" 2>&1 || true)"
+  case "$err_msg" in
+    *"Not a directory"*)
+      return 0 ;;
+  esac
+  return 1
+}
+
 _qa_sha256_file_posix() {
   local f="$1"
-  if [ ! -f "$f" ] || [ -L "$f" ]; then
+  if [ -z "$f" ] || [ -L "$f" ] || [ -p "$f" ] || [ -S "$f" ] || [ -b "$f" ] || [ -c "$f" ]; then
     printf 'MISSING'
     return 0
   fi
-  _qa_sha256_stdin < "$f"
+  if [ -d "$f" ]; then
+    if _qa_posix_is_not_a_dir "$f" && _qa_posix_open_err_is_unreadable "$f"; then
+      printf 'UNREADABLE'
+    else
+      printf 'MISSING'
+    fi
+    return 0
+  fi
+  if [ ! -f "$f" ]; then
+    if _qa_posix_open_err_is_unreadable "$f"; then
+      printf 'UNREADABLE'
+    else
+      printf 'MISSING'
+    fi
+    return 0
+  fi
+  local out=""
+  if out="$( { _qa_sha256_stdin < "$f"; } 2>/dev/null )" && [[ "$out" =~ ^[0-9A-F]{64}$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  if [ ! -L "$f" ] && { [ -f "$f" ] || { { [ ! -d "$f" ] || _qa_posix_is_not_a_dir "$f"; } && _qa_posix_open_err_is_unreadable "$f"; }; }; then
+    printf 'UNREADABLE'
+  else
+    printf 'MISSING'
+  fi
+  return 0
 }
 
 _qa_norm_rel_posix() {
@@ -787,7 +913,7 @@ qa_sut_seal() {
 
   if [ "$rt" = "python3" ] || [ "$rt" = "python" ]; then
     PYTHONDONTWRITEBYTECODE=1 "$rt" - "${args[@]}" <<'PY'
-import hashlib, os, subprocess, sys
+import errno, hashlib, os, stat, subprocess, sys
 
 repo_input = sys.argv[1]
 global_inputs = sys.argv[2:]
@@ -826,14 +952,42 @@ def is_excluded(rel):
             return True
     return False
 
+def _is_access_or_lock_err(exc):
+    if isinstance(exc, PermissionError):
+        return True
+    if getattr(exc, "errno", None) in (errno.EACCES, errno.EPERM, errno.EBUSY):
+        return True
+    if getattr(exc, "winerror", None) in (5, 32, 33):
+        return True
+    return False
+
 def sha256_file(full):
-    if not os.path.isfile(full) or is_reparse_or_link(full):
+    try:
+        st = os.lstat(full)
+    except (FileNotFoundError, NotADirectoryError):
+        return "MISSING"
+    except OSError as exc:
+        return "UNREADABLE" if _is_access_or_lock_err(exc) else "MISSING"
+    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400) or not stat.S_ISREG(st.st_mode):
         return "MISSING"
     h = hashlib.sha256()
-    with open(full, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest().upper()
+    try:
+        with open(full, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest().upper()
+    except (FileNotFoundError, NotADirectoryError):
+        return "MISSING"
+    except OSError as exc:
+        if _is_access_or_lock_err(exc):
+            return "UNREADABLE"
+        try:
+            st2 = os.lstat(full)
+        except OSError as exc2:
+            return "UNREADABLE" if _is_access_or_lock_err(exc2) else "MISSING"
+        if stat.S_ISLNK(st2.st_mode) or (getattr(st2, "st_file_attributes", 0) & 0x400) or not stat.S_ISREG(st2.st_mode):
+            return "MISSING"
+        return "UNREADABLE"
 
 def run_git(cwd, git_args):
     p = subprocess.run(["git", "-C", cwd] + git_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -857,7 +1011,12 @@ def walk_regular_files(walk_root, rel_base, skip_qa_root=False, skip_config_json
             name_low = ent.name.lower()
             rel = norm_rel(os.path.relpath(full, rel_base))
             rel_low = rel.lower()
-            if ent.is_dir(follow_symlinks=False):
+            try:
+                is_dir = ent.is_dir(follow_symlinks=False)
+                is_file = False if is_dir else ent.is_file(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
                 if name_low in EXCLUDED_DIRS:
                     continue
                 if skip_qa_root and (rel_low == "qa_sessions" or rel_low.startswith("qa_sessions/")):
@@ -865,7 +1024,7 @@ def walk_regular_files(walk_root, rel_base, skip_qa_root=False, skip_config_json
                 if rel_low == ".specify/.worktrees" or rel_low.startswith(".specify/.worktrees/"):
                     continue
                 stack.append(full)
-            elif ent.is_file(follow_symlinks=False):
+            elif is_file:
                 if skip_config_json:
                     if name_low == "config.json" or name_low.endswith(".pyc"):
                         continue
@@ -936,12 +1095,28 @@ for gi, gp_raw in enumerate(global_inputs):
         lines.append(f"GLOBAL|{gi}|MISSING")
         continue
     gp_full = os.path.abspath(gp_raw)
-    if os.path.isfile(gp_full) and not is_reparse_or_link(gp_full):
+    try:
+        gst = os.lstat(gp_full)
+    except (FileNotFoundError, NotADirectoryError):
+        lines.append(f"GLOBAL|{gi}|MISSING")
+        continue
+    except OSError as exc:
+        if _is_access_or_lock_err(exc):
+            if os.path.basename(gp_full).lower() == "config.json":
+                lines.append(f"GLOBAL|{gi}|SKIP_CONFIG_JSON")
+            else:
+                lines.append(f"GLOBAL|{gi}|FILE|UNREADABLE")
+        else:
+            lines.append(f"GLOBAL|{gi}|MISSING")
+        continue
+    if stat.S_ISLNK(gst.st_mode) or (getattr(gst, "st_file_attributes", 0) & 0x400):
+        lines.append(f"GLOBAL|{gi}|MISSING")
+    elif stat.S_ISREG(gst.st_mode):
         if os.path.basename(gp_full).lower() == "config.json":
             lines.append(f"GLOBAL|{gi}|SKIP_CONFIG_JSON")
         else:
             lines.append(f"GLOBAL|{gi}|FILE|{sha256_file(gp_full)}")
-    elif os.path.isdir(gp_full) and not is_reparse_or_link(gp_full):
+    elif stat.S_ISDIR(gst.st_mode):
         gfiles = walk_regular_files(gp_full, gp_full, skip_qa_root=False, skip_config_json=True)
         if not gfiles:
             lines.append(f"GLOBAL|{gi}|EMPTY")
@@ -998,12 +1173,39 @@ const isLinkOrMissing = (full) => {
 };
 
 const sha256File = (full) => {
+  let st;
   try {
-    const st = fs.lstatSync(full);
-    if (st.isSymbolicLink() || !st.isFile()) return "MISSING";
-    return crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex").toUpperCase();
-  } catch {
+    st = fs.lstatSync(full);
+  } catch (err) {
+    if (err && (err.code === "EACCES" || err.code === "EPERM" || err.code === "EBUSY")) return "UNREADABLE";
     return "MISSING";
+  }
+  if (st.isSymbolicLink() || !st.isFile()) return "MISSING";
+  let fd = null;
+  try {
+    fd = fs.openSync(full, "r");
+    const hash = crypto.createHash("sha256");
+    const buf = Buffer.allocUnsafe(65536);
+    while (true) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+    }
+    return hash.digest("hex").toUpperCase();
+  } catch (err) {
+    if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return "MISSING";
+    try {
+      const st2 = fs.lstatSync(full);
+      if (st2.isSymbolicLink() || !st2.isFile()) return "MISSING";
+      return "UNREADABLE";
+    } catch (err2) {
+      if (err2 && (err2.code === "EACCES" || err2.code === "EPERM" || err2.code === "EBUSY")) return "UNREADABLE";
+      return "MISSING";
+    }
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
   }
 };
 
@@ -1139,12 +1341,23 @@ for (let gi = 0; gi < globalInputs.length; gi++) {
   }
   const gpFull = path.resolve(gpRaw);
   let st = null;
+  let stErr = null;
   try {
     st = fs.lstatSync(gpFull);
-  } catch {
-    st = null;
+  } catch (err) {
+    stErr = err;
   }
-  if (!st || st.isSymbolicLink()) {
+  if (!st) {
+    if (stErr && (stErr.code === "EACCES" || stErr.code === "EPERM" || stErr.code === "EBUSY")) {
+      if (path.basename(gpFull).toLowerCase() === "config.json") {
+        lines.push(`GLOBAL|${gi}|SKIP_CONFIG_JSON`);
+      } else {
+        lines.push(`GLOBAL|${gi}|FILE|UNREADABLE`);
+      }
+    } else {
+      lines.push(`GLOBAL|${gi}|MISSING`);
+    }
+  } else if (st.isSymbolicLink()) {
     lines.push(`GLOBAL|${gi}|MISSING`);
   } else if (st.isFile()) {
     if (path.basename(gpFull).toLowerCase() === "config.json") {
@@ -1187,6 +1400,21 @@ JS
   if [ "$(git -C "$repo_root" rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
     is_git=1
     base_dir="$(git -C "$repo_root" rev-parse --show-toplevel)"
+  fi
+
+  local has_ci_find=0
+  if (cd "$base_dir" && find . -prune -iname '*' -ipath '*' >/dev/null 2>&1); then
+    has_ci_find=1
+  fi
+  local -a _find_sdd_expr _find_ng_expr _find_gl_expr
+  if [ "$has_ci_find" -eq 1 ]; then
+    _find_sdd_expr=( '(' -type l -o -ipath './.specify/.worktrees' -o -iname '.git' -o -iname '__pycache__' -o -iname '.pytest_cache' -o -iname '.mypy_cache' -o -iname '.ruff_cache' -o -iname 'node_modules' -o -iname '.venv' -o -iname 'venv' ')' -prune -o -type f -print0 )
+    _find_ng_expr=( '(' -type l -o -ipath './qa_sessions' -o -ipath './.specify/.worktrees' -o -iname '.git' -o -iname '__pycache__' -o -iname '.pytest_cache' -o -iname '.mypy_cache' -o -iname '.ruff_cache' -o -iname 'node_modules' -o -iname '.venv' -o -iname 'venv' ')' -prune -o -type f -print0 )
+    _find_gl_expr=( '(' -type l -o -ipath './.specify/.worktrees' -o -iname '.git' -o -iname '__pycache__' -o -iname '.pytest_cache' -o -iname '.mypy_cache' -o -iname '.ruff_cache' -o -iname 'node_modules' -o -iname '.venv' -o -iname 'venv' ')' -prune -o -type f -print0 )
+  else
+    _find_sdd_expr=( '(' -type l -o -path './.specify/.worktrees' -o -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' ')' -prune -o -type f -print0 )
+    _find_ng_expr=( '(' -type l -o -path './qa_sessions' -o -path './.specify/.worktrees' -o -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' ')' -prune -o -type f -print0 )
+    _find_gl_expr=( '(' -type l -o -path './.specify/.worktrees' -o -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' ')' -prune -o -type f -print0 )
   fi
 
   local tab=$'\t'
@@ -1232,7 +1460,7 @@ JS
         while IFS= read -r -d '' p_item; do
           p_norm="$(_qa_norm_rel_posix "$p_item")"
           if ! _qa_is_excluded_posix "$p_norm"; then printf '%s\n' "$p_norm" >> "$cand_f"; fi
-        done < <(cd "$base_dir" && find "./${sdd_dir}" \( -type l -o -path './.specify/.worktrees' -o -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' \) -prune -o -type f -print0 2>/dev/null || true)
+        done < <(cd "$base_dir" && find "./${sdd_dir}" "${_find_sdd_expr[@]}" 2>/dev/null || true)
       fi
     done
 
@@ -1245,7 +1473,7 @@ JS
     while IFS= read -r -d '' p_item; do
       p_norm="$(_qa_norm_rel_posix "$p_item")"
       if ! _qa_is_excluded_posix "$p_norm"; then printf '%s\n' "$p_norm" >> "$cand_f"; fi
-    done < <(cd "$base_dir" && find . \( -type l -o -path './qa_sessions' -o -path './.specify/.worktrees' -o -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' \) -prune -o -type f -print0 2>/dev/null || true)
+    done < <(cd "$base_dir" && find . "${_find_ng_expr[@]}" 2>/dev/null || true)
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
       printf 'FILE|%s|%s\n' "$rel" "$(_qa_sha256_file_posix "${base_dir}/${rel}")" >> "$lines_f"
@@ -1256,7 +1484,7 @@ JS
   for gp in "$@"; do
     gp_m=""
     [ -n "$gp" ] && gp_m="$(_qa_host_posix_path "$gp")"
-    if [ -z "$gp_m" ] || [ -L "$gp_m" ] || [ ! -e "$gp_m" ]; then
+    if [ -z "$gp_m" ] || [ -L "$gp_m" ] || [ -p "$gp_m" ] || [ -S "$gp_m" ] || [ -b "$gp_m" ] || [ -c "$gp_m" ]; then
       printf 'GLOBAL|%d|MISSING\n' "$gi" >> "$lines_f"
     elif [ -f "$gp_m" ]; then
       local b_low
@@ -1266,7 +1494,7 @@ JS
       else
         printf 'GLOBAL|%d|FILE|%s\n' "$gi" "$(_qa_sha256_file_posix "$gp_m")" >> "$lines_f"
       fi
-    elif [ -d "$gp_m" ]; then
+    elif [ -d "$gp_m" ] && ! _qa_posix_is_not_a_dir "$gp_m"; then
       local g_cand="${tmp_seal}/g_${gi}.txt"
       : > "$g_cand"
       while IFS= read -r -d '' p_item; do
@@ -1290,7 +1518,7 @@ JS
           config.json|*.pyc) continue ;;
         esac
         printf '%s\n' "$g_rel" >> "$g_cand"
-      done < <(cd "$gp_m" && find . \( -type l -o -path './.specify/.worktrees' -o -name '.git' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'node_modules' -o -name '.venv' -o -name 'venv' \) -prune -o -type f -print0 2>/dev/null || true)
+      done < <(cd "$gp_m" && find . "${_find_gl_expr[@]}" 2>/dev/null || true)
       if [ ! -s "$g_cand" ]; then
         printf 'GLOBAL|%d|EMPTY\n' "$gi" >> "$lines_f"
       else
@@ -1298,6 +1526,14 @@ JS
           [ -n "$g_rel" ] || continue
           printf 'GLOBAL|%d|%s|%s\n' "$gi" "$g_rel" "$(_qa_sha256_file_posix "${gp_m}/${g_rel}")" >> "$lines_f"
         done < <(LC_ALL=C sort -u "$g_cand")
+      fi
+    elif _qa_posix_open_err_is_unreadable "$gp_m"; then
+      local b_low
+      b_low="$(basename "$gp_m" | tr '[:upper:]' '[:lower:]')"
+      if [ "$b_low" = "config.json" ]; then
+        printf 'GLOBAL|%d|SKIP_CONFIG_JSON\n' "$gi" >> "$lines_f"
+      else
+        printf 'GLOBAL|%d|FILE|UNREADABLE\n' "$gi" >> "$lines_f"
       fi
     else
       printf 'GLOBAL|%d|MISSING\n' "$gi" >> "$lines_f"
@@ -1533,12 +1769,12 @@ function Protect-QaSecrets {
     param([AllowEmptyString()][string]$Text)
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $s = $Text
-    $s = [regex]::Replace($s, '(?i)\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@', '$1[REDACTED]@')
-    $s = [regex]::Replace($s, '\b(?:sk|pk|rk)_live_[A-Za-z0-9_]+\b', '[REDACTED]')
-    $s = [regex]::Replace($s, '\bAKIA[0-9A-Z]{16}\b', '[REDACTED]')
-    $s = [regex]::Replace($s, '\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b', '[REDACTED]')
-    $s = [regex]::Replace($s, '\bxox[baprs]-[A-Za-z0-9-]{10,}\b', '[REDACTED]')
-    $s = [regex]::Replace($s, '(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}', '$1[REDACTED]')
+    $s = [regex]::Replace($s, '(?i)(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@', '$1[REDACTED]@')
+    $s = [regex]::Replace($s, '(?<![A-Za-z0-9_])(?:sk|pk|rk)_live_[A-Za-z0-9_]+(?![A-Za-z0-9_])', '[REDACTED]')
+    $s = [regex]::Replace($s, '(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])', '[REDACTED]')
+    $s = [regex]::Replace($s, '(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})(?![A-Za-z0-9_])', '[REDACTED]')
+    $s = [regex]::Replace($s, '(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])', '[REDACTED]')
+    $s = [regex]::Replace($s, '(?i)(?<![A-Za-z0-9_])(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}', '$1[REDACTED]')
     $s = [regex]::Replace($s, '(?im)^([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)[A-Z0-9_]*\s*=\s*)\S+', '$1[REDACTED]')
     return $s
 }
@@ -1780,8 +2016,8 @@ function Test-QaGate0Firewall {
         }
     }
 
-    $liveKeyPat = '(?:(?:sk|pk|rk)_live_[A-Za-z0-9_]+|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,})'
-    $dbUriPat = '(?i)\b(?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver)://(?:[^/\s@]+@)?(\[[^\]]+\]|[^:/\s\?\#]+)'
+    $liveKeyPat = '(?<![A-Za-z0-9_])(?:(?:sk|pk|rk)_live_[A-Za-z0-9_]+|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})(?![A-Za-z0-9_])'
+    $dbUriPat = '(?i)(?<![A-Za-z0-9_])(?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver)://(?:[^/\s@]+@)?(\[[^\]]+\]|[^:/\s\?\#]+)'
     $localHosts = @('localhost', '127.0.0.1', '::1', ':memory:')
     $skipEnvNames = @('.env.example', '.env.sample', '.env.template', '.env.dist')
 
@@ -1859,39 +2095,53 @@ qa_redact_secrets() {
     PYTHONDONTWRITEBYTECODE=1 "$rt" - "$text" <<'PY'
 import re, sys
 s = sys.argv[1]
-s = re.sub(r"(?i)\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@", r"\1[REDACTED]@", s)
-s = re.sub(r"\b(?:sk|pk|rk)_live_[A-Za-z0-9_]+\b", "[REDACTED]", s)
-s = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED]", s)
-s = re.sub(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b", "[REDACTED]", s)
-s = re.sub(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "[REDACTED]", s)
-s = re.sub(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1[REDACTED]", s)
+s = re.sub(r"(?i)(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@", r"\1[REDACTED]@", s)
+s = re.sub(r"(?<![A-Za-z0-9_])(?:sk|pk|rk)_live_[A-Za-z0-9_]+(?![A-Za-z0-9_])", "[REDACTED]", s)
+s = re.sub(r"(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])", "[REDACTED]", s)
+s = re.sub(r"(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})(?![A-Za-z0-9_])", "[REDACTED]", s)
+s = re.sub(r"(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])", "[REDACTED]", s)
+s = re.sub(r"(?i)(?<![A-Za-z0-9_])(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1[REDACTED]", s)
 s = re.sub(r"(?im)^([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)[A-Z0-9_]*\s*=\s*)\S+", r"\1[REDACTED]", s)
-sys.stdout.write(s)
+sys.stdout.buffer.write(s.encode("utf-8"))
 PY
     return $?
   fi
   if [ "$rt" = "node" ]; then
     node - "$text" <<'JS'
 let s = process.argv[2] || "";
-s = s.replace(/\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@");
-s = s.replace(/\b(?:sk|pk|rk)_live_[A-Za-z0-9_]+\b/g, "[REDACTED]");
-s = s.replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]");
-s = s.replace(/\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b/g, "[REDACTED]");
-s = s.replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED]");
-s = s.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED]");
+s = s.replace(/(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@");
+s = s.replace(/(?<![A-Za-z0-9_])(?:sk|pk|rk)_live_[A-Za-z0-9_]+(?![A-Za-z0-9_])/g, "[REDACTED]");
+s = s.replace(/(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])/g, "[REDACTED]");
+s = s.replace(/(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})(?![A-Za-z0-9_])/g, "[REDACTED]");
+s = s.replace(/(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])/g, "[REDACTED]");
+s = s.replace(/(?<![A-Za-z0-9_])(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED]");
 s = s.replace(/^([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)[A-Z0-9_]*\s*=\s*)\S+/gim, "$1[REDACTED]");
 process.stdout.write(s);
 JS
     return $?
   fi
-  printf '%s' "$text" | sed -E \
-    -e 's#(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1[REDACTED]@#g' \
-    -e 's/(sk|pk|rk)_live_[A-Za-z0-9_]+/[REDACTED]/g' \
-    -e 's/AKIA[0-9A-Z]{16}/[REDACTED]/g' \
-    -e 's/(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})/[REDACTED]/g' \
-    -e 's/xox[baprs]-[A-Za-z0-9-]{10,}/[REDACTED]/g' \
-    -e 's/([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1[REDACTED]/g' \
-    -e 's/^([A-Za-z0-9_]*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]_[Kk][Ee][Yy])[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/'
+  [ -n "$text" ] || return 0
+  local _red_out
+  _red_out="$(
+    printf '%s\n' "$text" | LC_ALL=C sed -E \
+      -e 's#(^|[^A-Za-z0-9_])(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1\2[REDACTED]@#g' \
+      -e 's/(^|[^A-Za-z0-9_])(sk|pk|rk)_live_[A-Za-z0-9_]+($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+      -e 's/(^|[^A-Za-z0-9_])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+      -e 's/(^|[^A-Za-z0-9_])(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+      -e 's/(^|[^A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+      -e 's/(^|[^A-Za-z0-9_])([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1\2[REDACTED]/g' \
+      -e 's/^([A-Za-z0-9_]*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]_[Kk][Ee][Yy])[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/' | \
+    LC_ALL=C sed -E \
+      -e 's#(^|[^A-Za-z0-9_])(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1\2[REDACTED]@#g' \
+      -e 's/(^|[^A-Za-z0-9_])(sk|pk|rk)_live_[A-Za-z0-9_]+($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+      -e 's/(^|[^A-Za-z0-9_])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+      -e 's/(^|[^A-Za-z0-9_])(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+      -e 's/(^|[^A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+      -e 's/(^|[^A-Za-z0-9_])([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1\2[REDACTED]/g' \
+      -e 's/^([A-Za-z0-9_]*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]_[Kk][Ee][Yy])[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/'
+    printf 'x'
+  )"
+  printf '%s' "${_red_out%$'\nx'}"
 }
 
 qa_check_url_safety() {
@@ -2150,7 +2400,7 @@ qa_gate0_firewall() {
 
   if [ "$rt" = "python3" ] || [ "$rt" = "python" ]; then
     PYTHONDONTWRITEBYTECODE=1 "$rt" - "$root_arg" "$url" <<'PY'
-import ipaddress, json, os, re, sys, urllib.parse
+import ipaddress, json, os, re, sys
 
 root_full = os.path.abspath(sys.argv[1])
 raw_url = sys.argv[2].strip() if len(sys.argv) > 2 else ""
@@ -2158,12 +2408,12 @@ raw_url = sys.argv[2].strip() if len(sys.argv) > 2 else ""
 def redact(s):
     if not s:
         return ""
-    s = re.sub(r"(?i)\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@", r"\1[REDACTED]@", s)
-    s = re.sub(r"\b(?:sk|pk|rk)_live_[A-Za-z0-9_]+\b", "[REDACTED]", s)
-    s = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED]", s)
-    s = re.sub(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b", "[REDACTED]", s)
-    s = re.sub(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "[REDACTED]", s)
-    s = re.sub(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1[REDACTED]", s)
+    s = re.sub(r"(?i)(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@", r"\1[REDACTED]@", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])(?:sk|pk|rk)_live_[A-Za-z0-9_]+(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?i)(?<![A-Za-z0-9_])(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1[REDACTED]", s)
     s = re.sub(r"(?im)^([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)[A-Z0-9_]*\s*=\s*)\S+", r"\1[REDACTED]", s)
     return s
 
@@ -2178,8 +2428,8 @@ DENY_RULES = [
     ("pip_user_install", re.compile(r"(?i)\bpip3?\s+install\s+(?:[^\r\n]*\s)?--user\b")),
     ("gemini_config_json", re.compile(r"(?i)\.gemini[/\\]config[/\\]config\.json\b")),
 ]
-LIVE_KEY_RE = re.compile(r"(?:(?:sk|pk|rk)_live_[A-Za-z0-9_]+|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,})")
-DB_URI_RE = re.compile(r"(?i)\b(?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver)://(?:[^/\s@]+@)?(\[[^\]]+\]|[^:/\s\?#]+)")
+LIVE_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])(?:(?:sk|pk|rk)_live_[A-Za-z0-9_]+|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})(?![A-Za-z0-9_])")
+DB_URI_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver)://(?:[^/\s@]+@)?(\[[^\]]+\]|[^:/\s\?#]+)")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ":memory:"}
 SKIP_ENVS = {".env.example", ".env.sample", ".env.template", ".env.dist"}
 BLOCKED_HOSTS = {"metadata.google.internal", "metadata.goog", "metadata", "instance-data"}
@@ -2404,12 +2654,12 @@ const rawUrl = (process.argv[3] || "").trim();
 const redact = (s) => {
   if (!s) return "";
   return s
-    .replace(/\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@")
-    .replace(/\b(?:sk|pk|rk)_live_[A-Za-z0-9_]+\b/g, "[REDACTED]")
-    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]")
-    .replace(/\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b/g, "[REDACTED]")
-    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED]")
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@")
+    .replace(/(?<![A-Za-z0-9_])(?:sk|pk|rk)_live_[A-Za-z0-9_]+(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED]")
     .replace(/^([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)[A-Z0-9_]*\s*=\s*)\S+/gim, "$1[REDACTED]");
 };
 
@@ -2424,8 +2674,8 @@ const DENY_RULES = [
   ["pip_user_install", /\bpip3?\s+install\s+(?:[^\r\n]*\s)?--user\b/i],
   ["gemini_config_json", /\.gemini[/\\]config[/\\]config\.json\b/i],
 ];
-const LIVE_KEY_RE = /(?:(?:sk|pk|rk)_live_[A-Za-z0-9_]+|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,})/;
-const DB_URI_RE = /\b(?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver):\/\/(?:[^/\s@]+@)?(\[[^\]]+\]|[^:/\s\?#]+)/i;
+const LIVE_KEY_RE = /(?<![A-Za-z0-9_])(?:(?:sk|pk|rk)_live_[A-Za-z0-9_]+|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})(?![A-Za-z0-9_])/;
+const DB_URI_RE = /(?<![A-Za-z0-9_])(?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver):\/\/(?:[^/\s@]+@)?(\[[^\]]+\]|[^:/\s\?#]+)/i;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", ":memory:"]);
 const SKIP_ENVS = new Set([".env.example", ".env.sample", ".env.template", ".env.dist"]);
 const BLOCKED_HOSTS = new Set(["metadata.google.internal", "metadata.goog", "metadata", "instance-data"]);
@@ -2694,13 +2944,13 @@ JS
       case "$v" in
         \"*\"|\'*\') v="${v#?}"; v="${v%?}" ;;
       esac
-      if printf '%s\n' "$v" | grep -Eq '((sk|pk|rk)_live_[A-Za-z0-9_]+|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})'; then
+      if printf '%s\n' "$v" | LC_ALL=C grep -Eq '(^|[^A-Za-z0-9_])((sk|pk|rk)_live_[A-Za-z0-9_]+|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})($|[^A-Za-z0-9_])'; then
         blocked=1; remote_blocked="true"
         [ -n "$findings_json" ] && findings_json="${findings_json},"
         findings_json="${findings_json}{\"rule\":\"live_credential_detected\",\"severity\":\"CRITICAL\",\"state\":\"BLOCKED\",\"source\":$(_qa_json_escape "$b_low"),\"detail\":$(_qa_json_escape "Live credential pattern in ${k}=[REDACTED]")}"
       fi
       v_low="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
-      host_part="$(printf '%s\n' "$v_low" | sed -nE 's#.*(postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver)://([^/@[:space:]]+@)?(\[[^]]+\]|[^:/[:space:]?#]+).*#\3#p' | tr -d '[]')"
+      host_part="$(printf '%s\n' "$v_low" | LC_ALL=C sed -nE 's#(^|.*[^A-Za-z0-9_])(postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver)://([^/@[:space:]]+@)?(\[[^]]+\]|[^:/[:space:]?#]+).*#\4#p' | tr -d '[]')"
       if [ -n "$host_part" ] && [ "$host_part" != "localhost" ] && [ "$host_part" != "127.0.0.1" ] && [ "$host_part" != "::1" ] && [ "$host_part" != ":memory:" ]; then
         blocked=1; remote_blocked="true"
         [ -n "$findings_json" ] && findings_json="${findings_json},"
@@ -2928,8 +3178,22 @@ function Write-QaContextDigest {
         (($tagList[0..39] -join ', ') + " ... (+$($tagList.Count - 40) more)")
     }
     $manifestBlock = if ($manifestRows.Count -gt 0) { ($manifestRows.ToArray() -join "`n") } else { '- none detected' }
-    $gateBlock = if ([string]::IsNullOrWhiteSpace($GateSummary)) { 'Not supplied.' } else { $GateSummary.Replace("`r`n", "`n").Replace("`r", "`n").Trim() }
-    if ($gateBlock.Length -gt 3000) { $gateBlock = $gateBlock.Substring(0, 3000) + "`n... [gate_summary_truncated]" }
+    $gateNorm = if ([string]::IsNullOrEmpty($GateSummary)) { '' } else { $GateSummary.TrimStart([char]0xFEFF).Replace("`r`n", "`n").Replace("`r", "`n").Trim() }
+    if ([string]::IsNullOrWhiteSpace($gateNorm)) {
+        $gateBlock = 'Not supplied.'
+    } else {
+        $gateRedacted = Protect-QaSecrets $gateNorm
+        $gateBytes = $utf8NoBom.GetBytes($gateRedacted)
+        if ($gateBytes.Length -gt 3000) {
+            $gCut = 3000
+            while ($gCut -gt 0 -and (($gateBytes[$gCut] -band 0xC0) -eq 0x80)) {
+                $gCut--
+            }
+            $gateBlock = $utf8NoBom.GetString($gateBytes, 0, $gCut) + "`n... [gate_summary_truncated]"
+        } else {
+            $gateBlock = $gateRedacted
+        }
+    }
     $baseLabel = if ([string]::IsNullOrWhiteSpace($resolvedBase)) { 'none' } else { $resolvedBase }
 
     $sb = New-Object System.Text.StringBuilder
@@ -3169,12 +3433,12 @@ gate_summary = open(gate_file, "r", encoding="utf-8", errors="replace").read() i
 def redact(s):
     if not s:
         return ""
-    s = re.sub(r"(?i)\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@", r"\1[REDACTED]@", s)
-    s = re.sub(r"\b(?:sk|pk|rk)_live_[A-Za-z0-9_]+\b", "[REDACTED]", s)
-    s = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED]", s)
-    s = re.sub(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b", "[REDACTED]", s)
-    s = re.sub(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "[REDACTED]", s)
-    s = re.sub(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1[REDACTED]", s)
+    s = re.sub(r"(?i)(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?)://)([^/\s:@]+):([^/\s@]+)@", r"\1[REDACTED]@", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])(?:sk|pk|rk)_live_[A-Za-z0-9_]+(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])", "[REDACTED]", s)
+    s = re.sub(r"(?i)(?<![A-Za-z0-9_])(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1[REDACTED]", s)
     s = re.sub(r"(?im)^([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)[A-Z0-9_]*\s*=\s*)\S+", r"\1[REDACTED]", s)
     return s
 
@@ -3259,9 +3523,19 @@ if os.path.isfile(ver_p):
 
 tag_summary = "none" if not tags else (", ".join(tags) if len(tags) <= 40 else ", ".join(tags[:40]) + f" ... (+{len(tags) - 40} more)")
 manifest_block = "\n".join(manifest_rows) if manifest_rows else "- none detected"
-gate_block = gate_summary.replace("\r\n", "\n").replace("\r", "\n").strip() or "Not supplied."
-if len(gate_block) > 3000:
-    gate_block = gate_block[:3000] + "\n... [gate_summary_truncated]"
+gate_norm = gate_summary.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+if not gate_norm:
+    gate_block = "Not supplied."
+else:
+    gate_redacted = redact(gate_norm)
+    gate_bytes = gate_redacted.encode("utf-8")
+    if len(gate_bytes) > 3000:
+        g_cut = 3000
+        while g_cut > 0 and (gate_bytes[g_cut] & 0xC0) == 0x80:
+            g_cut -= 1
+        gate_block = gate_bytes[:g_cut].decode("utf-8") + "\n... [gate_summary_truncated]"
+    else:
+        gate_block = gate_redacted
 base_label = resolved_base or "none"
 
 parts = [
@@ -3343,12 +3617,12 @@ const gateSummary = gateFile && fs.existsSync(gateFile) ? fs.readFileSync(gateFi
 const redact = (s) => {
   if (!s) return "";
   return s
-    .replace(/\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@")
-    .replace(/\b(?:sk|pk|rk)_live_[A-Za-z0-9_]+\b/g, "[REDACTED]")
-    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]")
-    .replace(/\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b/g, "[REDACTED]")
-    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED]")
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps|mssql|sqlserver|https?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@")
+    .replace(/(?<![A-Za-z0-9_])(?:sk|pk|rk)_live_[A-Za-z0-9_]+(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])/g, "[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_])(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED]")
     .replace(/^([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)[A-Z0-9_]*\s*=\s*)\S+/gim, "$1[REDACTED]");
 };
 
@@ -3434,8 +3708,19 @@ if (fs.existsSync(verP) && fs.statSync(verP).isFile()) {
 
 const tagSummary = tags.length === 0 ? "none" : (tags.length <= 40 ? tags.join(", ") : `${tags.slice(0, 40).join(", ")} ... (+${tags.length - 40} more)`);
 const manifestBlock = manifestRows.length > 0 ? manifestRows.join("\n") : "- none detected";
-let gateBlock = gateSummary.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim() || "Not supplied.";
-if (gateBlock.length > 3000) gateBlock = gateBlock.slice(0, 3000) + "\n... [gate_summary_truncated]";
+const gateNorm = gateSummary.replace(/^\uFEFF+/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+let gateBlock = "Not supplied.";
+if (gateNorm) {
+  const gateRedacted = redact(gateNorm);
+  const gateBuf = Buffer.from(gateRedacted, "utf8");
+  if (gateBuf.length > 3000) {
+    let gCut = 3000;
+    while (gCut > 0 && (gateBuf[gCut] & 0xc0) === 0x80) gCut--;
+    gateBlock = gateBuf.subarray(0, gCut).toString("utf8") + "\n... [gate_summary_truncated]";
+  } else {
+    gateBlock = gateRedacted;
+  }
+}
 const baseLabel = resolvedBase || "none";
 
 const parts = [
@@ -3594,23 +3879,57 @@ JS
     printf -- '- Local Tags: %s\n' "$tag_summary"
     printf '%s\n\n' "$manifest_block"
     printf '## Gate 0 & Gate 1 Summary\n'
+    local gate_norm_f="${w_norm}/.qa-gate-norm-$$.tmp"
+    local gate_red_f="${w_norm}/.qa-gate-red-$$.tmp"
     if [ -s "$gate_file" ]; then
-      local g_sz
-      g_sz="$(wc -c < "$gate_file" | tr -d '[:space:]')"
+      sed $'s/\r$//' < "$gate_file" | tr '\r' '\n' | LC_ALL=C awk -v b="$bom" '
+        { buf = (NR == 1 ? $0 : buf "\n" $0) }
+        END {
+          while (index(buf, b) == 1) buf = substr(buf, 4)
+          sub(/^[[:space:]]+/, "", buf)
+          sub(/[[:space:]]+$/, "", buf)
+          if (buf != "") printf "%s\n", buf
+        }
+      ' > "$gate_norm_f"
+    else
+      : > "$gate_norm_f"
+    fi
+    if [ -s "$gate_norm_f" ]; then
+      LC_ALL=C sed -E \
+        -e 's#(^|[^A-Za-z0-9_])(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1\2[REDACTED]@#g' \
+        -e 's/(^|[^A-Za-z0-9_])(sk|pk|rk)_live_[A-Za-z0-9_]+($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+        -e 's/(^|[^A-Za-z0-9_])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+        -e 's/(^|[^A-Za-z0-9_])(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+        -e 's/(^|[^A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+        -e 's/(^|[^A-Za-z0-9_])([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1\2[REDACTED]/g' \
+        -e 's/^([A-Za-z0-9_]*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]_[Kk][Ee][Yy])[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/' \
+        < "$gate_norm_f" | LC_ALL=C sed -E \
+        -e 's#(^|[^A-Za-z0-9_])(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1\2[REDACTED]@#g' \
+        -e 's/(^|[^A-Za-z0-9_])(sk|pk|rk)_live_[A-Za-z0-9_]+($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+        -e 's/(^|[^A-Za-z0-9_])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+        -e 's/(^|[^A-Za-z0-9_])(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+        -e 's/(^|[^A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+        -e 's/(^|[^A-Za-z0-9_])([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1\2[REDACTED]/g' \
+        -e 's/^([A-Za-z0-9_]*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]_[Kk][Ee][Yy])[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/' \
+        > "$gate_red_f"
+      local g_raw_sz g_sz
+      g_raw_sz="$(wc -c < "$gate_red_f" | tr -d '[:space:]')"
+      g_sz=$((g_raw_sz > 0 ? g_raw_sz - 1 : 0))
       if [ "$g_sz" -gt 3000 ]; then
         local g_cut=3000 g_hex g_bk
-        g_hex="$(dd if="$gate_file" bs=1 skip=2996 count=5 2>/dev/null | od -An -tx1 | tr -s '[:space:]' ' ')"
+        g_hex="$(dd if="$gate_red_f" bs=1 skip=2996 count=5 2>/dev/null | od -An -tx1 | tr -s '[:space:]' ' ')"
         g_bk="$(LC_ALL=C awk -v h="$g_hex" 'BEGIN { n=split(h,b," "); c=0; for(i=1;i<=n;i++) if(b[i]!="") B[++c]=b[i]; hx="0123456789abcdef"; bk=0; idx=c; while(idx>=1 && bk<4) { v=(index(hx,substr(tolower(B[idx]),1,1))-1)*16+(index(hx,substr(tolower(B[idx]),2,1))-1); if(v>=128 && v<192){bk++;idx--} else break } print bk }' </dev/null)"
         g_cut=$((g_cut - g_bk))
-        head -c "$g_cut" "$gate_file"
+        head -c "$g_cut" "$gate_red_f"
         printf '\n... [gate_summary_truncated]\n'
       else
-        cat "$gate_file"
+        head -c "$g_sz" "$gate_red_f"
         printf '\n'
       fi
     else
       printf 'Not supplied.\n'
     fi
+    rm -f "$gate_norm_f" "$gate_red_f"
     printf '\n## Working Tree & Diff Summary\n'
     printf -- '- Test Assertion Delta: %s\n' "$assert_delta"
     printf '### Working Tree Status\n%s\n' "$status_txt"
@@ -3626,15 +3945,23 @@ JS
   } > "$tmp_unred"
   rm -f "$gate_file"
 
-  sed -E \
-    -e 's#(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1[REDACTED]@#g' \
-    -e 's/(sk|pk|rk)_live_[A-Za-z0-9_]+/[REDACTED]/g' \
-    -e 's/AKIA[0-9A-Z]{16}/[REDACTED]/g' \
-    -e 's/(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})/[REDACTED]/g' \
-    -e 's/xox[baprs]-[A-Za-z0-9-]{10,}/[REDACTED]/g' \
-    -e 's/([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1[REDACTED]/g' \
+  LC_ALL=C sed -E \
+    -e 's#(^|[^A-Za-z0-9_])(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1\2[REDACTED]@#g' \
+    -e 's/(^|[^A-Za-z0-9_])(sk|pk|rk)_live_[A-Za-z0-9_]+($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+    -e 's/(^|[^A-Za-z0-9_])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+    -e 's/(^|[^A-Za-z0-9_])(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+    -e 's/(^|[^A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+    -e 's/(^|[^A-Za-z0-9_])([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1\2[REDACTED]/g' \
     -e 's/^([A-Za-z0-9_]*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]_[Kk][Ee][Yy])[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/' \
-    < "$tmp_unred" | tr -d '\r' | LC_ALL=C awk -v b="$bom" 'NR==1{while(index($0,b)==1)$0=substr($0,4)}{print}' > "$tmp_raw"
+    < "$tmp_unred" | LC_ALL=C sed -E \
+    -e 's#(^|[^A-Za-z0-9_])(([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss][Ss]?|[Aa][Mm][Qq][Pp][Ss]?|[Mm][Ss][Ss][Qq][Ll]|[Ss][Qq][Ll][Ss][Ee][Rr][Vv][Ee][Rr]|[Hh][Tt][Tt][Pp][Ss]?)://)[^/@[:space:]:]+:[^/@[:space:]]+@#\1\2[REDACTED]@#g' \
+    -e 's/(^|[^A-Za-z0-9_])(sk|pk|rk)_live_[A-Za-z0-9_]+($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+    -e 's/(^|[^A-Za-z0-9_])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+    -e 's/(^|[^A-Za-z0-9_])(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})($|[^A-Za-z0-9_])/\1[REDACTED]\3/g' \
+    -e 's/(^|[^A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}($|[^A-Za-z0-9_])/\1[REDACTED]\2/g' \
+    -e 's/(^|[^A-Za-z0-9_])([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/=-]{12,}/\1\2[REDACTED]/g' \
+    -e 's/^([A-Za-z0-9_]*([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]_[Kk][Ee][Yy])[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/' \
+    | tr -d '\r' | LC_ALL=C awk -v b="$bom" 'NR==1{while(index($0,b)==1)$0=substr($0,4)}{print}' > "$tmp_raw"
   rm -f "$tmp_unred"
 
   local raw_size is_trunc="false" marker_json="null"
@@ -3824,6 +4151,7 @@ Every repository is fingerprinted into 1 or more composable `DomainProfileRule.p
 2. **Hard Read-Only Isolation Preserved**: `qa-reviewer` and `qa-supervisor` MUST retain `EnableWriteTools=false` on Google Antigravity (`reviewer_write_tools_enabled: false`), reading verified Git `HEAD`, tags, manifests, status, and diff stats directly from `CONTEXT_DIGEST_PATH` without requiring shell write tools.
 3. **Model Inheritance (`Model="inherit"`)**: All subagents MUST keep `Model="inherit"` unless explicitly overridden by the user; silent auto-downgrade to `flash_lite` is **STRICTLY FORBIDDEN**.
 4. **Windowed Read-Budget Guard (`<= 250` lines/call, `> 40,000 B` raw-read ban)**: Every specialist role MUST read `CONTEXT_DIGEST_PATH` first (when provided), cap every `read_file` call on source, test, diff, or log files to `<= 250` lines (`StartLine`/`EndLine`), and NEVER perform unwindowed full-file raw `read_file` reads on files/logs/diffs exceeding `40,000` bytes (`qa-challenger` summarizes large probe logs via short scripts inside `WORKLOAD_SURFACE`). If any subagent still hits host limits, fall back cleanly to `single-agent-fallback` without fabricating unverified findings.
+5. **Incremental Write-and-Execute Batching (`qa-challenger`)**: `qa-challenger` MUST write probes in small incremental batches, execute each batch immediately, and record verified trace output before staging the next batch — ending a turn with staged-but-unexecuted probe scripts is **STRICTLY FORBIDDEN**.
 
 ### 5.2 Windows WSL & Microsoft Store Stub Guards
 
@@ -3860,7 +4188,7 @@ STRICT RULES:
 2. NEVER access ~/.gemini/config/config.json or print raw secret values (always redact to [REDACTED]).
 3. READ-BUDGET & MODEL GUARD: Read CONTEXT_DIGEST_PATH first. Cap every read_file call to <= 250 lines (StartLine/EndLine); NEVER perform unwindowed full-file raw read_file reads on any file, diff, test suite, or log > 40,000 bytes (summarize large probe logs via short scripts inside WORKLOAD_SURFACE). Preserve Model="inherit" (no silent flash_lite downgrade).
 4. TEST-INTEGRITY AUDIT: Scan test files (and diff hunks) for silenced checks (.skip/xit/pytest.mark.skip/t.Skip/@Disabled), weakened assertions, removed tests, and over-mocked paths.
-5. BLACK-BOX PROBES: Aim probes directly at uncovered, weakly tested, or high-risk paths for ACTIVE_DOMAINS (contract-conditional rules ONLY when declared by target repo). Respect URL_POLICY strictly.
+5. BLACK-BOX PROBES: Aim probes directly at uncovered, weakly tested, or high-risk paths for ACTIVE_DOMAINS (contract-conditional rules ONLY when declared by target repo). Write probes in small incremental batches, execute each batch immediately, and record verified trace output before staging the next batch — NEVER exit a turn with staged-but-unexecuted probe scripts. Respect URL_POLICY strictly.
 6. 1-RETRY FLAKE TRIAGE: Retry any unexpected dynamic failure ONCE under identical inputs -> 2/2 fail = DETERMINISTIC_FAIL; 1/2 fail = FLAKY_FAIL (NEVER retry until green or hide flakes as PASS).
 7. PRECISION GATE & HONEST 4-STATE: Every CRITICAL/HIGH finding MUST cite (finding_id, severity, check_state, repro_classification, trigger, observed_trace, expected_contract). Missing optional tools = SKIP (never PASS).
 8. Reap any spawned ephemeral test server process tree before returning.
@@ -3967,9 +4295,9 @@ Every persisted Tier 2 report (`qa_sessions/<YYYY-MM-DD>_<HHMMSS>_<slug>.md` and
 schema_version: "1.0"
 qa_mode: "team"
 scope: "feature"
-target_ref: "specs/004-v170-speckit-qa"
+target_ref: "specs/001-example-feature"
 actual_head_sha: "0123456789abcdef0123456789abcdef01234567"
-feature_directory: "specs/004-v170-speckit-qa"
+feature_directory: "specs/001-example-feature"
 domains:
   - "cli-library-script"
   - "ai-skill-plugin-mcp"

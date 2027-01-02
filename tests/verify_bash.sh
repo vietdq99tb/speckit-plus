@@ -1455,7 +1455,7 @@ run_autoloop_bash_suite() {
     local st_gr="${base}/st_graph.json"
     local st_gr_json
     st_gr_json="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5 --graph)"
-    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_gr_json" | tr -d '\r')" "1.7.1|true" "${label}(R2): --graph sets version=1.7.1 and graph_enabled=true"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_gr_json" | tr -d '\r')" "1.7.2|true" "${label}(R2): --graph sets version=1.7.2 and graph_enabled=true"
     assert_eq "$(autoloop_step_state "$st_gr" "tasks_appended" '["T001"]' '[]' '["T002"]' "fp1" "fp2" '["missing|HIGH|FR-1|k1"]')" "continue" "${label}(R2): step continues with graph_enabled"
     local st_gr_res
     st_gr_res="$(autoloop_init_state "$st_gr" "specs/001" "specs/001/tasks.md" "team" 5)"
@@ -1463,7 +1463,7 @@ run_autoloop_bash_suite() {
     local st_nogr="${base}/st_nograph.json"
     local st_nogr_json
     st_nogr_json="$(autoloop_init_state "$st_nogr" "specs/001" "specs/001/tasks.md" "single" 5)"
-    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_nogr_json" | tr -d '\r')" "1.7.1|false" "${label}(R2): default sets version=1.7.1 and graph_enabled=false"
+    assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(o["version"]+"|"+str(o["graph_enabled"]).lower())' "$st_nogr_json" | tr -d '\r')" "1.7.2|false" "${label}(R2): default sets version=1.7.2 and graph_enabled=false"
 
     # Git exclusions + impact_report_sha256 + code_tasks_sha256 + GRAPHIFY_OUT guard
     mkdir -p "${git_d}/graphify-out" "${git_d}/custom_graph" "${git_d}/.specify/discussions"
@@ -2028,10 +2028,10 @@ run_bom_suite() {
   ws_out="$(autoloop_workspace_status "specs/001/tasks.md" "${base}")"
   assert_eq "$("$PY_EXE" -c 'import json,sys; o=json.loads(sys.argv[1]); print(str(o["max_phase_num"])+"|"+",".join(o["open_task_ids"]))' "$ws_out" | tr -d '\r')" "1|T001" "${label}: autoloop_workspace_status strips UTF-8 BOM on line 1"
 
-  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.7.1 without BOM
-  printf '\xef\xbb\xbf{"version":"1.7.1","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
+  # Write UTF-8 BOM autoloop state (with required_confirmations=1), then step it -> must parse and emit version 1.7.2 without BOM
+  printf '\xef\xbb\xbf{"version":"1.7.2","feature_dir":"specs/001","tasks_file":"specs/001/tasks.md","impl_mode":"single","max_iterations":3,"required_confirmations":1,"consecutive_clean_audits":0,"confirmed_code_fingerprint":null,"current_iteration":1,"status":"running","halt_reason":null,"updated_at":"2026-12-18T00:00:00Z","history":[]}\n' > "${auto_st}"
   assert_eq "$(autoloop_step_state "$auto_st" "converged" '["T001"]' '[]' '[]' "fp1" "fp2" '[]')" "converged" "${label}: autoloop_step_state reads BOM state JSON"
-  assert_eq "$("$PY_EXE" -c 'import json,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); print(str(bom).lower()+"|"+json.loads(b.decode("utf-8"))["version"])' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.7.1" "${label}: autoloop_step_state rewrites BOM-free version 1.7.1"
+  assert_eq "$("$PY_EXE" -c 'import json,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); print(str(bom).lower()+"|"+json.loads(b.decode("utf-8"))["version"])' "$(host_path "$auto_st")" | tr -d '\r')" "false|1.7.2" "${label}: autoloop_step_state rewrites BOM-free version 1.7.2"
 
   # Write UTF-8 BOM teamwork state, then run resolve_verified_resume in Non-Git repo + AUD-002/015 omitted fields test
   (
@@ -2131,7 +2131,7 @@ printf '\xef\xbb\xbf# Existing Rules Python\n' > "${BOM_DIR}/ws_py/AGENTS.md"
   chmod +x "${NO_NODE_BIN}/node"
   PATH="${NO_NODE_BIN}:${CLEAN_NO_NODE_PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_py" >/dev/null
 )
-assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); print("|".join(str(x).lower() for x in (bom,"# Existing Rules Python" in t,"v1.7.1" in t)))' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.7.1 bridge"
+assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); print("|".join(str(x).lower() for x in (bom,"# Existing Rules Python" in t,"v1.7.2" in t)))' "$(host_path "${BOM_DIR}/ws_py/AGENTS.md")" | tr -d '\r')" "false|true|true" "install.sh (Python forced, no node) strips UTF-8 BOM from existing AGENTS.md and writes v1.7.2 bridge"
 
 # AUD-025: Node-only fallback replaces duplicate managed blocks (/g flag) AND strips BOM + CRLF
 if [ "$HAS_NODE" -eq 1 ]; then
@@ -2145,7 +2145,7 @@ if [ "$HAS_NODE" -eq 1 ]; then
     chmod +x "${NO_PY_BIN}/python3" "${NO_PY_BIN}/python"
     PATH="${NO_PY_BIN}:${PATH}" "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BOM_DIR}/ws_node" >/dev/null
   )
-  assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); cr=b"\r" in b; print("|".join(str(x).lower() for x in (bom,cr,"# Existing Rules Node" in t,"v1.7.1" in t,"STALE_BLOCK_1" in t,"STALE_BLOCK_2" in t)))' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|false|true|true|false|false" "AUD-025: install.sh (Node forced) strips BOM/CRLF and replaces ALL duplicate managed blocks"
+  assert_eq "$("$PY_EXE" -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); bom=b.startswith(b"\xef\xbb\xbf"); t=b.decode("utf-8"); cr=b"\r" in b; print("|".join(str(x).lower() for x in (bom,cr,"# Existing Rules Node" in t,"v1.7.2" in t,"STALE_BLOCK_1" in t,"STALE_BLOCK_2" in t)))' "$(host_path "${BOM_DIR}/ws_node/AGENTS.md")" | tr -d '\r')" "false|false|true|true|false|false" "AUD-025: install.sh (Node forced) strips BOM/CRLF and replaces ALL duplicate managed blocks"
 else
   echo "[INFO] node not on PATH; skipping install.sh Node.js fallback sub-suite."
 fi
@@ -2271,26 +2271,26 @@ mkdir -p "${GI_BOM_REPO}"
 BRACKET_SH="${TMP_BASE}/bracket_targets[v1.6]"
 mkdir -p "${BRACKET_SH}/ws[v1.6]"
 "${REPO_ROOT}/install.sh" --addon-only --target agy --config-root "${BRACKET_SH}/cfg_agy[v1.6]" >/dev/null
-grep -q '"version": "1.7.1"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.7.2"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/plugin.json"
 [ -f "${BRACKET_SH}/cfg_agy[v1.6]/plugins/speckit-bridge/assets/logo.svg" ]
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_agy[v1.6]" "AUD-001(install.sh agy)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${BRACKET_SH}/cfg_codex[v1.6]" >/dev/null
-grep -q 'v1.7.1' "${BRACKET_SH}/cfg_codex[v1.6]/AGENTS.md"
+grep -q 'v1.7.2' "${BRACKET_SH}/cfg_codex[v1.6]/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_codex[v1.6]" "AUD-001(install.sh codex)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target claude --config-root "${BRACKET_SH}/cfg_claude[v1.6]" >/dev/null
-grep -q 'v1.7.1' "${BRACKET_SH}/cfg_claude[v1.6]/rules/speckit-bridge.md"
+grep -q 'v1.7.2' "${BRACKET_SH}/cfg_claude[v1.6]/rules/speckit-bridge.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_claude[v1.6]" "AUD-001(install.sh claude)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target cursor --config-root "${BRACKET_SH}/cfg_cursor[v1.6]" >/dev/null
 grep -q 'alwaysApply: true' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
-grep -q 'v1.7.1' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
+grep -q 'v1.7.2' "${BRACKET_SH}/cfg_cursor[v1.6]/rules/speckit-bridge.mdc"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/cfg_cursor[v1.6]" "AUD-001(install.sh cursor)"
 
 "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${BRACKET_SH}/ws[v1.6]" >/dev/null
-grep -q 'v1.7.1' "${BRACKET_SH}/ws[v1.6]/AGENTS.md"
+grep -q 'v1.7.2' "${BRACKET_SH}/ws[v1.6]/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${BRACKET_SH}/ws[v1.6]" "AUD-001(install.sh workspace)"
 
 # AUD-014: Reject empty/whitespace --workspace-path and warn when --config-root is passed with --target workspace
@@ -2533,7 +2533,7 @@ assert_eq "$skill_count_full" "14" "install.sh default installs all 14 skills"
 [ -f "${INST_FULL}/skills/speckit-qa/references/qa-protocol.md" ]
 [ ! -e "${INST_FULL}/plugins/speckit-graph" ]
 [ ! -e "${INST_FULL}/skills/speckit-graph" ]
-grep -q '"version": "1.7.1"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.7.2"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${INST_FULL}/plugins/speckit-bridge/plugin.json"
 [ -f "${INST_FULL}/plugins/speckit-bridge/assets/logo.svg" ]
 assert_dir_utf8_no_bom_lf "${INST_FULL}" "AUD-001(install.sh antigravity full)"
@@ -2554,7 +2554,7 @@ assert_eq "$(cat "${INST_ADDON}/skills/speckit-specify/SKILL.md")" "CORE_PRESERV
 assert_eq "$(find "${INST_ADDON}/skills" -mindepth 1 -maxdepth 1 -type d -name 'speckit-*' | wc -l | tr -d ' ')" "6" "install.sh --addon-only keeps 1 core + 5 Plus skills"
 [ ! -e "${INST_ADDON}/plugins/speckit-graph" ]
 [ ! -e "${INST_ADDON}/skills/speckit-graph" ]
-grep -q '"version": "1.7.1"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
+grep -q '"version": "1.7.2"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 grep -q '"logo": "assets/logo.svg"' "${INST_ADDON}/plugins/speckit-bridge/plugin.json"
 [ -f "${INST_ADDON}/plugins/speckit-bridge/assets/logo.svg" ]
 
@@ -3977,23 +3977,23 @@ for ro_pass in first_install reinstall_over_ro_dest; do
   done
   [ -f "${RO_OUT}/antigravity/plugins/speckit-bridge/rules/AGENTS.md" ]
   assert_eq "$(find "${RO_OUT}/antigravity" -type f | wc -l | tr -d ' ')" "28" "install.sh antigravity full --with-graphify (${ro_pass}) installs 28 files"
-  grep -q '"version": "1.7.1"' "${RO_OUT}/antigravity/plugins/speckit-bridge/plugin.json"
-  grep -q '"version": "1.7.1"' "${RO_OUT}/antigravity/plugins/speckit-graph/plugin.json"
+  grep -q '"version": "1.7.2"' "${RO_OUT}/antigravity/plugins/speckit-bridge/plugin.json"
+  grep -q '"version": "1.7.2"' "${RO_OUT}/antigravity/plugins/speckit-graph/plugin.json"
   [ -f "${RO_OUT}/claude/rules/speckit-bridge.md" ]
   assert_eq "$(find "${RO_OUT}/claude" -type f | wc -l | tr -d ' ')" "23" "install.sh claude full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.1' "${RO_OUT}/claude/rules/speckit-bridge.md"
+  grep -q 'v1.7.2' "${RO_OUT}/claude/rules/speckit-bridge.md"
   [ -f "${RO_OUT}/claude/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/cursor/rules/speckit-bridge.mdc" ]
   assert_eq "$(find "${RO_OUT}/cursor" -type f | wc -l | tr -d ' ')" "23" "install.sh cursor full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.1' "${RO_OUT}/cursor/rules/speckit-bridge.mdc"
+  grep -q 'v1.7.2' "${RO_OUT}/cursor/rules/speckit-bridge.mdc"
   [ -f "${RO_OUT}/cursor/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/codex/AGENTS.md" ]
   assert_eq "$(find "${RO_OUT}/codex" -type f | wc -l | tr -d ' ')" "23" "install.sh codex full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.1' "${RO_OUT}/codex/AGENTS.md"
+  grep -q 'v1.7.2' "${RO_OUT}/codex/AGENTS.md"
   [ -f "${RO_OUT}/codex/skills/speckit-graph/SKILL.md" ]
   [ -f "${RO_OUT}/workspace/AGENTS.md" ]
   assert_eq "$(find "${RO_OUT}/workspace" -type f | wc -l | tr -d ' ')" "23" "install.sh workspace full --with-graphify (${ro_pass}) installs 23 files"
-  grep -q 'v1.7.1' "${RO_OUT}/workspace/AGENTS.md"
+  grep -q 'v1.7.2' "${RO_OUT}/workspace/AGENTS.md"
   [ -f "${RO_OUT}/workspace/.agents/skills/speckit-graph/SKILL.md" ]
 done
 chmod -R u+w "${RO_SRC}" "${RO_OUT}"
@@ -4009,7 +4009,7 @@ chmod 0555 "${FRESH_0555_WS}"
 [ -f "${FRESH_0555_WS}/.agents/skills/speckit-qa/SKILL.md" ]
 [ -f "${FRESH_0555_WS}/.agents/skills/speckit-graph/SKILL.md" ]
 [ -f "${FRESH_0555_WS}/AGENTS.md" ]
-grep -q 'v1.7.1' "${FRESH_0555_WS}/AGENTS.md"
+grep -q 'v1.7.2' "${FRESH_0555_WS}/AGENTS.md"
 assert_dir_utf8_no_bom_lf "${FRESH_0555_WS}" "NEW-167-009(fresh 0555 workspace)"
 while IFS= read -r -d '' wf; do
   [ -w "$wf" ] || { echo "ASSERT FAILED: NEW-167-009(fresh 0555 workspace): non-writable file ${wf}" >&2; exit 1; }
@@ -4098,8 +4098,8 @@ assert app["outcome"] == "preview_ready" and app["net_new_count"] >= 1
 PY
   "${REPO_ROOT}/install.sh" --addon-only --target codex --config-root "${NN_DIR}/codex" >/dev/null
   "${REPO_ROOT}/install.sh" --addon-only --target workspace --workspace-path "${NN_DIR}/workspace" >/dev/null
-  grep -q 'v1.7.1' "${NN_DIR}/codex/AGENTS.md"
-  grep -q 'v1.7.1' "${NN_DIR}/workspace/AGENTS.md"
+  grep -q 'v1.7.2' "${NN_DIR}/codex/AGENTS.md"
+  grep -q 'v1.7.2' "${NN_DIR}/workspace/AGENTS.md"
 )
 assert_dir_utf8_no_bom_lf "${NN_DIR}/codex" "NEW-167-009(no-node codex)"
 assert_dir_utf8_no_bom_lf "${NN_DIR}/workspace" "NEW-167-009(no-node workspace)"
@@ -4174,7 +4174,7 @@ assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw, f"NEW-168-001({
 txt = raw.decode("utf-8", errors="strict")
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:START -->") == 1, f"NEW-168-001({tag}): START count != 1"
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:END -->") == 1, f"NEW-168-001({tag}): END count != 1"
-assert "# User Header 168" in txt and "# User Footer 168" in txt and "v1.7.1" in txt, f"NEW-168-001({tag}): user text or v1.7.1 missing"
+assert "# User Header 168" in txt and "# User Footer 168" in txt and "v1.7.2" in txt, f"NEW-168-001({tag}): user text or v1.7.2 missing"
 assert "OLD_1" not in txt and "OLD_2" not in txt, f"NEW-168-001({tag}): stale blocks leaked"
 if sys.platform == "win32":
     attrs = ctypes.windll.kernel32.GetFileAttributesW(str(p))
@@ -4349,7 +4349,7 @@ assert b"\r" not in raw, f"NEW-169-INFO-01({tag}): CR bytes remained"
 txt = raw.decode("utf-8", errors="strict")
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:START -->") == 1, f"NEW-169-INFO-01({tag}): START count != 1"
 assert txt.count("<!-- SPECKIT-PLUS-BRIDGE:END -->") == 1, f"NEW-169-INFO-01({tag}): END count != 1"
-assert "# Header" in txt and "# Footer" in txt and "v1.7.1" in txt, f"NEW-169-INFO-01({tag}): header/footer or v1.7.1 missing"
+assert "# Header" in txt and "# Footer" in txt and "v1.7.2" in txt, f"NEW-169-INFO-01({tag}): header/footer or v1.7.2 missing"
 assert "OLD1" not in txt and "OLD2" not in txt, f"NEW-169-INFO-01({tag}): stale blocks leaked"
 if sys.platform == "win32":
     attrs = ctypes.windll.kernel32.GetFileAttributesW(str(p))
@@ -5639,8 +5639,622 @@ ref_sm = sm_digests["python"]
 for rt_k, b_val in sm_digests.items():
     assert b_val == ref_sm, f"v1.7.1(T017): sm digest mismatch between python and {rt_k}:\nPY={ref_sm.decode('utf-8')!r}\n{rt_k}={b_val.decode('utf-8')!r}"
 PY
+# 8) v1.7.2 QA-001, QA-002, QA-004, QA-005 Symmetrical Hardening Regression Tests (Python, Node, Pure-POSIX)
+echo "[Bash] Testing v1.7.2 QA-001/002/004/005 (3-state hashing & streaming, fault-tolerant walks, redact-before-truncate UTF-8 GateSummary, ASCII secret boundaries)..."
+QA_V172_BASE="${TMP_BASE}/qa_v172_hardening"
+mkdir -p "${QA_V172_BASE}/files" "${QA_V172_BASE}/walk_ng/sub_ok" "${QA_V172_BASE}/walk_ng/restricted_dir" "${QA_V172_BASE}/dir_git" "${QA_V172_BASE}/dig_repo" "${QA_V172_BASE}/dig_wl" "${QA_V172_BASE}/sym_target"
+printf 'v172 readable baseline\n' > "${QA_V172_BASE}/files/read.txt"
+printf 'v172 locked payload\n' > "${QA_V172_BASE}/files/locked.txt"
+printf 'v172 ext target\n' > "${QA_V172_BASE}/sym_target/t.txt"
+mkdir -p "${QA_V172_BASE}/files/subdir"
+printf 'inside dir\n' > "${QA_V172_BASE}/files/subdir/x.txt"
+printf 'ok walk file\n' > "${QA_V172_BASE}/walk_ng/sub_ok/a.txt"
+printf 'walk lock file\n' > "${QA_V172_BASE}/walk_ng/locked_walk.txt"
+printf 'hidden in restricted dir\n' > "${QA_V172_BASE}/walk_ng/restricted_dir/secret.txt"
+printf 'digest repo file\n' > "${QA_V172_BASE}/dig_repo/app.txt"
+(
+  cd "${QA_V172_BASE}/dir_git"
+  git init -q && git config user.name "QA172" && git config user.email "qa172@example.com"
+  printf 'tracked entry\n' > entry.txt
+  printf 'anchor\n' > anchor.txt
+  git add entry.txt anchor.txt && git commit -qm "init"
+)
+(
+  cd "${QA_V172_BASE}/dig_repo"
+  git init -q && git config user.name "QA172" && git config user.email "qa172@example.com"
+  printf '{"name":"demo","version":"1.7.2"}\n' > plugin.json
+  git add plugin.json app.txt && git commit -qm "init"
+)
+_qa172_fsym="${QA_V172_BASE}/files/fsym_link"
+_qa172_has_fsym=0
+case "$(uname -s 2>/dev/null || echo POSIX)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if MSYS=winsymlinks:nativestrict ln -s "${QA_V172_BASE}/sym_target/t.txt" "$_qa172_fsym" 2>/dev/null && [ -L "$_qa172_fsym" ]; then
+      _qa172_has_fsym=1
+    elif cmd.exe //c mklink //J "$(cygpath -w "$_qa172_fsym")" "$(cygpath -w "${QA_V172_BASE}/sym_target")" >/dev/null 2>&1 </dev/null && [ -e "$_qa172_fsym" ]; then
+      _qa172_has_fsym=1
+    fi
+    ;;
+  *)
+    ln -s "${QA_V172_BASE}/sym_target/t.txt" "$_qa172_fsym" && _qa172_has_fsym=1
+    ;;
+esac
+_qa172_me_win=""
+if [ "$IS_WIN_PY" -eq 1 ]; then
+  _qa172_me_win="$(cmd.exe //c 'echo %USERDOMAIN%\%USERNAME%' </dev/null 2>/dev/null | tr -d '\r')"
+fi
+_qa172_bash_bin="$(command -v bash)"
+if [ "$IS_WIN_PY" -eq 1 ]; then
+  _qa172_bash_bin="$(host_path "$_qa172_bash_bin")"
+fi
+MSYS2_ARG_CONV_EXCL='*' "$PY_EXE" - \
+  "$(host_path "${QA_V172_BASE}")" \
+  "${QA_V172_BASE}" \
+  "${QA_HELPERS_SH}" \
+  "${QA_NO_NODE_PATH}" \
+  "${QA_NO_PY_PATH}" \
+  "${QA_POSIX_PATH}" \
+  "${HAS_NODE}" \
+  "${IS_WIN_PY}" \
+  "${_qa172_has_fsym}" \
+  "${_qa172_me_win}" \
+  "${_qa172_bash_bin}" <<'PY'
+import ctypes, hashlib, json, os, pathlib, re, shutil, subprocess, sys
 
-echo "[Bash] Testing v1.7.1 repo-wide .gitattributes, UTF-8 no-BOM LF, zero static secrets, locked 9 core SHA-256 hashes, v1.5.1 parity, 15-skill caps, and /speckit-qa + Bridge Rule 5 contracts..."
+base_h, base_p, qa_help, no_node_path, no_py_path, posix_path, has_node_s, is_win_s, has_fsym_s, me_win, bash_bin = sys.argv[1:12]
+has_node = has_node_s == "1"
+is_win = is_win_s == "1"
+has_fsym = has_fsym_s == "1"
+runtimes = [("python", no_node_path)] + ([("node", no_py_path)] if has_node else []) + [("posix", posix_path)]
+
+def run_bash(script, rt_name, rt_path, *args):
+    env = os.environ.copy()
+    env["QA_SEAL_RUNTIME"] = rt_name
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    p = subprocess.run(
+        [bash_bin, "-c", 'export PATH="$1"; shift; ' + script, "_", rt_path, qa_help, *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=60,
+    )
+    return p.returncode, p.stdout, p.stderr
+
+def open_win_handle(win_path, share_mode):
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
+    h = k32.CreateFileW(win_path, 0xC0000000, share_mode, None, 3, 0x80, None)
+    if h in (None, 0, -1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+        raise RuntimeError(f"CreateFileW(share={share_mode:#x}) failed for {win_path}: err={ctypes.get_last_error()}")
+    return k32, h
+
+def lock_exclusive_win(win_path):
+    return open_win_handle(win_path, 0)
+
+def is_readable_posix_locked(path_h):
+    try:
+        with open(path_h, "rb") as fh:
+            fh.read(1)
+        return True
+    except OSError:
+        return False
+
+# --- QA-001: 3-state hashing & >64KB streaming ---
+large_h = os.path.join(base_h, "files", "large.bin")
+large_p = f"{base_p}/files/large.bin"
+large_data = (b"0123456789ABCDEF" * 4375) + b"TAIL_V172!"
+assert len(large_data) > 65536
+pathlib.Path(large_h).write_bytes(large_data)
+large_exp = hashlib.sha256(large_data).hexdigest().upper()
+
+read_p = f"{base_p}/files/read.txt"
+read_exp = hashlib.sha256(pathlib.Path(os.path.join(base_h, "files", "read.txt")).read_bytes()).hexdigest().upper()
+missing_p = f"{base_p}/files/does_not_exist.txt"
+subdir_p = f"{base_p}/files/subdir"
+fsym_p = f"{base_p}/files/fsym_link"
+locked_h = os.path.join(base_h, "files", "locked.txt")
+locked_p = f"{base_p}/files/locked.txt"
+
+# Verify _qa_sha256_file_posix directly on readable, >64KB, nonexistent, directory, symlink
+for lbl, fpath, exp in (
+    ("readable", read_p, read_exp),
+    ("large64k", large_p, large_exp),
+    ("missing", missing_p, "MISSING"),
+    ("dir", subdir_p, "MISSING"),
+):
+    rc, out, err = run_bash('source "$1"; _qa_sha256_file_posix "$2"', "posix", posix_path, fpath)
+    out_s = out.decode("utf-8").replace("\r", "")
+    assert rc == 0 and err == b"" and out_s == exp, f"v1.7.2(QA-001/posix/{lbl}): rc={rc} out={out_s!r} exp={exp!r} err={err!r}"
+if has_fsym:
+    rc, out, err = run_bash('source "$1"; _qa_sha256_file_posix "$2"', "posix", posix_path, fsym_p)
+    assert rc == 0 and err == b"" and out == b"MISSING", f"v1.7.2(QA-001/posix/symlink): rc={rc} out={out!r} err={err!r}"
+
+# Cross-runtime seal check on >64KB file, missing, and symlink via GlobalConfigPaths
+g_args_base = [large_p, missing_p]
+if has_fsym:
+    g_args_base.append(fsym_p)
+seals_base = {}
+for rt, rp in runtimes:
+    rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "${@:3}"', rt, rp, f"{base_p}/dig_repo", *g_args_base)
+    s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-001/seal_base/{rt}): rc={rc} out={s!r} err={err!r}"
+    seals_base[rt] = s
+assert len(set(seals_base.values())) == 1, f"v1.7.2(QA-001): base seal mismatch {seals_base}"
+
+# Symlink must equal missing slot identically across all runtimes
+if has_fsym:
+    g_args_miss = [large_p, missing_p, f"{base_p}/files/missing_slot2"]
+    for rt, rp in runtimes:
+        rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "${@:3}"', rt, rp, f"{base_p}/dig_repo", *g_args_miss)
+        s = out.decode("utf-8").replace("\r", "").strip()
+        assert rc == 0 and err == b"" and s == seals_base[rt], f"v1.7.2(QA-001/symlink_eq_missing/{rt}): {s} != {seals_base[rt]}"
+
+# Tracked entry replaced by directory must yield MISSING identically to deleted entry across all 3 runtimes
+dir_git_h = os.path.join(base_h, "dir_git")
+dir_git_p = f"{base_p}/dir_git"
+entry_h = os.path.join(dir_git_h, "entry.txt")
+os.remove(entry_h)
+seal_del = {}
+for rt, rp in runtimes:
+    rc, out, err = run_bash('source "$1"; qa_sut_seal "$2"', rt, rp, dir_git_p)
+    s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-001/git_del/{rt}): rc={rc} out={s!r} err={err!r}"
+    seal_del[rt] = s
+assert len(set(seal_del.values())) == 1, f"v1.7.2(QA-001/git_del): mismatch {seal_del}"
+os.mkdir(entry_h)
+for rt, rp in runtimes:
+    rc, out, err = run_bash('source "$1"; qa_sut_seal "$2"', rt, rp, dir_git_p)
+    s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"" and s == seal_del[rt], f"v1.7.2(QA-001/git_dir_eq_missing/{rt}): {s} != {seal_del[rt]}"
+os.rmdir(entry_h)
+
+# Lock -> unlock -> delete transition check on all runtimes (Windows CreateFileW; POSIX chmod 000 if non-root)
+locked_ok = False
+k32 = None
+handle = None
+orig_mode = None
+try:
+    if is_win:
+        k32, handle = lock_exclusive_win(locked_h)
+        locked_ok = True
+    else:
+        orig_mode = os.stat(locked_h).st_mode
+        os.chmod(locked_h, 0)
+        if not is_readable_posix_locked(locked_h):
+            locked_ok = True
+    if locked_ok:
+        rc, out, err = run_bash('source "$1"; _qa_sha256_file_posix "$2"', "posix", posix_path, locked_p)
+        assert rc == 0 and err == b"" and out == b"UNREADABLE", f"v1.7.2(QA-001/posix/locked): rc={rc} out={out!r} err={err!r}"
+        seal_locked = {}
+        for rt, rp in runtimes:
+            rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, f"{base_p}/dig_repo", locked_p)
+            s = out.decode("utf-8").replace("\r", "").strip()
+            assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-001/seal_locked/{rt}): rc={rc} out={s!r} err={err!r}"
+            seal_locked[rt] = s
+        assert len(set(seal_locked.values())) == 1, f"v1.7.2(QA-001/seal_locked): mismatch {seal_locked}"
+    else:
+        print("  [INFO] Skipping locked-file transition (privileged root can still read chmod 000)")
+finally:
+    if handle is not None:
+        k32.CloseHandle(ctypes.c_void_p(handle))
+        handle = None
+    if orig_mode is not None and os.path.exists(locked_h):
+        os.chmod(locked_h, orig_mode)
+
+# Unlocked state
+seal_unlocked = {}
+for rt, rp in runtimes:
+    rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, f"{base_p}/dig_repo", locked_p)
+    s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-001/seal_unlocked/{rt}): rc={rc} out={s!r} err={err!r}"
+    seal_unlocked[rt] = s
+assert len(set(seal_unlocked.values())) == 1, f"v1.7.2(QA-001/seal_unlocked): mismatch {seal_unlocked}"
+
+# Deleted state
+os.remove(locked_h)
+seal_removed = {}
+for rt, rp in runtimes:
+    rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, f"{base_p}/dig_repo", locked_p)
+    s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-001/seal_removed/{rt}): rc={rc} out={s!r} err={err!r}"
+    seal_removed[rt] = s
+assert len(set(seal_removed.values())) == 1, f"v1.7.2(QA-001/seal_removed): mismatch {seal_removed}"
+assert seal_unlocked["python"] != seal_removed["python"], "v1.7.2(QA-001): unlock->delete seal did not change"
+if locked_ok:
+    assert seal_locked["python"] != seal_unlocked["python"], "v1.7.2(QA-001): lock->unlock seal did not change"
+    assert seal_locked["python"] != seal_removed["python"], "v1.7.2(QA-001): lock->delete seal did not change"
+
+# Contract § 1.2 Row 3: Windows ReadWrite | Delete shared handle must hash identically to unlocked readable file
+if is_win:
+    read_h = os.path.join(base_h, "files", "read.txt")
+    seal_read_unlocked = {}
+    for rt, rp in runtimes:
+        rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, f"{base_p}/dig_repo", read_p)
+        s = out.decode("utf-8").replace("\r", "").strip()
+        assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-001/shared_unlocked/{rt}): rc={rc} out={s!r} err={err!r}"
+        seal_read_unlocked[rt] = s
+    assert len(set(seal_read_unlocked.values())) == 1, f"v1.7.2(QA-001/shared_unlocked): mismatch {seal_read_unlocked}"
+    k32_s, h_shared = open_win_handle(read_h, 0x07)
+    try:
+        rc, out, err = run_bash('source "$1"; _qa_sha256_file_posix "$2"', "posix", posix_path, read_p)
+        out_s = out.decode("utf-8").replace("\r", "")
+        assert rc == 0 and err == b"" and out_s == read_exp, f"v1.7.2(QA-001/posix/shared_rw_del): rc={rc} out={out_s!r} exp={read_exp!r} err={err!r}"
+        seal_read_shared = {}
+        for rt, rp in runtimes:
+            rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, f"{base_p}/dig_repo", read_p)
+            s = out.decode("utf-8").replace("\r", "").strip()
+            assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-001/shared_rw_del/{rt}): rc={rc} out={s!r} err={err!r}"
+            assert s == seal_read_unlocked[rt], f"v1.7.2(QA-001/shared_rw_del/{rt}): {s} != unlocked {seal_read_unlocked[rt]}"
+            seal_read_shared[rt] = s
+        assert len(set(seal_read_shared.values())) == 1, f"v1.7.2(QA-001/shared_rw_del): mismatch {seal_read_shared}"
+    finally:
+        k32_s.CloseHandle(ctypes.c_void_p(h_shared))
+
+# --- QA-002: fault-tolerant NONGIT walk with locked file + unreadable subdirectory ---
+walk_ng_p = f"{base_p}/walk_ng"
+walk_lock_h = os.path.join(base_h, "walk_ng", "locked_walk.txt")
+rdir_h = os.path.join(base_h, "walk_ng", "restricted_dir")
+k32_w = None
+h_walk = None
+icacls_applied = False
+rdir_orig_mode = None
+try:
+    if is_win:
+        k32_w, h_walk = lock_exclusive_win(walk_lock_h)
+        if me_win:
+            ic_env = os.environ.copy()
+            ic_env["MSYS2_ARG_CONV_EXCL"] = "*"
+            p_ic = subprocess.run(["icacls", rdir_h, "/deny", f"{me_win}:(OI)(CI)(R,RX)"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ic_env)
+            icacls_applied = (p_ic.returncode == 0)
+    else:
+        rdir_orig_mode = os.stat(rdir_h).st_mode
+        os.chmod(rdir_h, 0)
+        os.chmod(walk_lock_h, 0)
+    walk_seals = {}
+    for rt, rp in runtimes:
+        rc, out, err = run_bash('source "$1"; qa_sut_seal "$2"', rt, rp, walk_ng_p)
+        s = out.decode("utf-8").replace("\r", "").strip()
+        assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-002/{rt}): rc={rc} out={s!r} err={err!r}"
+        walk_seals[rt] = s
+    assert len(set(walk_seals.values())) == 1, f"v1.7.2(QA-002): fault-tolerant walk seal mismatch {walk_seals}"
+    if is_win:
+        assert icacls_applied, "v1.7.2(QA-002): expected icacls /deny to succeed on Windows host"
+finally:
+    if h_walk is not None:
+        k32_w.CloseHandle(ctypes.c_void_p(h_walk))
+        h_walk = None
+    if icacls_applied:
+        ic_env = os.environ.copy()
+        ic_env["MSYS2_ARG_CONV_EXCL"] = "*"
+        subprocess.run(["icacls", rdir_h, "/remove:d", me_win], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ic_env)
+    if rdir_orig_mode is not None and os.path.exists(rdir_h):
+        os.chmod(rdir_h, rdir_orig_mode)
+    if not is_win and os.path.exists(walk_lock_h):
+        os.chmod(walk_lock_h, 0o644)
+
+# --- Contract § 1.2 Row 7: Git .specify/specs + GlobalConfigPaths unreadable subdir walks ---
+dig_repo_h = os.path.join(base_h, "dig_repo")
+dig_repo_p = f"{base_p}/dig_repo"
+specs_root_h = os.path.join(dig_repo_h, "specs")
+specs_rsub_h = os.path.join(specs_root_h, "001", "restricted_sub")
+g_walk_h = os.path.join(base_h, "g_walk")
+g_walk_p = f"{base_p}/g_walk"
+g_rsub_h = os.path.join(g_walk_h, "restricted_g")
+os.makedirs(specs_rsub_h, exist_ok=True)
+pathlib.Path(os.path.join(specs_rsub_h, "hidden.txt")).write_bytes(b"hidden spec\n")
+os.makedirs(g_rsub_h, exist_ok=True)
+pathlib.Path(os.path.join(g_rsub_h, "hidden.txt")).write_bytes(b"hidden global\n")
+pathlib.Path(os.path.join(g_walk_h, "ok.txt")).write_bytes(b"global ok\n")
+row7_icacls = []
+row7_modes = []
+try:
+    if is_win:
+        assert me_win, "v1.7.2(QA-002/row7): expected non-empty Windows user identity"
+        ic_env = os.environ.copy()
+        ic_env["MSYS2_ARG_CONV_EXCL"] = "*"
+        for d_target in (specs_rsub_h, g_rsub_h):
+            p_ic = subprocess.run(
+                ["icacls", d_target, "/deny", f"{me_win}:(OI)(CI)(R,RX)"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ic_env,
+            )
+            assert p_ic.returncode == 0, f"v1.7.2(QA-002/row7): icacls /deny failed for {d_target}: {p_ic.stderr!r}"
+            row7_icacls.append(d_target)
+    else:
+        for d_target in (specs_rsub_h, g_rsub_h):
+            row7_modes.append((d_target, os.stat(d_target).st_mode))
+            os.chmod(d_target, 0)
+    row7_seals = {}
+    for rt, rp in runtimes:
+        rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, dig_repo_p, g_walk_p)
+        s = out.decode("utf-8").replace("\r", "").strip()
+        assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-002/row7/{rt}): rc={rc} out={s!r} err={err!r}"
+        row7_seals[rt] = s
+    assert len(set(row7_seals.values())) == 1, f"v1.7.2(QA-002/row7): Git specs + GlobalConfigPaths walk mismatch {row7_seals}"
+finally:
+    if row7_icacls:
+        ic_env = os.environ.copy()
+        ic_env["MSYS2_ARG_CONV_EXCL"] = "*"
+        for d_target in row7_icacls:
+            subprocess.run(
+                ["icacls", d_target, "/remove:d", me_win],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ic_env,
+            )
+    for d_target, m_orig in row7_modes:
+        if os.path.exists(d_target):
+            os.chmod(d_target, m_orig)
+    if os.path.exists(specs_root_h):
+        shutil.rmtree(specs_root_h)
+
+# --- F001: attribute-lookup access-denied parity (attr_deny_parent/inside.txt, config.json, no_such.txt) ---
+attr_deny_h = os.path.join(base_h, "attr_deny_parent")
+attr_deny_p = f"{base_p}/attr_deny_parent"
+unlocked_cfg_dir_h = os.path.join(base_h, "unlocked_cfg")
+unlocked_cfg_dir_p = f"{base_p}/unlocked_cfg"
+os.makedirs(attr_deny_h, exist_ok=True)
+os.makedirs(unlocked_cfg_dir_h, exist_ok=True)
+attr_inside_h = os.path.join(attr_deny_h, "inside.txt")
+attr_cfg_h = os.path.join(attr_deny_h, "config.json")
+attr_nosuch_h = os.path.join(attr_deny_h, "no_such.txt")
+unlocked_cfg_h = os.path.join(unlocked_cfg_dir_h, "config.json")
+attr_inside_p = f"{attr_deny_p}/inside.txt"
+attr_cfg_p = f"{attr_deny_p}/config.json"
+attr_nosuch_p = f"{attr_deny_p}/no_such.txt"
+unlocked_cfg_p = f"{unlocked_cfg_dir_p}/config.json"
+pathlib.Path(attr_inside_h).write_bytes(b"attr-deny-inside-v172\n")
+pathlib.Path(attr_cfg_h).write_bytes(b'{"secret":"attr-denied"}\n')
+pathlib.Path(unlocked_cfg_h).write_bytes(b'{"secret":"unlocked"}\n')
+f001_icacls_applied = False
+f001_orig_mode = None
+f001_active = False
+try:
+    if is_win:
+        assert me_win, "v1.7.2(F001): expected non-empty Windows user identity"
+        ic_env = os.environ.copy()
+        ic_env["MSYS2_ARG_CONV_EXCL"] = "*"
+        p_f1 = subprocess.run(
+            ["icacls", attr_deny_h, "/deny", f"{me_win}:(OI)(CI)(F)"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ic_env,
+        )
+        assert p_f1.returncode == 0, f"v1.7.2(F001): icacls /deny failed: {p_f1.stderr!r}"
+        f001_icacls_applied = True
+        f001_active = True
+    else:
+        f001_orig_mode = os.stat(attr_deny_h).st_mode
+        os.chmod(attr_deny_h, 0)
+        try:
+            os.lstat(attr_inside_h)
+            f001_active = False
+        except PermissionError:
+            f001_active = True
+    if f001_active:
+        rc, out, err = run_bash('source "$1"; _qa_sha256_file_posix "$2"', "posix", posix_path, attr_inside_p)
+        assert rc == 0 and err == b"" and out == b"UNREADABLE", f"v1.7.2(F001/posix/inside): rc={rc} out={out!r} err={err!r}"
+        if is_win:
+            rc, out, err = run_bash('source "$1"; _qa_sha256_file_posix "$2"', "posix", posix_path, attr_nosuch_p)
+            assert rc == 0 and err == b"" and out == b"MISSING", f"v1.7.2(F001/posix/no_such): rc={rc} out={out!r} err={err!r}"
+        f1_all = {}
+        f1_in = {}
+        f1_no = {}
+        f1_cfg_deny = {}
+        f1_cfg_ok = {}
+        for rt, rp in runtimes:
+            rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3" "$4" "$5"', rt, rp, dig_repo_p, attr_inside_p, attr_cfg_p, attr_nosuch_p)
+            s_all = out.decode("utf-8").replace("\r", "").strip()
+            assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s_all), f"v1.7.2(F001/all/{rt}): rc={rc} out={s_all!r} err={err!r}"
+            f1_all[rt] = s_all
+
+            rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, dig_repo_p, attr_inside_p)
+            s_in = out.decode("utf-8").replace("\r", "").strip()
+            assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s_in), f"v1.7.2(F001/in/{rt}): rc={rc} out={s_in!r} err={err!r}"
+            f1_in[rt] = s_in
+
+            rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, dig_repo_p, attr_nosuch_p)
+            s_no = out.decode("utf-8").replace("\r", "").strip()
+            assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s_no), f"v1.7.2(F001/no/{rt}): rc={rc} out={s_no!r} err={err!r}"
+            f1_no[rt] = s_no
+
+            rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, dig_repo_p, attr_cfg_p)
+            s_cd = out.decode("utf-8").replace("\r", "").strip()
+            assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s_cd), f"v1.7.2(F001/cfg_deny/{rt}): rc={rc} out={s_cd!r} err={err!r}"
+            f1_cfg_deny[rt] = s_cd
+
+            rc, out, err = run_bash('source "$1"; qa_sut_seal "$2" "$3"', rt, rp, dig_repo_p, unlocked_cfg_p)
+            s_co = out.decode("utf-8").replace("\r", "").strip()
+            assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s_co), f"v1.7.2(F001/cfg_ok/{rt}): rc={rc} out={s_co!r} err={err!r}"
+            f1_cfg_ok[rt] = s_co
+
+            assert s_cd == s_co, f"v1.7.2(F001/{rt}): attr_deny_parent/config.json ({s_cd}) != unlocked_cfg/config.json ({s_co})"
+            if is_win:
+                assert s_in != s_no, f"v1.7.2(F001/{rt}): seal(inside.txt) == seal(no_such.txt) ({s_in})"
+        assert len(set(f1_all.values())) == 1, f"v1.7.2(F001/all): mismatch {f1_all}"
+        assert len(set(f1_in.values())) == 1, f"v1.7.2(F001/in): mismatch {f1_in}"
+        assert len(set(f1_no.values())) == 1, f"v1.7.2(F001/no): mismatch {f1_no}"
+        assert len(set(f1_cfg_deny.values())) == 1, f"v1.7.2(F001/cfg_deny): mismatch {f1_cfg_deny}"
+        assert len(set(f1_cfg_ok.values())) == 1, f"v1.7.2(F001/cfg_ok): mismatch {f1_cfg_ok}"
+    else:
+        print("  [INFO] Skipping F001 attribute-deny check (privileged root bypasses chmod 000)")
+finally:
+    if f001_icacls_applied:
+        ic_env = os.environ.copy()
+        ic_env["MSYS2_ARG_CONV_EXCL"] = "*"
+        subprocess.run(
+            ["icacls", attr_deny_h, "/remove:d", me_win],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ic_env,
+        )
+    if f001_orig_mode is not None and os.path.exists(attr_deny_h):
+        os.chmod(attr_deny_h, 0o755)
+
+# --- Contract § 1.2 Row 9 / QA-REV-004: find fallback without -iname/-ipath ---
+ci_prune_h = os.path.join(base_h, "ci_prune")
+ci_prune_p = f"{base_p}/ci_prune"
+for rel_f, content in (
+    ("keep.txt", b"keep me\n"),
+    (os.path.join("Node_Modules", "junk.txt"), b"nm junk\n"),
+    (os.path.join(".Venv", "env.txt"), b"venv junk\n"),
+    (os.path.join(".Specify", ".Worktrees", "wt", "state.txt"), b"wt junk\n"),
+):
+    full_f = os.path.join(ci_prune_h, rel_f)
+    os.makedirs(os.path.dirname(full_f), exist_ok=True)
+    pathlib.Path(full_f).write_bytes(content)
+ci_seals = {}
+for rt, rp in runtimes:
+    rc, out, err = run_bash('source "$1"; qa_sut_seal "$2"', rt, rp, ci_prune_p)
+    s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"" and re.fullmatch(r"[0-9A-F]{64}", s), f"v1.7.2(QA-REV-004/{rt}): rc={rc} out={s!r} err={err!r}"
+    ci_seals[rt] = s
+assert len(set(ci_seals.values())) == 1, f"v1.7.2(QA-REV-004): ci_prune seal mismatch {ci_seals}"
+rc, out, err = run_bash(
+    'find() { case " $* " in *" -iname "*|*" -ipath "*) return 1 ;; esac; command find "$@"; }; source "$1"; qa_sut_seal "$2"',
+    "posix", posix_path, ci_prune_p,
+)
+s_fb = out.decode("utf-8").replace("\r", "").strip()
+assert rc == 0 and err == b"" and s_fb == ci_seals["python"], (
+    f"v1.7.2(QA-REV-004/posix_find_fallback): rc={rc} out={s_fb!r} exp={ci_seals['python']!r} err={err!r}"
+)
+
+# --- QA-005 + F003: explicit ASCII identifier boundaries (all 7 Contract § 4.2 cases + empty + multiline trailing LF + BSD-sed shim) ---
+bsd_sed_shim = (
+    'sed() {\n'
+    '  local _in\n'
+    '  _in="$(mktemp "${TMPDIR:-/tmp}/bsd-sed-XXXXXX")"\n'
+    '  cat > "$_in"\n'
+    '  if [ -s "$_in" ] && [ -n "$(tail -c 1 "$_in")" ]; then\n'
+    '    printf \'\\n\' >> "$_in"\n'
+    '  fi\n'
+    '  command sed "$@" < "$_in"\n'
+    '  local _rc=$?\n'
+    '  rm -f "$_in"\n'
+    '  return $_rc\n'
+    '}\n'
+)
+d_ch = "\u0111"
+a_ch = "\u0103"
+e_ch = "\u00ea"
+ghp1 = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+ghp2 = "gh" + "p_" + "Z9y8X7w6V5u4T3s2R1q0P9o8"
+sk = "sk" + "_live_" + "TestKey99887766"
+akia = "AK" + "IA" + "IOSFODNN7EXAMPLE"
+qa005_cases = [
+    (d_ch + ghp1, d_ch + "[REDACTED]"),
+    (ghp1 + a_ch, "[REDACTED]" + a_ch),
+    (e_ch + sk + d_ch, e_ch + "[REDACTED]" + d_ch),
+    (ghp1 + " " + ghp2, "[REDACTED] [REDACTED]"),
+    (sk + " " + akia, "[REDACTED] [REDACTED]"),
+    ("my_" + ghp1 + "_id", "my_" + ghp1 + "_id"),
+    ("prefix" + akia + "suffix", "prefix" + akia + "suffix"),
+    ("", ""),
+    ("line1 " + ghp1 + "\nline2\n", "line1 [REDACTED]\nline2\n"),
+]
+for idx, (inp, exp) in enumerate(qa005_cases, 1):
+    outs = {}
+    for rt, rp in runtimes:
+        rc, out, err = run_bash('source "$1"; qa_redact_secrets "$2"', rt, rp, inp)
+        s = out.decode("utf-8")
+        assert rc == 0 and err == b"" and b"\r" not in out, f"v1.7.2(QA-005/F003/case{idx}/{rt}): rc={rc} out={out!r} err={err!r}"
+        assert s == exp, f"v1.7.2(QA-005/F003/case{idx}/{rt}): got {s!r} exp {exp!r}"
+        outs[rt] = s
+    rc_b, out_b, err_b = run_bash(bsd_sed_shim + 'source "$1"; qa_redact_secrets "$2"', "posix", posix_path, inp)
+    s_b = out_b.decode("utf-8")
+    assert rc_b == 0 and err_b == b"" and b"\r" not in out_b, f"v1.7.2(F003/bsd-sed/case{idx}): rc={rc_b} out={out_b!r} err={err_b!r}"
+    assert s_b == exp, f"v1.7.2(F003/bsd-sed/case{idx}): got {s_b!r} exp {exp!r}"
+    outs["posix_bsdsed"] = s_b
+    assert len(set(outs.values())) == 1, f"v1.7.2(QA-005/F003/case{idx}): mismatch {outs}"
+
+# --- Contract § 4.1: qa_gate0_firewall .env* ASCII-boundary parity ---
+env_vn_bad_h = os.path.join(base_h, "env_vn_bad")
+env_vn_bad_p = f"{base_p}/env_vn_bad"
+env_ascii_ok_h = os.path.join(base_h, "env_ascii_ok")
+env_ascii_ok_p = f"{base_p}/env_ascii_ok"
+os.makedirs(env_vn_bad_h, exist_ok=True)
+os.makedirs(env_ascii_ok_h, exist_ok=True)
+pathlib.Path(os.path.join(env_vn_bad_h, ".env")).write_text(f"NOTE={d_ch}{sk}{d_ch}\n", encoding="utf-8", newline="\n")
+pathlib.Path(os.path.join(env_ascii_ok_h, ".env")).write_text(
+    f"SAFE_KEY=my_{ghp1}_id\nSAFE_URI=my_postgres://u:p@db.example.com/app\n",
+    encoding="utf-8",
+    newline="\n",
+)
+for rt, rp in runtimes:
+    rc, out, err = run_bash('source "$1"; qa_gate0_firewall "$2"', rt, rp, env_vn_bad_p)
+    out_s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"", f"v1.7.2(QA-005/env_vn_bad/{rt}): rc={rc} err={err!r} out={out_s!r}"
+    obj = json.loads(out_s)
+    assert (
+        obj["status"] == "BLOCKED"
+        and obj["remote_uri_blocked"] is True
+        and any(f["rule"] == "live_credential_detected" for f in obj["findings"])
+    ), f"v1.7.2(QA-005/env_vn_bad/{rt}): unexpected firewall result {obj}"
+    assert "[REDACTED]" in out_s and sk not in out_s, f"v1.7.2(QA-005/env_vn_bad/{rt}): redaction failed {out_s!r}"
+
+    rc, out, err = run_bash('source "$1"; qa_gate0_firewall "$2"', rt, rp, env_ascii_ok_p)
+    out_s = out.decode("utf-8").replace("\r", "").strip()
+    assert rc == 0 and err == b"", f"v1.7.2(QA-005/env_ascii_ok/{rt}): rc={rc} err={err!r} out={out_s!r}"
+    obj = json.loads(out_s)
+    assert (
+        obj["status"] == "PASS"
+        and obj["remote_uri_blocked"] is False
+        and obj["findings"] == []
+    ), f"v1.7.2(QA-005/env_ascii_ok/{rt}): unexpected firewall result {obj}"
+
+# --- QA-004 + F002: redact-before-truncate UTF-8-byte GateSummary pipeline (incl. exact 3,000-byte boundary & BSD-sed shim) ---
+gate_long = (d_ch * 1491) + " postgres://u:StraddlePass99@db.example.com/app " + ghp1 + (" tail" * 10)
+gate_short = (d_ch * 1470) + " " + ghp1 + " tail"
+gate_exact_3000 = (d_ch * 1494) + " " + ghp1 + "!"
+for lbl, gs, expect_trunc, exact_len in (
+    ("long", gate_long, True, None),
+    ("short", gate_short, False, None),
+    ("exact3000", gate_exact_3000, False, 3000),
+):
+    digs = {}
+    for rt, rp in runtimes:
+        wl_p = f"{base_p}/dig_wl/{rt}_{lbl}"
+        rc, out, err = run_bash(
+            'source "$1"; qa_write_context_digest "$2" "$3" "repo" "HEAD" "" "$4" 24000',
+            rt, rp, f"{base_p}/dig_repo", wl_p, gs,
+        )
+        assert rc == 0 and err == b"", f"v1.7.2(QA-004/F002/{lbl}/{rt}): rc={rc} err={err!r} out={out!r}"
+        obj = json.loads(out.decode("utf-8").strip())
+        dp = pathlib.Path(obj["digest_path"])
+        raw_b = dp.read_bytes()
+        assert len(raw_b) <= 24000 and b"\xef\xbb\xbf" not in raw_b and b"\r" not in raw_b, f"v1.7.2(QA-004/F002/{lbl}/{rt}): budget/BOM/CR violation len={len(raw_b)}"
+        txt = raw_b.decode("utf-8")
+        assert "StraddlePass99" not in txt and "A1b2C3d4" not in txt, f"v1.7.2(QA-004/F002/{lbl}/{rt}): secret leaked"
+        sec = txt.split("## Gate 0 & Gate 1 Summary\n", 1)[1].split("\n\n## Working Tree & Diff Summary", 1)[0]
+        if expect_trunc:
+            assert "\n... [gate_summary_truncated]" in sec, f"v1.7.2(QA-004/{lbl}/{rt}): missing truncation notice"
+            body = sec.split("\n... [gate_summary_truncated]", 1)[0]
+            assert len(body.encode("utf-8")) <= 3000, f"v1.7.2(QA-004/{lbl}/{rt}): summary body > 3000 bytes ({len(body.encode('utf-8'))})"
+        else:
+            assert "[REDACTED]" in sec and "... [gate_summary_truncated]" not in sec, f"v1.7.2(QA-004/F002/{lbl}/{rt}): expected [REDACTED] without truncation: {sec[-80:]!r}"
+            if exact_len is not None:
+                assert "[REDACTED]!" in sec, f"v1.7.2(F002/{lbl}/{rt}): missing [REDACTED]!"
+                assert len(sec.encode("utf-8")) == exact_len, f"v1.7.2(F002/{lbl}/{rt}): expected exact {exact_len} bytes, got {len(sec.encode('utf-8'))}"
+            else:
+                assert len(sec.encode("utf-8")) <= 3000, f"v1.7.2(QA-004/{lbl}/{rt}): short summary > 3000 bytes"
+        digs[rt] = raw_b
+    # Pure-POSIX BSD-sed trailing-newline simulator parity
+    wl_bsd_p = f"{base_p}/dig_wl/bsdsed_{lbl}"
+    rc_b, out_b, err_b = run_bash(
+        bsd_sed_shim + 'source "$1"; qa_write_context_digest "$2" "$3" "repo" "HEAD" "" "$4" 24000',
+        "posix", posix_path, f"{base_p}/dig_repo", wl_bsd_p, gs,
+    )
+    assert rc_b == 0 and err_b == b"", f"v1.7.2(F002/bsd-sed/{lbl}): rc={rc_b} err={err_b!r} out={out_b!r}"
+    obj_b = json.loads(out_b.decode("utf-8").strip())
+    digs["posix_bsdsed"] = pathlib.Path(obj_b["digest_path"]).read_bytes()
+    ref = digs["python"]
+    for rt, val in digs.items():
+        assert val == ref, f"v1.7.2(QA-004/F002/{lbl}): byte mismatch python vs {rt}:\nPY={ref!r}\n{rt}={val!r}"
+PY
+[ "$_qa172_has_fsym" -eq 1 ] && { rmdir "$_qa172_fsym" 2>/dev/null || rm -f "$_qa172_fsym"; }
+
+
+echo "[Bash] Testing v1.7.2 repo-wide .gitattributes, UTF-8 no-BOM LF, zero static secrets, locked 9 core SHA-256 hashes, v1.5.1 parity, 15-skill caps, and /speckit-qa + Bridge Rule 5 contracts..."
 "$PY_EXE" - "$(host_path "${REPO_ROOT}")" "$(host_path "${TMP_BASE}")" <<'PY'
 import hashlib, json, pathlib, re, subprocess, sys
 
@@ -5658,12 +6272,12 @@ tracked = sorted(set(p for p in proc.stdout.decode("utf-8").split("\0") if p))
 if ".gitattributes" not in tracked:
     tracked.append(".gitattributes")
 assert len(tracked) >= 38, f"Expected >= 38 repo files (tracked + non-excluded untracked), found {len(tracked)}"
-assert not any(pathlib.Path(rel).name == "mcp_config.json" for rel in tracked), "v1.7.1: 0 mcp_config.json files allowed in repo"
-stale_pat = re.compile(r"(?<!\d)(?:1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.(?:10|[0-9])|1\.7\.0)(?!\d)")
-# FR-009: Token-bounded SemVer unit assertions (v1.7.1 valid, v1.5.1 upstream, v1.7.0..1.3.0 stale)
-for valid_sample in ('"version": "1.7.1"', "SpecKit Plus v1.7.1", "(v1.7.1)", 'metadata.version: "1.5.1"'):
+assert not any(pathlib.Path(rel).name == "mcp_config.json" for rel in tracked), "v1.7.2: 0 mcp_config.json files allowed in repo"
+stale_pat = re.compile(r"(?<!\d)(?:1\.3\.[012]|1\.4\.0|1\.5\.0|1\.6\.(?:10|[0-9])|1\.7\.[01])(?!\d)")
+# FR-009: Token-bounded SemVer unit assertions (v1.7.2 valid, v1.5.1 upstream, v1.7.1..1.3.0 stale)
+for valid_sample in ('"version": "1.7.2"', "SpecKit Plus v1.7.2", "(v1.7.2)", 'metadata.version: "1.5.1"'):
     assert not stale_pat.search(valid_sample), f"FR-009(VER-VALID): token-bounded stale_pat false-matched {valid_sample!r}"
-for stale_sample in ('"version": "1.7.0"', "SpecKit Plus v1.7.0", "(v1.7.0)", '"version": "1.6.10"', "SpecKit Plus v1.6.10", '"version": "1.6.9"', "SpecKit Plus v1.6.9", '"version": "1.6.1"', "SpecKit Plus v1.6.1", "v1.5.0", "1.4.0", "1.3.2"):
+for stale_sample in ('"version": "1.7.1"', "SpecKit Plus v1.7.1", "(v1.7.1)", '"version": "1.7.0"', "SpecKit Plus v1.7.0", "(v1.7.0)", '"version": "1.6.10"', "SpecKit Plus v1.6.10", '"version": "1.6.9"', "SpecKit Plus v1.6.9", '"version": "1.6.1"', "SpecKit Plus v1.6.1", "v1.5.0", "1.4.0", "1.3.2"):
     assert stale_pat.search(stale_sample), f"FR-009(VER-STALE): token-bounded stale_pat failed to reject {stale_sample!r}"
 # FR-010 (Contract § 5.4): Zero contiguous static live-key secret-scanner literals across all 38 tracked files
 secret_pat = re.compile(
@@ -5685,21 +6299,21 @@ for rel in tracked:
     assert b"\xef\xbb\xbf" not in raw, f"UTF-8 BOM found in {rel}"
     txt = raw.decode("utf-8")
     assert b"\r" not in raw, f"CR/CRLF found in {rel}"
-    assert not secret_pat.search(txt), f"v1.7.1(FR-010): Static live-key secret-scanner literal found in {rel}"
+    assert not secret_pat.search(txt), f"v1.7.2(FR-010): Static live-key secret-scanner literal found in {rel}"
     if fp.name not in ("Verify-SpecKitPlus.ps1", "verify_bash.sh"):
-        assert not stale_pat.search(txt), f"Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.10/1.7.0 version found in {rel}"
+        assert not stale_pat.search(txt), f"Stale 1.3.x/1.4.0/1.5.0/1.6.0-1.6.10/1.7.0/1.7.1 version found in {rel}"
 
-# Exact locked LF SHA-256 hashes of the 9 core SKILL.md files (v1.5.1 + speckit_plus_version: 1.7.1)
+# Exact locked LF SHA-256 hashes of the 9 core SKILL.md files (v1.5.1 + speckit_plus_version: 1.7.2)
 expected_core_hashes = {
-    "speckit-analyze":      "291EF816F7959AC2E405DE92920B0F050448E8CDE72BC93872B1E60AF6EDCFCE",
-    "speckit-checklist":    "6D90F04264ECDA3273E1D3EC42F346999C5D580F8BB65E96D5AD873489802C06",
-    "speckit-clarify":      "7106D7E29C1D26D94BB90B36202094B8B4E69589C56E03406A34291B45F5E5F7",
-    "speckit-constitution": "77A87BBC4B8594F1032AA95163B962995123043EF0F80B9DA3CC41AC1A9D915F",
-    "speckit-converge":     "D3C230AC425A1EA837950C481B25D143C363B4CAECA5A19851126462A3F1ADA3",
-    "speckit-implement":    "932D4F1AA3182491B02532A3F8641ED6B2A825817C4394B9074C81B20A4A290D",
-    "speckit-plan":         "ED09E22C71CDC18E2AFDE54A8D9B0F020A75E125AD2769318FEF0C79C0EA6EC6",
-    "speckit-specify":      "63DFA4B4703CC2194794417B0DDA3FAF4265189A99D2F88A5715F08D2AFE59B6",
-    "speckit-tasks":        "DAB9DE2AE181267D448FF609FDA0D5007DBAEF0095C0B06441F7CFA248FAF3E0",
+    "speckit-analyze":      "B2D0683B583EC93C10187161ADBE468E80E4DE4D22AB53EAE47071DAE4F04752",
+    "speckit-checklist":    "19F7C1FC28B01F5BE867789A7D575ED712BA9A772C5F7DE5901B839E5BEDA728",
+    "speckit-clarify":      "1E38BDEACE21ED700403BDA606888D669902E9C7DD439EEE4FAF6EAEF7189318",
+    "speckit-constitution": "02010E76108D9B7ED703310989C675582AD96260C4D199A9A6B795FB30E9563E",
+    "speckit-converge":     "AB7A8048A5EAB38A3F5EB973AAC6FDED43A0A8DD4DBF84739FA414BBDA31B6F7",
+    "speckit-implement":    "5153ED05462317FF7DB3630C0F3107D348EFFBB21FFA6C4365DE20CD29C30D24",
+    "speckit-plan":         "A702675ACB02F2AC79547DEEA809239F1C31D852795375475A8C1D4D18F991DD",
+    "speckit-specify":      "E38EEAB1331BC9ACBDFBDF9794A07DBE623CF01134EED7BBF3970C67A5AFA84B",
+    "speckit-tasks":        "284400E0C43B20B9A293225D53162A34929FD1F0363A5122D1C79A3FD06E657B",
 }
 for name, exp_sha in expected_core_hashes.items():
     sf = repo / "skills" / name / "SKILL.md"
@@ -5707,7 +6321,7 @@ for name, exp_sha in expected_core_hashes.items():
     assert act_sha == exp_sha, f"AUD-024: {name}/SKILL.md SHA-256 mismatch: {act_sha} != {exp_sha}"
     txt = sf.read_text(encoding="utf-8")
     assert re.search(r'version:\s*"1\.5\.1"', txt), f"{name}: missing version 1.5.1"
-    assert re.search(r'speckit_plus_version:\s*"1\.7\.1"', txt), f"{name}: missing speckit_plus_version 1.7.1"
+    assert re.search(r'speckit_plus_version:\s*"1\.7\.2"', txt), f"{name}: missing speckit_plus_version 1.7.2"
     assert "--script py" in txt and "Windows PowerShell 5.1" in txt, f"{name}: missing --script py or PS 5.1 notice"
 
 # 15-skill < 24,000 B cap + speckit-qa < 19,500 B + AUD-010 checklist < 22,500 B + NEW-164-008 autoloop < 22,700 B + rules/AGENTS.md < 24,000 B
@@ -5733,10 +6347,10 @@ for sf in skill_files:
 agents_raw = (repo / "rules/AGENTS.md").read_bytes()
 assert len(agents_raw) < 24000, f"v1.7.0: rules/AGENTS.md {len(agents_raw)} >= 24000"
 root_manifest = json.loads((repo / "plugin.json").read_text(encoding="utf-8"))
-assert root_manifest["version"] == "1.7.1", f"plugin.json version != 1.7.1: {root_manifest['version']}"
+assert root_manifest["version"] == "1.7.2", f"plugin.json version != 1.7.2: {root_manifest['version']}"
 assert any("/speckit-qa" in str(p) for p in root_manifest.get("suggestedPrompts", [])), "plugin.json missing /speckit-qa in suggestedPrompts"
 graph_manifest = json.loads((repo / "addons/speckit-graph/plugin.json").read_text(encoding="utf-8"))
-assert graph_manifest["version"] == "1.7.1", f"addons/speckit-graph/plugin.json version != 1.7.1"
+assert graph_manifest["version"] == "1.7.2", f"addons/speckit-graph/plugin.json version != 1.7.2"
 
 # AUD-011/012/020/021/024/026/027/028/032 + v1.7.0 /speckit-qa & Bridge Rule 5 contract assertions
 analyze_txt = (repo / "skills/speckit-analyze/SKILL.md").read_text(encoding="utf-8")
@@ -5749,20 +6363,20 @@ converge_txt = (repo / "skills/speckit-converge/SKILL.md").read_text(encoding="u
 assert re.search(r"/speckit-implement.*`/speckit-team-implement`.*`/speckit-autoloop`", converge_txt)
 assert "read-only `/speckit-qa`" in converge_txt and "never recommend further implementation commands when `converged`" in converge_txt
 agents_txt = agents_raw.decode("utf-8")
-assert "v1.7.1" in agents_txt and "without altering any core SKILL.md file" not in agents_txt and "--addon-only" in agents_txt
+assert "v1.7.2" in agents_txt and "without altering any core SKILL.md file" not in agents_txt and "--addon-only" in agents_txt
 assert "index.json.corrupt" in agents_txt and "- **Related Feature**:" in agents_txt
 assert re.search(r"tasks_appended.*`/speckit-autoloop`", agents_txt) and re.search(r"open_tasks_pending.*`/speckit-autoloop`", agents_txt)
 assert "## Rule 5: QA Session Report Intake" in agents_txt and "qa_sessions/" in agents_txt and "read-only" in agents_txt and "/speckit-qa" in agents_txt and "preserving Rule 2's ban on recommending further *implementation* commands when `converged`" in agents_txt
 council_txt = (repo / "skills/speckit-council/SKILL.md").read_text(encoding="utf-8")
 assert "Bound Feature: Unbound" in council_txt and re.search(r"council-product.*if spawned", council_txt)
-assert re.search(r'version:\s*"1\.7\.1"', council_txt) and "qa_sessions/" in council_txt and "read-only" in council_txt
+assert re.search(r'version:\s*"1\.7\.2"', council_txt) and "qa_sessions/" in council_txt and "read-only" in council_txt
 discuss_txt = (repo / "skills/speckit-discuss/SKILL.md").read_text(encoding="utf-8")
 assert "Bound Feature: Unbound" in discuss_txt
-assert re.search(r'version:\s*"1\.7\.1"', discuss_txt) and "qa_sessions/" in discuss_txt and "read-only" in discuss_txt
+assert re.search(r'version:\s*"1\.7\.2"', discuss_txt) and "qa_sessions/" in discuss_txt and "read-only" in discuss_txt
 
 # v1.7.0 /speckit-qa SKILL.md & qa-protocol.md contract assertions (4 modes, 6 domains, contract-conditional gates, 4-state verdicts, hooks, POSIX sed hygiene)
 qa_skill_txt = (repo / "skills/speckit-qa/SKILL.md").read_text(encoding="utf-8")
-assert re.search(r'version:\s*"1\.7\.1"', qa_skill_txt), "speckit-qa/SKILL.md missing version 1.7.1"
+assert re.search(r'version:\s*"1\.7\.2"', qa_skill_txt), "speckit-qa/SKILL.md missing version 1.7.2"
 for tok in (
     "team", "dogfood", "watch", "repro",
     "web-frontend", "backend-api-data", "cli-library-script", "ai-skill-plugin-mcp", "mobile-data-generic", "docs-content-research",
@@ -5782,8 +6396,8 @@ for bi, blk in enumerate(qa_bash_blocks, 1):
 qa_ps_blocks = re.findall(r"^```powershell\r?\n(.*?)^```[ \t]*\r?$", qa_proto_txt, re.S | re.M)
 assert len(qa_ps_blocks) >= 2, f"v1.7.0: expected >= 2 powershell blocks in qa-protocol.md, found {len(qa_ps_blocks)}"
 for pi, pblk in enumerate(qa_ps_blocks, 1):
-    assert all(ord(ch) <= 127 for ch in pblk), f"v1.7.1: non-ASCII character found in qa-protocol.md powershell block {pi}"
-assert "SpecKit QA Protocol Reference (`v1.7.1`)" in qa_proto_txt, "v1.7.1: qa-protocol.md missing v1.7.1 header"
+    assert all(ord(ch) <= 127 for ch in pblk), f"v1.7.2: non-ASCII character found in qa-protocol.md powershell block {pi}"
+assert "SpecKit QA Protocol Reference (`v1.7.2`)" in qa_proto_txt, "v1.7.2: qa-protocol.md missing v1.7.2 header"
 assert "REL-170-001" in qa_proto_txt and "Phantom / Mismatched Release Gate" in qa_proto_txt, "v1.7.1: REL-170-001 phantom-release BLOCKED contract missing"
 for q5_tok in ("qa-context-digest.md", "CONTEXT_DIGEST_PATH", "24,000", "250", "40,000", "EnableWriteTools=false", 'Model="inherit"', "flash_lite", "Write-QaContextDigest", "qa_write_context_digest"):
     assert q5_tok in qa_skill_txt, f"v1.7.1(QA-005): speckit-qa/SKILL.md missing {q5_tok!r}"
@@ -5794,6 +6408,39 @@ for pt_i, pt_txt in enumerate(pt_blocks, 1):
     assert "250" in pt_txt and "40,000" in pt_txt and 'Model="inherit"' in pt_txt, f"v1.7.1(QA-005): Prompt Template {pt_i} missing read-budget/model rules"
 assert "CONTEXT_DIGEST_PATH" in pt_blocks[0] and "CONTEXT_DIGEST_PATH" in pt_blocks[1], "v1.7.1(QA-005): Prompt Templates 1 & 2 missing CONTEXT_DIGEST_PATH"
 assert "EnableWriteTools=false" in pt_blocks[1] and "EnableWriteTools=false" in pt_blocks[3], "v1.7.1(QA-005): Prompt Templates 2 & 4 missing EnableWriteTools=false"
+
+# v1.7.2 QA-003, FR-006, QA-REV-004, QA-REV-005 doc & contract assertions
+expected_global_targets = (
+    "~/.gemini/config/skills", "~/.gemini/config/plugins", "~/.agents/skills",
+    "~/.codex/AGENTS.md", "~/.codex/skills", "~/.claude/skills",
+    "~/.claude/rules", "~/.cursor/skills", "~/.cursor/rules",
+)
+bare_global_root_re = re.compile(r"~/\.(?:gemini|codex|claude|cursor)(?!/)")
+qa_skill_l59 = qa_skill_txt.split("\n")[58]
+qa_proto_l22 = qa_proto_txt.split("\n")[21]
+for lbl, gline in (('SKILL.md:59', qa_skill_l59), ('qa-protocol.md:22', qa_proto_l22)):
+    for gdst in expected_global_targets:
+        assert gdst in gline, f'v1.7.2(QA-003): {lbl} missing scoped target {gdst!r}'
+    assert not bare_global_root_re.search(gline), f'v1.7.2(QA-003): {lbl} lists bare top-level host root: {gline!r}'
+
+# FR-006: incremental write-and-execute batching + ban on staged-but-unexecuted probe scripts
+assert "small incremental batches" in qa_skill_txt and "staged-but-unexecuted probe scripts" in qa_skill_txt, "v1.7.2(FR-006): speckit-qa/SKILL.md missing qa-challenger incremental batching guard"
+sec51_m = re.search(r"^### 5\.1 .*?(?=^### 5\.2 |\Z)", qa_proto_txt, re.S | re.M)
+assert sec51_m is not None, "v1.7.2(FR-006): qa-protocol.md section 5.1 missing"
+assert "small incremental batches" in sec51_m.group(0) and "staged-but-unexecuted probe scripts" in sec51_m.group(0), "v1.7.2(FR-006): qa-protocol.md 5.1 missing qa-challenger batching guard"
+assert "small incremental batches" in pt_blocks[0] and "staged-but-unexecuted probe scripts" in pt_blocks[0], "v1.7.2(FR-006): Prompt Template 1 missing qa-challenger batching guard"
+assert "EnableWriteTools=false" in qa_skill_txt and "EnableWriteTools=false" in qa_proto_txt, "v1.7.2(FR-006): EnableWriteTools=false missing"
+assert "250" in qa_skill_txt and "40,000" in qa_skill_txt and 'Model="inherit"' in qa_skill_txt, "v1.7.2(FR-006): SKILL.md read-budget/model tokens missing"
+
+# QA-REV-004: POSIX find case-insensitive probe + fallback
+assert "find . -prune -iname '*' -ipath '*'" in qa_proto_txt, "v1.7.2(QA-REV-004): qa-protocol.md missing case-insensitive find probe"
+assert "-name" in qa_proto_txt and "-path" in qa_proto_txt, "v1.7.2(QA-REV-004): qa-protocol.md missing -name/-path fallback"
+
+# QA-REV-005: hygiene checks (zero urllib.parse, generic specs/001-example-feature in section 6.1)
+assert "urllib.parse" not in qa_proto_txt, "v1.7.2(QA-REV-005): unused urllib.parse still present in qa-protocol.md"
+assert "004-v170-speckit-qa" not in qa_proto_txt, "v1.7.2(QA-REV-005): stale 004-v170-speckit-qa reference still present in qa-protocol.md"
+sec61_m = re.search(r"^### 6\.1 .*?(?=^### 6\.2 |^## |\Z)", qa_proto_txt, re.S | re.M)
+assert sec61_m is not None and "specs/001-example-feature" in sec61_m.group(0), "v1.7.2(QA-REV-005): qa-protocol.md 6.1 missing specs/001-example-feature"
 
 # v1.6.7/v1.6.8: Constitution impact assessment, Section 2/7 templates, council roles, Rule 1 /speckit-constitution non-binding bridge & README parity
 discuss_tpl = (repo / "skills/speckit-discuss/references/brief-template.md").read_text(encoding="utf-8")
@@ -5855,11 +6502,11 @@ assert re.search(r"hooks\s+<on\s*\\?\|\s*off\s*\\?\|\s*status>", graph_skill_txt
 assert "before_plan" in graph_skill_txt and "after_tasks" in graph_skill_txt and "after_converge" in graph_skill_txt and "INVALID_GRAPH_PATH" in graph_skill_txt
 auto_skill_txt = (repo / "skills/speckit-autoloop/SKILL.md").read_text(encoding="utf-8")
 assert "--graph" in auto_skill_txt and "code_tasks_sha256" in auto_skill_txt and "audit_mutation_violation" in auto_skill_txt and "hooks.after_autoloop" in auto_skill_txt
-assert re.search(r'version:\s*"1\.7\.1"', auto_skill_txt) and "read-only `/speckit-qa`" in auto_skill_txt and "never suggesting further implementation" in auto_skill_txt
+assert re.search(r'version:\s*"1\.7\.2"', auto_skill_txt) and "read-only `/speckit-qa`" in auto_skill_txt and "never suggesting further implementation" in auto_skill_txt
 for doc_rel in ("addons/speckit-graph/README.md", "README.md", "README.vi.md"):
     doc_txt = (repo / doc_rel).read_text(encoding="utf-8")
     assert "uv tool install graphifyy" in doc_txt, f"{doc_rel} missing uv tool install graphifyy"
-    assert "v1.7.1" in doc_txt and "v1.5.1" in doc_txt and "hooks" in doc_txt and "before_plan" in doc_txt and "after_tasks" in doc_txt, f"{doc_rel} missing v1.7.1/v1.5.1/backbone hooks docs"
+    assert "v1.7.2" in doc_txt and "v1.5.1" in doc_txt and "hooks" in doc_txt and "before_plan" in doc_txt and "after_tasks" in doc_txt, f"{doc_rel} missing v1.7.2/v1.5.1/backbone hooks docs"
 assert "self-gated" in (repo / "addons/speckit-graph/README.md").read_text(encoding="utf-8")
 PY
 
@@ -5958,4 +6605,4 @@ else
   echo "[WARN] Skipping agy validate (agy CLI not found)"
 fi
 
-echo "[Bash] ALL SPECKIT PLUS v1.7.1 BASH VERIFICATION CHECKS PASSED!"
+echo "[Bash] ALL SPECKIT PLUS v1.7.2 BASH VERIFICATION CHECKS PASSED!"

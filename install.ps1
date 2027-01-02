@@ -210,7 +210,7 @@ if ($Target -in @("antigravity", "agy")) {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "speckit-bridge",
   "displayName": "SpecKit Plus Workflow Bridge",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Automatic cross-session context bridge (Rules 1-5): per-feature discussion binding, optional code-graph artifact consumption, open-task convergence deduplication, implementation/autoloop recommender, and /speckit-qa session report intake & post-convergence verification hints for SpecKit Plus (14 bundled skills: 9 core + 5 Plus).",
   "logo": "assets/logo.svg",
   "author": {
@@ -306,4 +306,4 @@ if ($WithGraphify -or $HadExistingGraph) {
     }
 }
 
-Write-Host "`nSpecKit Plus v1.7.1 installation complete for target '$Target'!"
+Write-Host "`nSpecKit Plus v1.7.2 installation complete for target '$Target'!"

@@ -1,4 +1,4 @@
-# SpecKit Plus Workflow Bridge Rules (v1.7.1)
+# SpecKit Plus Workflow Bridge Rules (v1.7.2)
 
 Global rules bridging `/speckit-discuss`, `/speckit-council`, `/speckit-team-implement`, `/speckit-autoloop`, `/speckit-qa`, and the 9 core `speckit-*` skills across sessions — operating seamlessly even when core `SKILL.md` files are kept as unmodified upstream copies via `-AddonOnly` / `--addon-only`.
 
